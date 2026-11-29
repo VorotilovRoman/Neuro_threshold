@@ -168,8 +168,12 @@ for index,(key,title) in enumerate(ALL_TABS):
  else:assert widgets,key
  for widget in widgets:
   for action,button in widget.buttons.items():
-   assert button.text()==ACTIONS[action][0],(key,action,button.text())
+   classification_source = key in ('labeler','test') and widget is owner.task_modes.classify.nav.source_widget
+   expected = 'Проект…' if classification_source and action=='yolo_yaml' else ACTIONS[action][0]
+   assert button.text()==expected,(key,action,button.text())
    assert button.toolTip(),(key,action)
+   if classification_source and action in ('labels','masks','coco','unet_yaml'):
+    assert not button.isEnabled(),(key,action)
  if hasattr(owner,'nav_widget'):
   assert owner.nav_widget.height()<=40,(key,owner.nav_widget.height())
  for widget in widgets:

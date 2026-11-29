@@ -236,7 +236,7 @@ TAB_DESCRIPTIONS = {
     "deep_learning": "Применение моделей сегментации к снимкам и папкам. Загрузите совместимые веса; обучение находится в отдельной вкладке.",
     "reports": "Сравнение пороговых/градиентных отчётов с правильной ручной разметкой: YOLO YAML или папка TXT; рейтинг методов и пресеты.",
     "labeler": "Создание и исправление BBox/OBB/Segment, произвольных Pose-схем и классов снимков: снимки, TXT, YOLO YAML, COCO и масочный YAML. Авторазметка YOLO, SAM/SAM2/SAM3 по точкам и рамке, текстовый SAM3 или Grounding DINO + SAM2.",
-    "test": "Просмотр и исправление BBox/OBB/Segment, Pose и Classification: снимки, TXT, YOLO YAML, COCO, индексные маски и их наложение; поиск перекрывающихся объектов.",
+    "test": "Просмотр BBox/OBB/Segment, Pose и Classification, удаление меток и сохранение. Снимки, TXT, YOLO YAML, COCO, индексные маски и наложение; поиск перекрытий. Редактирование координат и классов доступно в редакторе.",
     "dataset": "Подготовка и экспорт датасета: снимки + TXT, индексные маски или снимки без разметки; YOLO YAML, COCO и YAML с масками.",
     "dataset_analysis": "Проверка качества, разметки, повторов и split: TXT/индексные маски/снимки без разметки; общий отчёт и экспорт.",
     "sahi": "Тайловая нарезка датасета из снимков с TXT, YOLO YAML или COCO. Индексные маски как вход здесь не поддерживаются.",
@@ -496,6 +496,12 @@ class DatasetSourceWidget(QWidget):
         menu.clear()
         for button in self.buttons.values():
             if button.isHidden():
+                if button.menu() is not None:
+                    submenu = menu.addMenu(button.text())
+                    submenu.setEnabled(button.isEnabled())
+                    for original in button.menu().actions():
+                        submenu.addAction(original)
+                    continue
                 action = menu.addAction(button.text())
                 action.setToolTip(button.toolTip())
                 action.setEnabled(button.isEnabled())

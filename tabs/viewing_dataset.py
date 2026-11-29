@@ -19,22 +19,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor, QKeySequence, QPalette
+from PyQt5.QtGui import QColor, QPalette
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
     QColorDialog,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QShortcut,
-    QSpinBox,
-    QVBoxLayout,
 )
 
 from ui import dataset_source as source_dialogs
@@ -65,9 +57,6 @@ from utils_new.import_export.yolo_labels import (
     format_label_save_confirmation,
     load_annotations_for_image,
     save_annotations_for_image,
-)
-from utils_new.annotations.geometry import (
-    order_normalized_obb_corners as canonicalize_obb_corners,
 )
 
 
@@ -114,33 +103,6 @@ def _validate_unified_annotation(ann):
         return True, ""
     except Exception as e:
         return False, f"ошибка проверки: {e}"
-
-
-# ============================================================
-# Конвертация detect → OBB
-# ============================================================
-def _detect_annotation_to_obb(ann):
-    """
-    ('detect', cls, cx, cy, w, h) → ('obb', cls, [x1,y1,x2,y2,x3,y3,x4,y4])
-    Углы нормализованы в [0,1]. Порядок углов соответствует тому,
-    что возвращает SmartGraphicsView._obb_to_points при angle=0:
-    BR → BL → TL → TR (по часовой от правого-нижнего).
-    """
-    if not ann or ann[0] != "detect":
-        return ann
-    _, cls, cx, cy, w, h = ann
-    x1 = float(cx) - float(w) / 2.0
-    y1 = float(cy) - float(h) / 2.0
-    x2 = float(cx) + float(w) / 2.0
-    y2 = float(cy) + float(h) / 2.0
-    # BR, BL, TL, TR
-    corners = [x2, y2, x1, y2, x1, y1, x2, y1]
-    corners = [max(0.0, min(1.0, float(p))) for p in corners]
-    try:
-        corners = canonicalize_obb_corners(corners)
-    except Exception:
-        pass
-    return ("obb", int(cls), corners)
 
 
 class ViewingDataset(QMainWindow):
@@ -209,7 +171,6 @@ class ViewingDataset(QMainWindow):
         self.btn_delete.clicked.connect(self.delete_selected_object)
         self.btn_load_labels.clicked.connect(self.load_labels_folder)
         self.btn_load_masks.clicked.connect(self.load_masks_folder)
-        self.btn_convert_all_to_obb.clicked.connect(self.convert_all_detect_to_obb)
         self.opacity_slider.valueChanged.connect(self.on_opacity_changed)
         self.view_mode_combo.currentIndexChanged.connect(self.on_view_mode_changed)
         self.crop_padding_spin.valueChanged.connect(self._update_crop_view)
@@ -217,21 +178,11 @@ class ViewingDataset(QMainWindow):
         self.btn_hide_labels.toggled.connect(self._apply_visibility_controls)
         self.btn_fill_objects.toggled.connect(self._apply_visibility_controls)
         self.btn_fill_color.clicked.connect(self.choose_fill_color)
-        # Явная привязка шорткатов действует также при фокусе в QListWidget.
-        self._class_shortcuts = []
-        for cls_id in range(10):
-            shortcut = QShortcut(QKeySequence(f"Ctrl+{cls_id}"), self)
-            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(
-                lambda cls=cls_id: self._set_class_of_selected(cls)
-            )
-            self._class_shortcuts.append(shortcut)
         self.coord_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.coord_list.customContextMenuRequested.connect(
             self.show_object_context_menu
         )
         self.coord_list.currentItemChanged.connect(self.on_object_selection_changed)
-        self.coord_list.itemDoubleClicked.connect(self.on_object_double_clicked)
         self.btn_load_yaml.clicked.connect(self.load_yaml)
         self.btn_load_coco.clicked.connect(self.load_coco_json)
         self.btn_load_unet.clicked.connect(self.load_unet_yaml)
@@ -246,6 +197,8 @@ class ViewingDataset(QMainWindow):
         self.toggle_log_btn.setText("Показать лог")
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,False)
+        from ui.dataset_loading import DatasetTasks
+        self._dataset_tasks = DatasetTasks(self, close_on_event=False)
 
     # ------------------------------------------------------------------
     # Логирование / сигналы
@@ -449,11 +402,20 @@ class ViewingDataset(QMainWindow):
         self.btn_save.setEnabled(has_images)
         self.btn_save_all.setEnabled(has_images)
         self.btn_delete.setEnabled(has_images and len(self.current_annotations) > 0)
-        self.btn_convert_all_to_obb.setEnabled(has_images)
+
+    def can_close(self):
+        return getattr(self, '_shutdown_approved', False) or self.task_modes.can_close()
 
     def closeEvent(self, event):
+        if not self.can_close():
+            event.ignore()
+            return
+        self._shutdown_approved = True
+        self.shutdown_processing()
+        super().closeEvent(event)
+
+    def shutdown_processing(self):
         if hasattr(self,'task_modes'):
-            if not self.task_modes.can_close():event.ignore();return
             self.task_modes.close_jobs()
         self.overlap_review.close_review()
         if self._lazy_cache is not None:
@@ -466,7 +428,6 @@ class ViewingDataset(QMainWindow):
             self._dataset_tasks.close()
         self._validation_thread = None
         self._source_image_for_crop = None
-        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # Ленивая загрузка изображений (единая точка входа)
@@ -1149,152 +1110,13 @@ class ViewingDataset(QMainWindow):
     def _show_object_context_menu_for_index(self, idx, global_pos):
         if idx < 0 or idx >= len(self.current_annotations):
             return
-        ann = self.current_annotations[idx]
         menu = QMenu(self)
 
-        edit_action = QAction("Edit…", self)
-        edit_action.triggered.connect(lambda: self._open_annotation_edit_dialog(idx))
-        menu.addAction(edit_action)
-
-        # Конвертация detect → OBB (только для обычных боксов)
-        if ann and ann[0] == "detect":
-            to_obb_action = QAction("Convert to OBB", self)
-            to_obb_action.setToolTip(
-                "Заменить этот прямоугольник (detect) на OBB с теми же углами."
-            )
-            to_obb_action.triggered.connect(lambda: self._convert_object_to_obb(idx))
-            menu.addAction(to_obb_action)
-
-        menu.addSeparator()
         delete_action = QAction("Delete", self)
         delete_action.triggered.connect(lambda: self.delete_annotation_by_index(idx))
         menu.addAction(delete_action)
 
         menu.exec_(global_pos)
-
-    def _convert_object_to_obb(self, idx):
-        """Перевести конкретную detect-аннотацию в OBB (по индексу)."""
-        if not (0 <= idx < len(self.current_annotations)):
-            return
-        ann = self.current_annotations[idx]
-        if not ann or ann[0] != "detect":
-            self.log(f"Объект #{idx + 1} не detect — конвертация не требуется.")
-            return
-
-        new_ann = _detect_annotation_to_obb(ann)
-        self.current_annotations[idx] = new_ann
-        self._sync_current_annotations()
-
-        # Обновляем только список и вид — выделение сохраняем
-        update_annotation_list(
-            self.coord_list,
-            self.current_annotations,
-            self.current_img_w,
-            self.current_img_h,
-        )
-        self.coord_list.blockSignals(True)
-        self.coord_list.setCurrentRow(idx)
-        self.coord_list.blockSignals(False)
-
-        self.selected_index = idx
-        self.show_current_image()
-        self._revalidate_current()
-        self.log(f"Объект #{idx + 1}: detect → OBB (class={new_ann[1]}).")
-
-    def convert_all_detect_to_obb(self):
-        """Переводит все detect-аннотации во всех уже загруженных
-        снимках (self.annotations[i] is not None) в OBB."""
-        if not self.image_paths:
-            QMessageBox.warning(
-                self, "Нет изображений", "Сначала загрузите изображения."
-            )
-            return
-
-        total_detect = 0
-        loaded_imgs = 0
-        skipped_imgs = 0
-        for i in range(len(self.image_paths)):
-            if i >= len(self.annotations) or self.annotations[i] is None:
-                skipped_imgs += 1
-                continue
-            loaded_imgs += 1
-            for a in self.annotations[i]:
-                if a and a[0] == "detect":
-                    total_detect += 1
-
-        if total_detect == 0:
-            QMessageBox.information(
-                self,
-                "Box → OBB",
-                "Обычных bounding box (detect) не найдено "
-                "среди уже загруженных в память снимков.",
-            )
-            return
-
-        extra = ""
-        if skipped_imgs:
-            extra = (
-                f"\n\n⚠️ Пропущено снимков (аннотации ещё не загружены "
-                f"в память): {skipped_imgs}.\n"
-                f"Просмотрите их, чтобы включить в конвертацию."
-            )
-
-        reply = QMessageBox.question(
-            self,
-            "Box → OBB",
-            f"Перевести {total_detect} detect-аннотаций "
-            f"в {loaded_imgs} снимках в OBB?\n\n"
-            f"Действие необратимо (только в памяти — файлы .txt\n"
-            f"перезапишутся при следующем Save Labels)."
-            f"{extra}",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
-        )
-        if reply != QMessageBox.Yes:
-            return
-
-        converted = 0
-        for i in range(len(self.image_paths)):
-            if i >= len(self.annotations) or self.annotations[i] is None:
-                continue
-            old = self.annotations[i]
-            new = []
-            changed = False
-            for a in old:
-                if a and a[0] == "detect":
-                    new.append(_detect_annotation_to_obb(a))
-                    converted += 1
-                    changed = True
-                else:
-                    new.append(a)
-            if changed:
-                self.annotations[i] = new
-
-        # Обновляем текущий снимок
-        if (
-            0 <= self.current_idx < len(self.annotations)
-            and self.annotations[self.current_idx] is not None
-        ):
-            self.current_annotations = list(self.annotations[self.current_idx])
-            update_annotation_list(
-                self.coord_list,
-                self.current_annotations,
-                self.current_img_w,
-                self.current_img_h,
-            )
-            self.show_current_image()
-            self._revalidate_current()
-
-        self.log(
-            f"[Box → OBB] Переведено detect-аннотаций: {converted} "
-            f"в {loaded_imgs} снимках."
-        )
-        QMessageBox.information(
-            self,
-            "Box → OBB",
-            f"Переведено detect-аннотаций: {converted}.\n"
-            f"Не забудьте сохранить (Save Labels).",
-        )
 
     def delete_annotation_by_index(self, idx):
         if 0 <= idx < len(self.current_annotations):
@@ -1330,186 +1152,6 @@ class ViewingDataset(QMainWindow):
             self.delete_annotation_by_index(current_row)
         else:
             self.log("No object selected for deletion.")
-
-    # ------------------------------------------------------------------
-    #  Смена класса выделенного объекта (Ctrl+0..9)
-    # ------------------------------------------------------------------
-    def _set_class_of_selected(self, new_class):
-        if hasattr(self,'task_modes') and self.task_modes.stack.currentIndex():
-            pane=self.task_modes.stack.currentWidget();index=pane.class_combo.findData(new_class)
-            if index>=0:pane.class_combo.setCurrentIndex(index);pane.assign_class()
-            return
-        """Устанавливает класс new_class выбранному объекту.
-        Приоритет — выделение в coord_list, затем — self.selected_index."""
-        if not self.current_annotations:
-            self.log(f"Нет аннотаций — Ctrl+{new_class} пропущен.")
-            return
-
-        idx = self.coord_list.currentRow()
-        if idx < 0 or idx >= len(self.current_annotations):
-            idx = self.selected_index
-        if idx < 0 or idx >= len(self.current_annotations):
-            self.log(f"Нет выделенного объекта — Ctrl+{new_class} пропущен.")
-            return
-
-        ann = self.current_annotations[idx]
-        try:
-            old_cls = int(ann[1])
-        except (TypeError, ValueError):
-            old_cls = 0
-
-        new_class = int(new_class)
-        if old_cls == new_class:
-            self.log(f"Класс объекта #{idx + 1} уже {new_class}.")
-            return
-
-        typ = ann[0]
-        if typ == "detect":
-            _, _, cx, cy, w, h = ann
-            new_ann = ("detect", new_class, cx, cy, w, h)
-        elif typ in ("obb", "segment"):
-            _, _, points = ann
-            new_ann = (typ, new_class, points)
-        else:
-            self.log(f"Неподдерживаемый тип аннотации '{typ}'.")
-            return
-
-        self.current_annotations[idx] = new_ann
-        self._sync_current_annotations()
-
-        # Обновляем список и восстанавливаем выделение
-        update_annotation_list(
-            self.coord_list,
-            self.current_annotations,
-            self.current_img_w,
-            self.current_img_h,
-        )
-        self.coord_list.blockSignals(True)
-        self.coord_list.setCurrentRow(idx)
-        self.coord_list.blockSignals(False)
-
-        self.selected_index = idx
-        self.show_current_image()
-        self._revalidate_current()
-
-        self.log(f"Класс объекта #{idx + 1} ({typ}): {old_cls} → {new_class}.")
-
-    # ------------------------------------------------------------------
-    # Диалог редактирования аннотации: класс + координаты
-    # ------------------------------------------------------------------
-    def _open_annotation_edit_dialog(self, idx):
-        if idx < 0 or idx >= len(self.current_annotations):
-            return
-        ann = self.current_annotations[idx]
-        typ = ann[0]
-
-        if typ == "detect":
-            type_desc = "Bounding Box (detect) — 4 числа: cx cy w h"
-        elif typ == "obb":
-            type_desc = "OBB (4 точки) — 8 чисел: x1 y1 x2 y2 x3 y3 x4 y4"
-        elif typ == "segment":
-            type_desc = "Segment (полигон) — чётное число ≥ 6: x1 y1 x2 y2 ..."
-        else:
-            QMessageBox.warning(
-                self, "Ошибка", f"Тип '{typ}' не поддерживает редактирование."
-            )
-            return
-
-        if typ == "detect":
-            _, cls_orig, cx, cy, w, h = ann
-            coords = [cx, cy, w, h]
-        else:
-            _, cls_orig, points = ann
-            coords = list(points)
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"Редактирование аннотации #{idx + 1}")
-        dlg.setMinimumWidth(520)
-        vbox = QVBoxLayout(dlg)
-
-        form = QFormLayout()
-        form.addRow("Тип:", QLabel(type_desc))
-
-        cls_spin = QSpinBox()
-        cls_spin.setRange(0, 999999)
-        cls_spin.setValue(int(cls_orig))
-        form.addRow("Class ID:", cls_spin)
-
-        coords_edit = QLineEdit()
-        coords_edit.setText(" ".join(f"{c:.6f}" for c in coords))
-        coords_edit.setPlaceholderText("Числа через пробел")
-        form.addRow("Координаты:", coords_edit)
-
-        vbox.addLayout(form)
-
-        hint = QLabel(
-            "Координаты нормализованы в [0, 1] и разделены пробелами. "
-            "Можно вводить любые значения — валидация подсветит их красным, "
-            "если они вне диапазона, но сохранить всё равно можно."
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666; font-size: 11px;")
-        vbox.addWidget(hint)
-
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        vbox.addWidget(btns)
-
-        if dlg.exec_() != QDialog.Accepted:
-            return
-
-        new_cls = int(cls_spin.value())
-
-        raw = coords_edit.text().replace(",", " ").replace(";", " ").split()
-        try:
-            new_coords = [float(t) for t in raw]
-        except ValueError as e:
-            QMessageBox.warning(self, "Ошибка", f"Не удалось разобрать координаты: {e}")
-            return
-
-        if typ == "detect" and len(new_coords) != 4:
-            QMessageBox.warning(self, "Ошибка", "Для detect нужно ровно 4 числа.")
-            return
-        if typ == "obb" and len(new_coords) != 8:
-            QMessageBox.warning(self, "Ошибка", "Для OBB нужно ровно 8 чисел.")
-            return
-        if typ == "segment" and (len(new_coords) % 2 != 0 or len(new_coords) < 6):
-            QMessageBox.warning(self, "Ошибка", "Для segment нужно чётное число ≥ 6.")
-            return
-
-        if typ == "detect":
-            new_ann = ("detect", new_cls, *new_coords)
-        elif typ == "obb":
-            norm_canon = canonicalize_obb_corners(new_coords)
-            new_ann = ("obb", new_cls, norm_canon)
-        else:
-            new_ann = (typ, new_cls, new_coords)
-
-        self.current_annotations[idx] = new_ann
-        self._sync_current_annotations()
-        update_annotation_list(
-            self.coord_list,
-            self.current_annotations,
-            self.current_img_w,
-            self.current_img_h,
-        )
-        if 0 <= idx < self.coord_list.count():
-            self.coord_list.blockSignals(True)
-            self.coord_list.setCurrentRow(idx)
-            self.coord_list.blockSignals(False)
-        self.show_current_image()
-        self.log(
-            f"Изменена аннотация #{idx + 1}: type={typ}, class={new_cls}, "
-            f"координат={len(new_coords)}"
-        )
-        self._revalidate_current()
-
-    def on_object_double_clicked(self, item):
-        idx = item.data(Qt.UserRole)
-        if idx is None:
-            return
-        self._open_annotation_edit_dialog(idx)
 
     def toggle_log(self, checked):
         self.log_widget.setVisible(checked)

@@ -104,7 +104,7 @@ python dependency_health.py --load --extra all
 | [Deep Learning](docs/deep_learning.md) | YOLO, U-Net, DeepLab, SegFormer, ONNX/NCNN и SAM/SAM2/SAM3 |
 | [Анализ отчётов](docs/reports.md) | Выбор методов по ручной эталонной разметке |
 | [Добавить аннотации](docs/labeler.md) | BBox/OBB/Segment, Pose, Classification; авторазметка YOLO и SAM |
-| [Просмотр аннотаций](docs/test.md) | Просмотр геометрии, Pose и классов снимка; маски и дубли |
+| [Просмотр аннотаций](docs/test.md) | Просмотр геометрии, Pose и классов снимка; удаление меток и сохранение; маски и дубли |
 | [Подготовка датасета](docs/dataset.md) | Отбор, аугментации, split и экспорт |
 | [Анализ датасета](docs/dataset_analysis.md) | Качество, классы, повторы и утечки |
 | [SAHI](docs/sahi.md) | Нарезка изображений вместе с разметкой |

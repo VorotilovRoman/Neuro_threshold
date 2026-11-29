@@ -35,6 +35,9 @@ from PyQt5.QtWidgets import (
     QScrollArea,
     QHeaderView,
     QDoubleSpinBox,
+    QMenu,
+    QGridLayout,
+    QGroupBox,
 )
 
 from ui.image_view import SmartGraphicsViewNew
@@ -260,6 +263,7 @@ class TaskAnnotationWidget(QWidget):
     def __init__(self, task, editable=True, parent=None):
         super().__init__(parent)
         self.task = task
+        self.editable = bool(editable)
         self.dataset = TaskDataset(
             task,
             {0: "object"} if task == "pose" else {0: "normal", 1: "defect"},
@@ -281,29 +285,42 @@ class TaskAnnotationWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.nav = ImageNavigationWidget(
-            source_actions=(
-                ("images", "folder", "labels", "task_project")
-                if task == "pose"
-                else ("images", "folder", "classification_dataset", "task_project")
-            )
+            source_actions=("images", "folder", "labels", "masks", "yolo_yaml", "coco", "unet_yaml")
         )
         if task == "pose":
             self.nav.source_widget.button("labels").clicked.connect(self.choose_labels)
         else:
-            self.nav.source_widget.button("classification_dataset").clicked.connect(
-                self.choose_classification_dataset
-            )
+            self.nav.source_widget.button("labels").setEnabled(False)
+        for kind in ("masks", "unet_yaml"):
+            self.nav.source_widget.button(kind).setEnabled(False)
+            self.nav.source_widget.button(kind).setToolTip("Маски относятся к сегментации, а не Pose или Classification.")
+        yaml_button = self.nav.source_widget.button("yolo_yaml")
+        if task == "pose":
+            yaml_button.setToolTip("Pose YAML со схемой точек или JSON проекта. COCO Keypoints загружается отдельной кнопкой COCO.")
+            menu = QMenu(yaml_button)
+            menu.addAction("Pose YAML…", lambda: self.choose_source("yolo_yaml"))
+            menu.addAction("Проект JSON…", lambda: self.choose_source())
+            yaml_button.setMenu(menu)
+            self.nav.source_widget.button("coco").clicked.connect(lambda: self.choose_source("coco"))
+        else:
+            yaml_button.setText("Проект…")
+            yaml_button.setToolTip("Открыть JSON проекта Classification. Классы также загружаются из папок через «Папка…».")
+            yaml_button.clicked.connect(lambda: self.choose_source())
+            self.nav.source_widget.button("coco").setEnabled(False)
+            folder_button = self.nav.source_widget.button("folder")
+            menu = QMenu(folder_button)
+            menu.addAction("Папка снимков без классов…", self.choose_folder)
+            menu.addAction("Датасет с папками классов…", self.choose_classification_dataset)
+            folder_button.setMenu(menu)
         self.nav._resize_cb.hide()  # Native source coordinates; graphics handles display scaling.
-        layout.addWidget(self.nav)
-        row = QHBoxLayout()
-        layout.addLayout(row)
-        model_row = QHBoxLayout()
-        layout.addLayout(model_row)
+        row = QGridLayout()
+        model_row = QGridLayout()
         self.append = QCheckBox("Добавлять к набору")
-        row.addWidget(self.append)
+        row.addWidget(self.append, 0, 0)
         self.edit = QCheckBox("Редактировать")
         self.edit.setChecked(editable)
-        row.addWidget(self.edit)
+        self.edit.setVisible(editable)
+        row.addWidget(self.edit, 0, 1)
         self.buttons = {}
         for key, text, callback in [
             ("new", "Новый", self.new_dataset),
@@ -318,15 +335,19 @@ class TaskAnnotationWidget(QWidget):
         ]:
             button = QPushButton(text)
             button.clicked.connect(callback)
-            (model_row if key in ("model", "predict", "adopt") else row).addWidget(
-                button
-            )
+            if key in ("model", "predict", "adopt"):
+                model_row.addWidget(button, ("model", "predict", "adopt").index(key), 0, 1, 2)
+            else:
+                positions = dict(new=(1, 0), classes=(1, 1), schema=(2, 0), save=(3, 0), export=(3, 1), coco=(4, 0))
+                row.addWidget(button, *positions[key])
             self.buttons[key] = button
         self.device = QComboBox()
         self.device.addItems(["auto", "cpu", "0"])
         self.device.currentTextChanged.connect(self.invalidate_model)
-        model_row.addWidget(QLabel("Устройство:"))
-        model_row.addWidget(self.device)
+        device_label = QLabel("Устройство:")
+        device_label.setVisible(editable)
+        model_row.addWidget(device_label, 3, 0)
+        model_row.addWidget(self.device, 3, 1)
         self.kpt_conf = QDoubleSpinBox()
         self.kpt_conf.setRange(0, 1)
         self.kpt_conf.setSingleStep(0.05)
@@ -334,19 +355,53 @@ class TaskAnnotationWidget(QWidget):
         self.kpt_conf.setToolTip(
             "Порог достоверности предсказанной точки. Это не ground-truth visibility."
         )
-        model_row.addWidget(self.kpt_conf)
+        confidence_label = QLabel("Порог точек:")
+        confidence_label.setVisible(editable and task == "pose")
+        model_row.addWidget(confidence_label, 4, 0)
+        model_row.addWidget(self.kpt_conf, 4, 1)
         self.kpt_conf.setVisible(task == "pose")
         self.buttons["schema"].setVisible(task == "pose")
         self.buttons["coco"].setVisible(task == "pose")
+        # Export variants share the existing export button instead of a new row.
+        export_menu = QMenu(self.buttons["export"])
+        export_menu.addAction("YOLO Pose…" if task == "pose" else "YOLO Classification…", self.export_yolo)
+        if task == "pose":
+            export_menu.addAction("COCO Keypoints…", lambda: self.export_yolo(True))
+        self.buttons["export"].setText("Экспорт…")
+        self.buttons["export"].clicked.disconnect()
+        self.buttons["export"].setMenu(export_menu)
+        self.buttons["coco"].hide()
         body = QSplitter()
         layout.addWidget(body, 1)
         self.view = PoseGraphicsView()
+        # The viewer has no mutation callbacks, even if a tool is called directly.
         self.view.set_class_name_provider(
             lambda cls: self.dataset.classes.get(cls, str(cls))
         )
-        body.addWidget(self.view)
+        image_area = QWidget()
+        image_layout = QVBoxLayout(image_area)
+        image_layout.setContentsMargins(0, 0, 0, 0)
+        image_layout.addWidget(self.view, 1)
+        image_layout.addWidget(self.nav)
+        body.addWidget(image_area)
         right = QWidget()
         panel = QVBoxLayout(right)
+        panel.addLayout(row)
+        model_group = QGroupBox("Авторазметка YOLO")
+        model_group.setCheckable(True)
+        model_group.setChecked(False)
+        model_content = QWidget()
+        model_content.setLayout(model_row)
+        model_content.hide()
+        model_group.toggled.connect(model_content.setVisible)
+        model_group_layout = QVBoxLayout(model_group)
+        model_group_layout.addWidget(model_content)
+        model_group.setVisible(editable)
+        panel.addWidget(model_group)
+        for key in ("new", "classes", "schema", "model", "predict", "adopt"):
+            self.buttons[key].setVisible(editable and (key != "schema" or task == "pose"))
+        self.device.setVisible(editable)
+        self.kpt_conf.setVisible(editable and task == "pose")
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setWidget(right)
@@ -361,36 +416,41 @@ class TaskAnnotationWidget(QWidget):
             "Назначить выбранным снимкам" if task == "classify" else "Назначить объекту"
         )
         panel.addWidget(self.assign)
+        self.assign.setVisible(editable)
         self.clear_class = QPushButton("Снять класс")
         self.clear_class.setVisible(task == "classify")
+        if not editable:
+            self.clear_class.setText("Удалить метку выбранных снимков")
         panel.addWidget(self.clear_class)
         self.review = QCheckBox("Разметка проверена")
         panel.addWidget(self.review)
+        self.review.setEnabled(editable)
         self.split = QComboBox()
         self.split.addItems(["train", "val", "test"])
         panel.addWidget(QLabel("Split выбранных снимков"))
         panel.addWidget(self.split)
         self.assign_split = QPushButton("Назначить split")
         panel.addWidget(self.assign_split)
+        self.assign_split.setVisible(editable)
         self.filter = QComboBox()
         panel.addWidget(self.filter)
         self.filter.currentIndexChanged.connect(self.apply_filter)
         self.images = QListWidget()
         self.images.setSelectionMode(QAbstractItemView.ExtendedSelection)
         panel.addWidget(self.images, 1)
-        tools = QHBoxLayout()
+        tools = QGridLayout()
         panel.addLayout(tools)
         self.box = QPushButton("Рамка")
         self.points = QPushButton("Точки")
         self.pan = QPushButton("Панорама")
         self.bbox_edit = QPushButton("Правка BBox")
-        tools.addWidget(self.bbox_edit)
-        self.bbox_edit.setVisible(task == "pose")
+        tools.addWidget(self.bbox_edit, 0, 0)
+        self.bbox_edit.setVisible(editable and task == "pose")
         self.bbox_edit.clicked.connect(lambda: self.set_tool("bbox_edit"))
         self.remove = QPushButton("Удалить")
-        for button in (self.box, self.points, self.pan, self.remove):
-            tools.addWidget(button)
-            button.setVisible(task == "pose")
+        for position, button in enumerate((self.box, self.points, self.pan, self.remove), 1):
+            tools.addWidget(button, position // 2, position % 2)
+            button.setVisible(task == "pose" and (editable or button in (self.pan, self.remove)))
         self.objects = QListWidget()
         self.objects.setMaximumHeight(120)
         panel.addWidget(self.objects)
@@ -407,12 +467,14 @@ class TaskAnnotationWidget(QWidget):
             )
         panel.addWidget(self.table)
         self.table.setVisible(task == "pose")
+        if not editable:
+            self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         point_actions = QHBoxLayout()
         panel.addLayout(point_actions)
         self.visibility_buttons = []
         for visibility, caption in ((0, "Пропустить"), (1, "Перекрыта"), (2, "Видна")):
             button = QPushButton(caption)
-            button.setVisible(task == "pose")
+            button.setVisible(editable and task == "pose")
             point_actions.addWidget(button)
             self.visibility_buttons.append(button)
             button.clicked.connect(lambda _, v=visibility: self.set_point_visibility(v))
@@ -437,21 +499,19 @@ class TaskAnnotationWidget(QWidget):
         self.log_button = QPushButton("Лог")
         self.log_button.setCheckable(True)
         self.log_button.toggled.connect(self.log_widget.setVisible)
-        model_row.addWidget(self.log_button)
         foot = QHBoxLayout()
         layout.addLayout(foot)
         self.bar = QProgressBar()
         foot.addWidget(self.bar)
         self.cancel = QPushButton("Отмена")
         foot.addWidget(self.cancel)
+        foot.addWidget(self.log_button)
         self.cancel.clicked.connect(self.cancel_job)
         self.cancel.setEnabled(False)
         self.progress.connect(self.show_progress)
         self.nav.load_images.connect(self.choose_images)
-        self.nav.load_folder.connect(self.choose_folder)
-        self.nav.source_widget.button("task_project").clicked.connect(
-            self.choose_source
-        )
+        if task == "pose":
+            self.nav.load_folder.connect(self.choose_folder)
         self.nav.prev.connect(lambda: self.step(-1))
         self.nav.next.connect(lambda: self.step(1))
         self.nav.goto_page.connect(lambda n: self.navigate(n - 1))
@@ -477,11 +537,9 @@ class TaskAnnotationWidget(QWidget):
         )
         self.links.toggled.connect(self.toggle_links)
         self.edit.toggled.connect(self.update_editability)
-        self.view.set_callbacks(
-            on_rect_drawn=self.add_bbox,
-            on_selection_changed=self.select_object,
-            on_annotation_modified=self.modify_bbox,
-        )
+        self.view.set_callbacks(on_selection_changed=self.select_object, **(
+            dict(on_rect_drawn=self.add_bbox, on_annotation_modified=self.modify_bbox) if editable else {}
+        ))
         self.view.point_started.connect(self.remember)
         self.view.point_moved.connect(self.move_point)
         for key, callback in [
@@ -513,6 +571,7 @@ class TaskAnnotationWidget(QWidget):
         self.bar.setRange(0, 0)
         self.status.setText(label)
         self.nav.setEnabled(False)
+        self.nav.source_widget.setEnabled(False)
         self.edit.setEnabled(False)
         self.append.setEnabled(False)
         self.device.setEnabled(False)
@@ -530,6 +589,7 @@ class TaskAnnotationWidget(QWidget):
             self.bar.setRange(0, 100)
             self.cancel.setEnabled(False)
             self.nav.setEnabled(True)
+            self.nav.source_widget.setEnabled(True)
             self.images.setEnabled(True)
             self.view.setEnabled(True)
             self.update_editability()
@@ -570,6 +630,12 @@ class TaskAnnotationWidget(QWidget):
             *self.visibility_buttons,
         ):
             w.setEnabled(enabled)
+        self.remove.setEnabled(self.job is None and self.image is not None)
+        self.clear_class.setEnabled(self.job is None and bool(self.dataset.samples))
+        self.table.setEnabled(self.job is None)
+
+    def _can_edit(self):
+        return self.editable and self.edit.isChecked()
 
     def cancel_job(self):
         if self.job:
@@ -578,6 +644,7 @@ class TaskAnnotationWidget(QWidget):
         self.bar.setRange(0, 100)
         self.cancel.setEnabled(False)
         self.nav.setEnabled(True)
+        self.nav.source_widget.setEnabled(True)
         self.images.setEnabled(True)
         self.view.setEnabled(True)
         self.update_editability()
@@ -587,11 +654,11 @@ class TaskAnnotationWidget(QWidget):
         self.cancel_job()
 
     def update_editability(self):
-        self.edit.setEnabled(self.job is None)
+        self.edit.setEnabled(self.editable and self.job is None)
         self.append.setEnabled(self.job is None)
         self.device.setEnabled(self.job is None)
         self.kpt_conf.setEnabled(self.job is None)
-        enabled = self.edit.isChecked() and self.job is None
+        enabled = self._can_edit() and self.job is None
         self.right_enabled(enabled)
         for key, b in self.buttons.items():
             b.setEnabled(
@@ -604,7 +671,7 @@ class TaskAnnotationWidget(QWidget):
         )
         self.pan.setEnabled(self.job is None)
         if self.task == "pose":
-            for w in (self.box, self.points, self.bbox_edit, self.remove, self.table):
+            for w in (self.box, self.points, self.bbox_edit):
                 w.setEnabled(enabled and self.image is not None)
         if not enabled:
             self.set_tool(None)
@@ -687,7 +754,7 @@ class TaskAnnotationWidget(QWidget):
             self.load_images(paths)
 
     def choose_folder(self):
-        path = sources.get_directory(self, "dataset_root")
+        path = sources.get_directory(self, "folder")
         if not path:
             return
         self.run_job(
@@ -730,50 +797,51 @@ class TaskAnnotationWidget(QWidget):
         else:
             accepted(incoming)
 
-    def choose_source(self):
-        path, _ = sources.get_open_file(self, "task_project")
-        if not path:
+    def choose_source(self, kind="task_project"):
+        paths = sources.choose_coco_sources(self) if kind == "coco" else sources.get_open_file(self, kind, confirm=False)[0]
+        if not paths:
             return
-        if self.task == "pose" and Path(path).suffix.lower() in (".yaml", ".yml"):
-            approved = sources.confirm_dataset_import(self, [path], "yolo")
-            if not approved:
-                return
-            path = approved[0]
-        if self.task == "pose" and Path(path).suffix.lower() == ".json":
-            with open(path, encoding="utf-8-sig") as stream:
-                header = stream.read(256)
-            if "neuro-task-dataset-v1" not in header:
-                approved = sources.confirm_dataset_import(self, [path], "coco")
+        paths = [paths] if isinstance(paths, str) else paths
+        approved_paths = []
+        coco = False
+        try:
+            for path in paths:
+                suffix = Path(path).suffix.lower()
+                source_kind = None
+                if self.task == "pose" and suffix in (".yaml", ".yml"):
+                    source_kind = "yolo"
+                elif self.task == "pose" and suffix == ".json":
+                    with open(path, encoding="utf-8-sig") as stream:
+                        if "neuro-task-dataset-v1" not in stream.read(256):
+                            source_kind = "coco"
+                            coco = True
+                approved = sources.confirm_dataset_import(self, [path], source_kind) if source_kind and kind != "coco" else [path]
                 if not approved:
                     return
-                path = approved[0]
+                approved_paths.extend(approved)
+        except (OSError, ValueError) as error:
+            self.error(error)
+            return
         split = None
-        if self.task == "pose" and Path(path).suffix.lower() == ".json":
-            with open(path, encoding="utf-8-sig") as stream:
-                header = stream.read(256)
-            if "neuro-task-dataset-v1" not in header:
-                split, ok = QInputDialog.getItem(
-                    self,
-                    "Split COCO",
-                    "Назначить снимкам загружаемого COCO:",
-                    ["train", "val", "test"],
-                    0,
-                    False,
-                )
-                if not ok:
-                    return
-        self.load_source(path, split)
+        if coco:
+            split, ok = QInputDialog.getItem(self, "Split COCO", "Назначить снимкам загружаемого COCO:",
+                                            ["train", "val", "test"], 0, False)
+            if not ok:
+                return
+        self.load_source(approved_paths, split)
 
     def load_source(self, path, split=None):
+        paths = list(path) if isinstance(path, (list, tuple)) else [path]
         append = self.append.isChecked() and bool(self.dataset.samples)
         if not append and not self.discard_ok():
             return
         current = deepcopy(self.dataset) if append else None
 
         def compute(cancel):
-            data = load_task_dataset(
-                path, self.task, cancel=cancel, progress=self.progress.emit
-            )
+            data = None
+            for source in paths:
+                incoming = load_task_dataset(source, self.task, cancel=cancel, progress=self.progress.emit)
+                data = merge_task_datasets(data, incoming, cancel=cancel) if data else incoming
             if split is not None:
                 for sample in data.samples:
                     sample.split = split
@@ -996,17 +1064,17 @@ class TaskAnnotationWidget(QWidget):
         self.view.viewport().update()
 
     def set_tool(self, tool):
-        self.view.point_mode = tool == "points" and self.edit.isChecked()
+        self.view.point_mode = tool == "points" and self._can_edit()
         self.view.set_drawing_tool(
-            "rect" if tool == "rect" and self.edit.isChecked() else None
+            "rect" if tool == "rect" and self._can_edit() else None
         )
-        self.view.set_edit_mode(tool == "bbox_edit" and self.edit.isChecked())
+        self.view.set_edit_mode(tool == "bbox_edit" and self._can_edit())
 
-    def remember(self, sample=None):
+    def remember(self, sample=None, *, removal=False):
         if (
             self.job is not None
             or not self.dataset.samples
-            or not self.edit.isChecked()
+            or not (self._can_edit() or removal)
         ):
             return
         sample = sample or self.dataset.samples[self.index]
@@ -1021,7 +1089,7 @@ class TaskAnnotationWidget(QWidget):
         self.dirty = True
 
     def undo(self, redo=False):
-        if not self.edit.isChecked() or not self.dataset.samples or self.job:
+        if not self.dataset.samples or self.job:
             return
         sample = self.dataset.samples[self.index]
         src = self._redo if redo else self._history
@@ -1045,7 +1113,7 @@ class TaskAnnotationWidget(QWidget):
         self.review.blockSignals(False)
 
     def add_bbox(self, rect):
-        if not self.edit.isChecked() or not self.dataset.samples or self.image is None:
+        if not self._can_edit() or not self.dataset.samples or self.image is None:
             return
         sample = self.dataset.samples[self.index]
         self.remember()
@@ -1061,7 +1129,7 @@ class TaskAnnotationWidget(QWidget):
         self.set_tool("points")
 
     def modify_bbox(self, index, value):
-        if not self.edit.isChecked():
+        if not self._can_edit():
             return
         sample = self.dataset.samples[self.index]
         self.remember()
@@ -1073,7 +1141,7 @@ class TaskAnnotationWidget(QWidget):
 
     def move_point(self, index, x, y, advance):
         obj = self.objects.currentRow()
-        if obj < 0 or not self.edit.isChecked():
+        if obj < 0 or not self._can_edit():
             return
         sample = self.dataset.samples[self.index]
         pose = sample.poses[obj]
@@ -1087,7 +1155,7 @@ class TaskAnnotationWidget(QWidget):
 
     def point_edited(self, row, column):
         obj = self.objects.currentRow()
-        if obj < 0 or not self.edit.isChecked():
+        if obj < 0 or not self._can_edit():
             return
         try:
             values = [float(self.table.item(row, c).text()) for c in (1, 2, 3)]
@@ -1111,7 +1179,7 @@ class TaskAnnotationWidget(QWidget):
     def set_point_visibility(self, value):
         row = self.table.currentRow()
         obj = self.objects.currentRow()
-        if row < 0 or obj < 0 or not self.edit.isChecked() or self.job:
+        if row < 0 or obj < 0 or not self._can_edit() or self.job:
             return
         self.remember()
         sample = self.dataset.samples[self.index]
@@ -1124,11 +1192,12 @@ class TaskAnnotationWidget(QWidget):
 
     def delete_pose(self):
         obj = self.objects.currentRow()
-        if self.task != "pose" or obj < 0 or not self.edit.isChecked() or self.job:
+        if self.task != "pose" or obj < 0 or self.job:
             return
-        self.remember()
+        self.remember(removal=True)
         self.dataset.samples[self.index].poses.pop(obj)
         self.dataset.samples[self.index].pose_labeled = True
+        self.refresh_images()
         self.render(obj - 1)
 
     def selected_samples(self):
@@ -1139,7 +1208,7 @@ class TaskAnnotationWidget(QWidget):
         ]
 
     def assign_class(self, value=False, clear=False):
-        if not self.edit.isChecked() or self.job:
+        if (not self._can_edit() and not (clear and self.task == "classify")) or self.job:
             return
         cls = None if clear else self.class_combo.currentData()
         if self.task == "pose":
@@ -1155,20 +1224,20 @@ class TaskAnnotationWidget(QWidget):
             self.render(i)
         else:
             for s in self.selected_samples():
-                self.remember(s)
+                self.remember(s, removal=clear)
                 s.classification = ImageClassification(cls, False)
             self.dirty = True
             self.refresh_images()
 
     def set_review(self, value):
-        if self.dataset.samples and self.edit.isChecked() and self.job is None:
+        if self.dataset.samples and self._can_edit() and self.job is None:
             for s in self.selected_samples():
                 self.remember(s)
                 s.classification = replace(s.classification, reviewed=value)
             self.refresh_images()
 
     def set_split(self):
-        if not self.edit.isChecked() or self.job:
+        if not self._can_edit() or self.job:
             return
         for s in self.selected_samples():
             self.remember(s)
@@ -1177,6 +1246,8 @@ class TaskAnnotationWidget(QWidget):
         self.dirty = True
 
     def edit_classes(self):
+        if not self._can_edit() or self.job:
+            return
         value, ok = QInputDialog.getMultiLineText(
             self,
             "Классы",
@@ -1211,6 +1282,8 @@ class TaskAnnotationWidget(QWidget):
             self.error(error)
 
     def edit_schema(self):
+        if not self._can_edit() or self.job:
+            return
         dialog = PoseSchemaDialog(self.dataset.schema, self)
         if dialog.exec_() != QDialog.Accepted:
             return
@@ -1305,6 +1378,8 @@ class TaskAnnotationWidget(QWidget):
         )
 
     def load_model(self):
+        if not self.editable:
+            return
         path, _ = sources.get_open_file(self, "model_yolo")
         if not path:
             return
@@ -1342,7 +1417,7 @@ class TaskAnnotationWidget(QWidget):
             self.update_editability()
 
     def adopt_model_schema(self):
-        if not self.edit.isChecked() or self.job or self.model is None:
+        if not self._can_edit() or self.job or self.model is None:
             return
         if any(
             s.label_path or s.poses or s.classification.class_id is not None
@@ -1394,7 +1469,7 @@ class TaskAnnotationWidget(QWidget):
             self.error(error)
 
     def predict(self):
-        if self.model is None or self.image is None or not self.edit.isChecked():
+        if self.model is None or self.image is None or not self._can_edit():
             return
         image = self.image.copy()
         model = self.model
@@ -1508,7 +1583,11 @@ class AnnotationTaskModes(QWidget):
         )
         row = QHBoxLayout()
         row.addWidget(QLabel("Задача:"))
-        row.addWidget(self.selector, 1)
+        self.selector.setMaximumWidth(280)
+        row.addWidget(self.selector)
+        self.header_stack = QStackedWidget()
+        self.header_stack.setSizePolicy(self.selector.sizePolicy().horizontalPolicy(), self.selector.sizePolicy().verticalPolicy())
+        row.addWidget(self.header_stack, 1)
         layout.addLayout(row)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
@@ -1517,8 +1596,28 @@ class AnnotationTaskModes(QWidget):
         self.classify = TaskAnnotationWidget("classify", editable, self)
         self.stack.addWidget(self.pose)
         self.stack.addWidget(self.classify)
-        self.selector.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self._add_header(owner.nav_widget, (getattr(owner, 'save_button', None) or owner.btn_save, owner.btn_save_all))
+        for pane in (self.pose, self.classify):
+            self._add_header(pane.nav, (pane.buttons['save'], pane.buttons['export']))
+        self.selector.currentIndexChanged.connect(self._set_mode)
         owner.setCentralWidget(self)
+
+    def _add_header(self, nav, save_buttons):
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        nav.layout().removeWidget(nav.source_widget)
+        nav.source_widget.help_button.hide()
+        row.addWidget(nav.source_widget, 1)
+        for button in save_buttons:
+            row.addWidget(button)
+            button.show()
+        self.header_stack.addWidget(page)
+
+    def _set_mode(self, index):
+        self.stack.setCurrentIndex(index)
+        self.header_stack.setCurrentIndex(index)
 
     def can_close(self):
         return all(pane.can_close() for pane in (self.pose, self.classify))

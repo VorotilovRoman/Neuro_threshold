@@ -42,7 +42,6 @@ def setup_layout_dataset_ui(parent):
         source_actions=("images", "folder", "labels", "yolo_yaml", "coco", "unet_yaml"),
         profile="labeler",
     )
-    main_layout.addWidget(parent.nav_widget)
 
     parent.btn_load_labels = parent.nav_widget.source_widget.button("labels")
     parent.btn_load_yaml = parent.nav_widget.source_widget.button("yolo_yaml")
@@ -107,18 +106,13 @@ def setup_layout_dataset_ui(parent):
         "☑  class_index cx cy w h angle_rad        (xywhr)"
     )
 
-    top_layout = QHBoxLayout()
-    top_layout.addStretch()
-    top_layout.addWidget(parent.btn_tool_rect)
-    top_layout.addWidget(parent.btn_tool_segment)
-    top_layout.addWidget(parent.btn_tool_obb)
-    top_layout.addWidget(parent.btn_tool_segment_line)
-    top_layout.addWidget(parent.chk_obb_xywhr)
-    top_layout.addWidget(parent.save_button)
-    top_layout.addWidget(parent.btn_save_all)
-    top_layout.addWidget(parent.btn_convert_all_to_obb)
-    top_layout.addStretch()
-    main_layout.addLayout(top_layout)
+    top_layout = QGridLayout()
+    top_layout.addWidget(parent.btn_tool_rect, 0, 0)
+    top_layout.addWidget(parent.btn_tool_segment, 0, 1)
+    top_layout.addWidget(parent.btn_tool_obb, 1, 0)
+    top_layout.addWidget(parent.btn_tool_segment_line, 1, 1)
+    top_layout.addWidget(parent.chk_obb_xywhr, 2, 0)
+    top_layout.addWidget(parent.btn_convert_all_to_obb, 2, 1)
 
     # ============================================================
     # Основной сплиттер
@@ -134,6 +128,7 @@ def setup_layout_dataset_ui(parent):
     parent.image_view.setMinimumSize(600, 500)
     parent.image_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     left_layout.addWidget(parent.image_view)
+    left_layout.addWidget(parent.nav_widget)
 
     parent.info_label = QLabel("No image")
     parent.info_label.setAlignment(Qt.AlignCenter)
@@ -144,6 +139,10 @@ def setup_layout_dataset_ui(parent):
     # ----- Правая часть: авторазметка, объекты, лог -----
     right_widget = QWidget()
     right_layout = QVBoxLayout(right_widget)
+    tools = QGroupBox("Инструменты разметки")
+    tools_layout = QVBoxLayout(tools)
+    tools_layout.addLayout(top_layout)
+    right_layout.addWidget(tools)
 
     provider_row = QHBoxLayout()
     provider_row.addWidget(QLabel("Авторазметка:"))

@@ -44,7 +44,6 @@ def setup_viewing_dataset_ui(parent):
         ),
         profile="test",
     )
-    main_layout.addWidget(parent.nav_widget)
 
     # Кнопки загрузки
     parent.btn_load_labels = parent.nav_widget.source_widget.button("labels")
@@ -64,17 +63,7 @@ def setup_viewing_dataset_ui(parent):
         "Формат сохранения OBB: 4 угла (выключено) или cx cy w h angle (включено)."
     )
 
-    parent.btn_convert_all_to_obb = QPushButton("All Box → OBB")
-    parent.btn_convert_all_to_obb.setToolTip(
-        "Перевести все обычные bounding box (detect)\n"
-        "во всех уже загруженных в память снимках в OBB-аннотации.\n"
-        "Изменения затрагивают только память — не забудьте Save Labels."
-    )
-
     top_layout.addWidget(parent.chk_obb_xywhr)
-    top_layout.addWidget(parent.btn_save)
-    top_layout.addWidget(parent.btn_save_all)
-    top_layout.addWidget(parent.btn_convert_all_to_obb)
 
     top_layout.addStretch()
 
@@ -83,7 +72,7 @@ def setup_viewing_dataset_ui(parent):
     parent.opacity_slider = QSlider(Qt.Horizontal)
     parent.opacity_slider.setRange(0, 100)
     parent.opacity_slider.setValue(50)
-    parent.opacity_slider.setFixedWidth(200)
+    parent.opacity_slider.setFixedWidth(100)
     top_layout.addWidget(parent.opacity_slider)
     parent.opacity_label = QLabel("50%")
     parent.opacity_label.setFixedWidth(40)
@@ -93,9 +82,7 @@ def setup_viewing_dataset_ui(parent):
     parent.info_label = QLabel("No images")
     parent.info_label.setAlignment(Qt.AlignCenter)
     parent.info_label.setMinimumWidth(150)
-    top_layout.addWidget(parent.info_label)
 
-    main_layout.addLayout(top_layout)
 
     # >>> NEW: строка предупреждения о некорректной разметке
     parent.validation_status_label = QLabel("")
@@ -139,13 +126,23 @@ def setup_viewing_dataset_ui(parent):
 
     main_splitter.addWidget(parent.image_panels_splitter)
 
+    # Navigation belongs to the image area, outside the source/save header.
+    image_area = QWidget()
+    image_layout = QVBoxLayout(image_area)
+    image_layout.setContentsMargins(0, 0, 0, 0)
+    image_layout.addWidget(parent.image_panels_splitter, 1)
+    image_layout.addWidget(parent.nav_widget)
+    image_layout.addWidget(parent.info_label)
+    main_splitter.insertWidget(0, image_area)
+
     # Правая часть: список объектов + лог
     right_widget = QWidget()
     right_layout = QVBoxLayout(right_widget)
 
     # Группа "Bounding boxes"
-    objects_group = QGroupBox("Bounding boxes")
+    objects_group = QGroupBox("Объекты и просмотр")
     objects_layout = QVBoxLayout()
+    objects_layout.addLayout(top_layout)
     # Три режима показа (одна общая панель со списком справа).
     mode_row = QHBoxLayout()
     objects_layout.addWidget(QLabel("Режим просмотра:"))
@@ -216,9 +213,8 @@ def setup_viewing_dataset_ui(parent):
     parent.overlap_review.changed.connect(parent._apply_validation_colors_to_list)
     objects_layout.addWidget(parent.overlap_review)
     hint = QLabel(
-        "Ctrl+0…9 — присвоить класс выбранному объекту.  "
-        "Красный объект в списке — некорректная разметка "
-        "или пересечение ≥70% площади меньшего объекта."
+        "Выберите объект для просмотра или удаления. "
+        "Параметры поиска перекрытий задаются выше; предупреждение не меняет метки."
     )
     hint.setWordWrap(True)
     objects_layout.addWidget(hint)
