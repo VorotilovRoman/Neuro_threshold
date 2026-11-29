@@ -4,7 +4,7 @@ import numpy as np
 from PyQt5.QtGui import QPixmap
 
 
-def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000):
+def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000, display_tone=None):
     """Display-only conversion. Geometry stays in source-image coordinates."""
     from PyQt5.QtGui import QImage
     if img_bgr is None:
@@ -14,6 +14,10 @@ def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000):
         raise ValueError(f"Unsupported display shape: {img.shape}")
     if max_side < 1 or max_pixels < 1:
         raise ValueError("Display limits must be positive")
+    tone_range = None
+    if display_tone and display_tone.get("auto_minmax") and img.dtype == np.uint8:
+        from utils_new.images.processing import display_intensity_range
+        tone_range = display_intensity_range(img)
     h, w = img.shape[:2]
     scale = min(1.0, float(max_side) / max(h, w), (max_pixels / (h * w)) ** 0.5)
     if scale < 1:
@@ -22,6 +26,9 @@ def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000):
     if img.dtype != np.uint8:
         from utils_new.images.processing import ImageStats
         img = ImageStats.to_uint8(img)
+    if display_tone:
+        from utils_new.images.processing import apply_display_tone
+        img = apply_display_tone(img, intensity_range=tone_range, **display_tone)
     img = np.ascontiguousarray(img)
     h, w = img.shape[:2]
     if img.ndim == 2:

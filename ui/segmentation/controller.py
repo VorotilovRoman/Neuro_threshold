@@ -85,6 +85,7 @@ def resize_changed(owner, enabled):
 
 
 def close(owner):
+    owner.original_view._source_image_provider = None
     owner.update_timer.stop()
     owner.jobs.close()
     cache = getattr(owner, "_lazy_cache", None)

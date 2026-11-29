@@ -242,3 +242,33 @@ def resize_segmentation_pair(
         if labels is not None:
             labels = labels[top : top + target_h, left : left + target_w]
     return resized, labels, (0, 0, target_h, target_w)
+
+
+def display_intensity_range(image):
+    """Bounds of gray/color pixels; alpha does not participate in intensity."""
+    pixels = image[..., :3] if image.ndim == 3 and image.shape[2] == 4 else image
+    return int(pixels.min()), int(pixels.max())
+
+
+def apply_display_tone(image, *, logarithm=False, auto_minmax=False, intensity_range=None):
+    """Display-only uint8 LUT; never mutate model input or source pixels.
+
+    Stretch before log1p when both are enabled. Keep constant ranges unchanged.
+    """
+    if image is None or not (logarithm or auto_minmax):
+        return image
+    if image.dtype != np.uint8:
+        raise ValueError('Display tone expects uint8 pixels.')
+    values = np.arange(256, dtype=np.float32)
+    if auto_minmax:
+        low, high = intensity_range or display_intensity_range(image)
+        if high > low:
+            values = np.clip((values - low) * (255.0 / (high - low)), 0, 255)
+    if logarithm:
+        values = np.log1p(values) * (255.0 / np.log(256.0))
+    lut = np.rint(values).clip(0, 255).astype(np.uint8)
+    if image.ndim == 3 and image.shape[2] == 4:
+        result = image.copy()
+        result[..., :3] = cv2.LUT(image[..., :3], lut)
+        return result
+    return cv2.LUT(image, lut)

@@ -209,6 +209,9 @@ class Labeler(QMainWindow):
         self.btn_fill_color.clicked.connect(self.choose_fill_color)
         self._update_annotation_display_options()
 
+        from ui.segmentation.histogram import install_display_controls
+        install_display_controls(self, self.update_image_display)
+
         # --- Лог / гистограмма ---
         self.toggle_log_btn.clicked.connect(self.toggle_log)
         self.toggle_hist_btn.clicked.connect(self.toggle_histogram)
@@ -479,6 +482,7 @@ class Labeler(QMainWindow):
             if not self.task_modes.can_close():event.ignore();return
             self.task_modes.close_jobs()
         self.sam_controller.close()
+        self.image_view._source_image_provider = None
         self.overlap_review.close_review()
         if self._lazy_cache is not None:
             try:
@@ -684,12 +688,14 @@ class Labeler(QMainWindow):
             id(img),
             img_w,
             img_h,
+            tuple(self.hist_display_controls.image_options().values()),
         )
         if (
             image_key != getattr(self, "_last_display_image_key", None)
             or self.image_view._current_pixmap is None
         ):
-            self.image_view.set_pixmap(numpy_to_qpixmap(img))
+            self.image_view.set_pixmap(numpy_to_qpixmap(img, display_tone=self.hist_display_controls.image_options()))
+            self.image_view._source_image_provider = lambda: numpy_to_qpixmap(img)
             self._last_display_image_key = image_key
         else:
             self.image_view.refresh_annotations()
@@ -718,14 +724,8 @@ class Labeler(QMainWindow):
         )
 
     def update_histogram(self, gray_img):
-        self.hist_ax.clear()
-        self.hist_ax.hist(
-            gray_img.ravel(), bins=256, range=(0, 256), color="black", alpha=0.7
-        )
-        self.hist_ax.set_title("Grayscale Histogram")
-        self.hist_ax.set_xlabel("Pixel intensity")
-        self.hist_ax.set_ylabel("Frequency")
-        self.hist_canvas.draw()
+        from ui.segmentation.histogram import update_histogram
+        update_histogram(self, gray_img)
 
     def _sync_current_annotations_to_storage(self):
         if not self._current_frame_ready():

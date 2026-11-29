@@ -540,6 +540,7 @@ class SmartGraphicsViewNew(QGraphicsView):
 
     def set_pixmap(self, pixmap, preserve_view=True):
         if pixmap is None or pixmap.isNull():
+            self._source_image_provider = None
             self.pixmap_item.setPixmap(pixmap if pixmap is not None else QPixmap())
             self.pixmap_item.setTransform(QTransform())
             self._last_pixmap_size = None
@@ -591,7 +592,10 @@ class SmartGraphicsViewNew(QGraphicsView):
         if file_path:
             if not file_path.lower().endswith('.png'):
                 file_path += '.png'
-            self._current_pixmap.save(file_path, 'PNG')
+            provider = getattr(self, '_source_image_provider', None)
+            source = provider() if provider is not None else self._current_pixmap
+            if source is not None and not source.isNull():
+                source.save(file_path, 'PNG')
 
     # ==================================================================
     # Вспомогательные геометрические методы

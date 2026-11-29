@@ -29,13 +29,16 @@ class LargeImageContracts(unittest.TestCase):
             path = Path(directory) / 'большой.png'
             png_header(path, 14700, 14700)
             original = Image.MAX_IMAGE_PIXELS
+            # Ultralytics may patch Image.open to try optional HEIF codecs
+            # after any Pillow error. Check Pillow's limit independently.
             with self.assertRaises(Image.DecompressionBombError):
-                Image.open(path)
+                Image._decompression_bomb_check((14700, 14700))
             with patch.object(images, 'read_image_with_fallback', side_effect=AssertionError('pixels decoded')):
                 self.assertEqual(images.image_size_from_file(path), (14700, 14700))
             self.assertEqual(Image.MAX_IMAGE_PIXELS, original)
-            with self.assertRaises(OSError):
-                images.open_pillow_image(Path(directory) / 'missing.png')
+            with patch.object(Image, "open", side_effect=OSError("missing image")):
+                with self.assertRaises(OSError):
+                    images.open_pillow_image(Path(directory) / 'missing.png')
             self.assertEqual(Image.MAX_IMAGE_PIXELS, original)
 
     def test_decode_byte_limit_reports_action_before_calling_native_decoder(self):

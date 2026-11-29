@@ -21,7 +21,7 @@ STATUS_TEXT = {
 }
 
 
-def show_image(view, image, annotations=()):
+def show_image(view, image, annotations=(), *, display_tone=None):
     view.set_selected_index(-1)
     if image is None:
         view.set_annotations([], 0, 0)
@@ -30,7 +30,18 @@ def show_image(view, image, annotations=()):
     else:
         h, w = image.shape[:2]
         view.set_annotations(list(annotations), w, h)
-        view.set_pixmap(numpy_to_qpixmap(image))
+        view.set_pixmap(numpy_to_qpixmap(image, display_tone=display_tone))
+        view._source_image_provider = (lambda: numpy_to_qpixmap(image)) if display_tone is not None else None
+
+
+
+def redraw_original(owner):
+    """Refresh source pixmap only; retain prompts, zoom, and computation state."""
+    controls = getattr(owner, 'hist_display_controls', None)
+    owner.original_view.set_pixmap(numpy_to_qpixmap(
+        getattr(owner, 'original_image', None),
+        display_tone=controls.image_options() if controls else None,
+    ))
 
 
 def set_status(owner, status, error=None):
@@ -151,7 +162,7 @@ def display(owner):
             getattr(owner, name).set_suggested_save_name(
                 f"{owner.segmentation_kind}_{name}_{Path(frame.path).stem}"
             )
-        show_image(owner.original_view, frame.image)
+        show_image(owner.original_view, frame.image, display_tone=owner.hist_display_controls.image_options())
         hook = getattr(owner, "_present_input_frame", None)
         if hook is not None:
             hook(frame)

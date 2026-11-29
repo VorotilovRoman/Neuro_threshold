@@ -178,6 +178,9 @@ def finish_layout(owner):
     layout = QVBoxLayout(owner.hist_container)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addWidget(owner.hist_canvas)
+    from ui.segmentation.histogram import install_display_controls
+    from ui.segmentation.presentation import redraw_original
+    install_display_controls(owner, lambda: redraw_original(owner))
     owner.hist_container.hide()
     root.addWidget(owner.hist_container)
     row = QHBoxLayout()
