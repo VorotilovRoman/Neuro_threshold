@@ -46,6 +46,7 @@ from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.log_widget import LogWidget
 from ui.segmentation.jobs import BackgroundTask
 from ui import dataset_source as sources
+from ui.dataset_source import tag_file_action
 from utils_new.annotations.model import (
     Annotation,
     PoseAnnotation,
@@ -315,6 +316,7 @@ class TaskAnnotationWidget(QWidget):
                 positions = dict(new=(1, 0), classes=(1, 1), schema=(2, 0))
                 row.addWidget(button, *positions[key])
             self.buttons[key] = button
+            if key == "model" and editable: tag_file_action(button, "input", "Модель YOLO для текущей задачи", context=self)
         self.device = QComboBox()
         self.device.addItems(["auto", "cpu", "0"])
         self.device.currentTextChanged.connect(self.invalidate_model)
@@ -341,6 +343,7 @@ class TaskAnnotationWidget(QWidget):
         body = QSplitter()
         layout.addWidget(body, 1)
         self.view = PoseGraphicsView()
+        self.view.setAccessibleName("Снимок Pose" if task == "pose" else "Снимок Classification")
         # The viewer has no mutation callbacks, even if a tool is called directly.
         self.view.set_class_name_provider(
             lambda cls: self.dataset.classes.get(cls, str(cls))
@@ -349,17 +352,16 @@ class TaskAnnotationWidget(QWidget):
         image_layout = QVBoxLayout(image_area)
         image_layout.setContentsMargins(0, 0, 0, 0)
         image_layout.addWidget(self.view, 1)
-        image_layout.addWidget(self.nav.take_navigation())
         body.addWidget(image_area)
         right = QWidget()
         panel = QVBoxLayout(right)
         panel.addLayout(row)
         model_group = QGroupBox("Авторазметка YOLO")
         model_group.setCheckable(True)
-        model_group.setChecked(False)
+        model_group.setChecked(True)
         model_content = QWidget()
         model_content.setLayout(model_row)
-        model_content.hide()
+        model_content.setVisible(model_group.isChecked())
         model_group.toggled.connect(model_content.setVisible)
         model_group_layout = QVBoxLayout(model_group)
         model_group_layout.addWidget(model_content)
@@ -449,9 +451,6 @@ class TaskAnnotationWidget(QWidget):
         self.links.setChecked(True)
         panel.addWidget(self.links)
         self.links.setVisible(task == "pose")
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
         self.current_label = QLabel()
         layout.addWidget(self.current_label)
         self.status = QLabel(
@@ -518,6 +517,7 @@ class TaskAnnotationWidget(QWidget):
             shortcut.activated.connect(callback)
         self.refresh_classes()
         self.update_editability()
+        self.nav.collect_file_actions(self)
 
     def _source_requested(self, action):
         handlers = {
@@ -863,7 +863,7 @@ class TaskAnnotationWidget(QWidget):
         splits = Counter(s.split for s in self.dataset.samples)
         reviewed = sum(s.classification.reviewed for s in self.dataset.samples)
         self.update_current_label()
-        self.summary.setText(
+        self.nav.set_summary(
             f'Снимков: {len(self.dataset.samples)} · train: {splits["train"]} · val: {splits["val"]} · test: {splits["test"]} · проверено: {reviewed}'
         )
 
@@ -1563,6 +1563,7 @@ class AnnotationTaskModes(QWidget):
         self.controls.add_controls("pose", self.pose.nav)
         self.controls.add_controls("classify", self.classify.nav)
         self.controls.current_changed.connect(self.stack.setCurrentIndex)
+        owner.nav_widget.collect_file_actions(geometry)
         owner.setCentralWidget(self)
 
     def can_close(self):

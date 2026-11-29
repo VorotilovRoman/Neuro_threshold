@@ -161,12 +161,12 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         self.browse_preset_btn.clicked.connect(self._browse_preset_file)
         preset_layout.addWidget(self.browse_preset_btn)
 
-        self.load_preset_btn = QPushButton("Загрузить")
+        self.load_preset_btn = source_dialogs.tag_file_action(QPushButton("Загрузить"), "input", "Загрузить пресет DeepLab…")
         self.load_preset_btn.setToolTip("Загрузить параметры из указанного файла")
         self.load_preset_btn.clicked.connect(self._load_preset)
         preset_layout.addWidget(self.load_preset_btn)
 
-        self.save_preset_btn = QPushButton("Сохранить")
+        self.save_preset_btn = source_dialogs.tag_file_action(QPushButton("Сохранить"), "output", "Сохранить пресет DeepLab…")
         self.save_preset_btn.setToolTip("Сохранить текущие параметры в указанный файл")
         self.save_preset_btn.clicked.connect(self._save_preset)
         preset_layout.addWidget(self.save_preset_btn)

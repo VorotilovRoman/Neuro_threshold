@@ -129,7 +129,6 @@ def setup_layout_dataset_ui(parent):
     parent.image_view.setMinimumSize(600, 500)
     parent.image_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     left_layout.addWidget(parent.image_view)
-    left_layout.addWidget(parent.nav_widget.take_navigation())
 
     parent.info_label = QLabel("No image")
     parent.info_label.setAlignment(Qt.AlignCenter)

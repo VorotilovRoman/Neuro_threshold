@@ -23,3 +23,4 @@ def setup_dataset_analysis_ui(parent):
     build_training(parent)
     build_report(parent)
     connect_source(parent)
+    parent.dataset_source.collect_file_actions(parent, context=parent)

@@ -1,7 +1,6 @@
 """Dataset analysis UI page construction."""
 
-from ui.data_controls import DataControlsWidget
-from ui.dataset_source import make_source_button
+from ui.dataset_source import make_source_button, tag_file_action
 
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -107,16 +106,17 @@ def build_models(parent):
     val_sep = QLabel("<hr><b>Валидация модели на тестовом датасете (YOLO val)</b>")
     ac.addWidget(val_sep)
 
-    parent.validation_source = DataControlsWidget(
-        ("dataset_root", "yolo_yaml"), title="Датасет валидации YOLO"
-    )
     parent.val_data_edit = QLineEdit()
     parent.val_data_edit.setPlaceholderText("data.yaml или папка с data.yaml")
-    parent.validation_source.add_path_field("Источник:", parent.val_data_edit)
-    parent.btn_browse_val_data = parent.validation_source.button("yolo_yaml")
-    parent.btn_browse_val_folder = parent.validation_source.button("dataset_root")
+    parent.btn_browse_val_data = tag_file_action(make_source_button("yolo_yaml"), "input", "Валидация YOLO — YAML…")
+    parent.btn_browse_val_folder = tag_file_action(make_source_button("dataset_root"), "input", "Валидация YOLO — папка…")
     parent.btn_browse_val_folder.clicked.connect(parent.browse_val_folder)
-    ac.addWidget(parent.validation_source)
+    validation_row = QHBoxLayout()
+    validation_row.addWidget(QLabel("Источник валидации:"))
+    validation_row.addWidget(parent.val_data_edit, 1)
+    validation_row.addWidget(parent.btn_browse_val_data)
+    validation_row.addWidget(parent.btn_browse_val_folder)
+    ac.addLayout(validation_row)
 
     val_params_row = QHBoxLayout()
     parent.val_split_combo = QComboBox()

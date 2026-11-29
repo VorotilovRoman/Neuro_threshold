@@ -120,7 +120,7 @@ class ModelResearchApp(QMainWindow):
 
     def set_ground_truth_source(self, path):
         self.ground_truth_path = str(Path(path).resolve())
-        self.reference_source.set_count(None)
+        self.reference_source.set_count(None, key="reference")
         self.truth_path.setText(source_dialogs.display_dataset_source(self.ground_truth_path))
         self.truth_path.setToolTip(self.ground_truth_path)
         self.lbl_truth.setText(
@@ -163,7 +163,7 @@ class ModelResearchApp(QMainWindow):
 
     def clear_report_inputs(self):
         self._invalidate_evaluation()
-        self.report_source.set_count(None)
+        self.report_source.set_count(None, key="reports")
         self._report_paths = []
         self._report_source = None
         self._collection = None
@@ -199,7 +199,7 @@ class ModelResearchApp(QMainWindow):
         self._error = False
         if task == "load":
             self._collection = result
-            self.report_source.set_count(result.image_count, caption="Снимков в отчётах")
+            self.report_source.set_count(result.image_count, caption="Снимков в отчётах", key="reports")
             self._report_paths = list(result.paths)
             self._report_source = result.frame
             extra = (
@@ -242,7 +242,7 @@ class ModelResearchApp(QMainWindow):
             self._task_finished("compare", None, error)
             return
         self._evaluation_result = result
-        self.reference_source.set_count(result.reference_images, caption="Эталонных снимков")
+        self.reference_source.set_count(result.reference_images, caption="Эталонных снимков", key="reference")
         self.results_widget.display_evaluation(result)
         self.lbl_truth.setText(
             f"Эталон проверен: {result.reference_images} снимков, {result.reference_objects} размеченных объектов."
@@ -258,7 +258,7 @@ class ModelResearchApp(QMainWindow):
             not self.evaluation_controller.closed
             and self._evaluation_result is not None
         ):
-            self.centralWidget().ensureWidgetVisible(self.results_widget, 0, 12)
+            self.results_scroll.ensureWidgetVisible(self.results_widget, 0, 12)
 
     def stop_operation(self):
         self.evaluation_controller.stop()

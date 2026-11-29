@@ -117,9 +117,13 @@ class ModelExportWidget(QWidget):
         self.size.valueChanged.connect(self._controls)
         self.nms.toggled.connect(self._controls)
         self.invalidate()
+        self.data_controls.setProperty("headerMounted", True)
+        self.layout().insertWidget(0, self.data_controls)
+        self.data_controls.collect_file_actions(self, context=self, include_views=False)
 
     def invalidate(self, *_):
         self.loaded = None
+        self.load.setProperty("modelLoaded", False)
         self.load.setStyleSheet("")
         self.info.setPlainText("Выберите и загрузите модель для просмотра параметров и доступных форматов.")
         self.sam_key.setVisible(self.kind.currentText() == "SAM")
@@ -171,6 +175,7 @@ class ModelExportWidget(QWidget):
 
     def inspect(self):
         self.loaded = None
+        self.load.setProperty("modelLoaded", False)
         self.load.setStyleSheet("")
         self.info.clear()
         self._start(dict(self._request(), operation="inspect"))
@@ -286,6 +291,7 @@ class ModelExportWidget(QWidget):
                 if isinstance(size, int):
                     self.size.setValue(size)
                 self.threshold.setValue(self.loaded['metadata'].get('threshold', .5))
+                self.load.setProperty('modelLoaded', True)
                 self.load.setStyleSheet('background-color: #b7e4c7; color: #163b24;')
                 self.status.setText("Модель загружена и проверена на CPU. Доступные форматы указаны ниже.")
             else:

@@ -107,6 +107,7 @@ def setup_viewing_dataset_ui(parent):
     full_layout.setContentsMargins(0, 0, 0, 0)
     full_layout.addWidget(QLabel("Исходный снимок"))
     parent.viewer = DatasetReviewGraphicsView()
+    parent.viewer.setAccessibleName("Исходный снимок")
     parent.viewer.setMinimumSize(180, 260)
     parent.viewer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     full_layout.addWidget(parent.viewer, 1)
@@ -117,6 +118,7 @@ def setup_viewing_dataset_ui(parent):
     crop_layout.setContentsMargins(0, 0, 0, 0)
     crop_layout.addWidget(QLabel("Выбранная аннотация · исходное разрешение"))
     parent.crop_view = DatasetReviewGraphicsView()
+    parent.crop_view.setAccessibleName("Кроп выбранного объекта")
     parent.crop_view.selection_enabled = False
     parent.crop_view.setMinimumSize(180, 260)
     parent.crop_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -127,12 +129,10 @@ def setup_viewing_dataset_ui(parent):
 
     main_splitter.addWidget(parent.image_panels_splitter)
 
-    # Navigation belongs to the image area, outside the source/save header.
     image_area = QWidget()
     image_layout = QVBoxLayout(image_area)
     image_layout.setContentsMargins(0, 0, 0, 0)
     image_layout.addWidget(parent.image_panels_splitter, 1)
-    image_layout.addWidget(parent.nav_widget.take_navigation())
     image_layout.addWidget(parent.info_label)
     main_splitter.insertWidget(0, image_area)
 

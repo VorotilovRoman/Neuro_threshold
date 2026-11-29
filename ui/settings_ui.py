@@ -227,8 +227,10 @@ class SettingsWidget(QWidget):
         save_btn = self.data_controls.add_output("settings", callback=self.save_settings)
         save_btn.setDefault(True)
         save_btn.setMinimumWidth(180)
-        footer.addWidget(self.data_controls)
+        root.insertWidget(0, self.data_controls)
         root.addLayout(footer)
+        self.data_controls.setProperty("headerMounted", True)
+        self.data_controls.collect_file_actions(self)
 
     @staticmethod
     def _add_slider_row(layout, title, lo, hi, tooltip):

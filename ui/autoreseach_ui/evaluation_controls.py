@@ -27,6 +27,8 @@ def hint(text):
 
 
 def setup_evaluation_controls(owner, layout):
+    owner.data_controls = DataControlsWidget(("reference_folder", "yolo_yaml", "reports", "report_folder"), profile="reports")
+    layout.insertWidget(0, owner.data_controls)
     sources = QHBoxLayout()
     reference = QGroupBox("1. Правильная ручная разметка")
     box = QVBoxLayout(reference)
@@ -35,10 +37,9 @@ def setup_evaluation_controls(owner, layout):
             "Выберите эталон: изображения с правильными рамками или контурами. Программа сравнит методы с этой разметкой."
         )
     )
-    owner.reference_source = DataControlsWidget(("reference_folder", "yolo_yaml"))
+    owner.reference_source = owner.data_controls
     owner.btn_truth_yaml = owner.reference_source.button("yolo_yaml")
     owner.btn_truth_folder = owner.reference_source.button("reference_folder")
-    box.addWidget(owner.reference_source)
     owner.truth_path = QLineEdit()
     owner.truth_path.setReadOnly(True)
     owner.truth_path.setPlaceholderText("Эталон ещё не выбран")
@@ -60,12 +61,11 @@ def setup_evaluation_controls(owner, layout):
             "Добавьте готовые отчёты для тех же изображений. Можно сравнить пороговые и градиентные методы вместе."
         )
     )
-    owner.report_source = DataControlsWidget(("reports", "report_folder"))
+    owner.report_source = owner.data_controls
     owner.btn_report_files = owner.report_source.button("reports")
     owner.btn_select = owner.report_source.button("report_folder")
     owner.btn_clear_reports = QPushButton("Очистить отчёты")
     report_buttons = QHBoxLayout()
-    report_buttons.addWidget(owner.report_source, 1)
     report_buttons.addWidget(owner.btn_clear_reports)
     box.addLayout(report_buttons)
 

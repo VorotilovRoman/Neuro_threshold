@@ -4,6 +4,7 @@ import pandas as pd
 from PyQt5.QtCore import Qt, QSignalBlocker
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSplitter, QTabWidget, QTextBrowser, QVBoxLayout, QWidget
 from ui.log_widget import LogWidget
+from ui.dataset_source import tag_file_action
 from ui.autoreseach_ui.evaluation_controls import hint, setup_evaluation_controls
 from ui.autoreseach_ui.result_models import ComparisonTable, IMAGE_COLUMNS
 from utils_new.import_export.evaluation_export import preset_settings_text
@@ -96,7 +97,7 @@ class ComparisonResultsWidget(QWidget):
         )
         layout.addWidget(self.metric_hint)
         actions = QHBoxLayout()
-        self.add_btn = QPushButton("Добавить выбранные настройки в пресеты")
+        self.add_btn = tag_file_action(QPushButton("Добавить выбранные настройки в пресеты"), "output")
         self.add_btn.setToolTip(
             "Сохранить выбранные полные настройки во вкладках «Пороговые методы» или «Градиентные методы». Несколько строк выбираются с Ctrl/Shift."
         )
@@ -239,7 +240,7 @@ class ComparisonResultsWidget(QWidget):
 
 
 def setup_model_research_ui(owner):
-    scroll = QScrollArea()
+    scroll = owner.results_scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     content = QWidget()
     layout = QVBoxLayout(content)
@@ -281,3 +282,12 @@ def setup_model_research_ui(owner):
     owner.log_toggle.toggled.connect(owner.log_widget.setVisible)
     layout.addWidget(owner.log_toggle)
     layout.addWidget(owner.log_widget)
+    owner.takeCentralWidget()
+    shell = QWidget()
+    root = QVBoxLayout(shell)
+    root.setContentsMargins(0, 0, 0, 0)
+    root.addWidget(owner.data_controls)
+    root.addWidget(scroll, 1)
+    owner.setCentralWidget(shell)
+    owner.data_controls.setProperty('headerMounted', True)
+    owner.data_controls.collect_file_actions(owner, context=owner)

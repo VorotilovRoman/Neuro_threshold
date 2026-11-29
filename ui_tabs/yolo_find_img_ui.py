@@ -59,7 +59,8 @@ class setup_yolo_find_img_ui(object):
         left_header.addStretch()
         self.dataset_source = DataControlsWidget(("folder",), profile="yolo_sort")
         self.select_folder_btn = self.dataset_source.button("folder")
-        left_layout.addWidget(self.dataset_source)
+        main_layout.insertWidget(0, self.dataset_source)
+        self.dataset_source.setProperty('headerMounted', True)
         left_layout.addLayout(left_header)
 
         self.current_folder_label = QLabel("Папка не выбрана")
@@ -317,6 +318,7 @@ class setup_yolo_find_img_ui(object):
         self.statusbar.showMessage("Готов")
 
         self.retranslateUi(MainWindow)
+        self.dataset_source.collect_file_actions(MainWindow)
 
     def retranslateUi(self, MainWindow):
         pass

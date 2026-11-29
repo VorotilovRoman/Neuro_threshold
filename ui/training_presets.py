@@ -53,6 +53,9 @@ class TrainingPresetBar(QWidget):
                 self.selector.setItemData(self.selector.count()-1,preset.get('description',''),3)
         self.apply_button=QPushButton('Применить')
         self.import_button=QPushButton('JSON…');self.save_button=QPushButton('Сохранить…')
+        from ui.dataset_source import tag_file_action
+        tag_file_action(self.import_button, "input", "Загрузить пресет обучения из JSON…")
+        tag_file_action(self.save_button, "output", "Сохранить пресет обучения в JSON…")
         self.import_button.setToolTip('Загрузить полный пресет из JSON')
         self.save_button.setToolTip('Сохранить полную конфигурацию в JSON')
         self.extra_button=QPushButton('Доп. JSON…')

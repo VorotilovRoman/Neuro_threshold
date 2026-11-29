@@ -256,8 +256,9 @@ with patch('ui.autoreseach_ui.evaluation_controller.evaluate_dataset',wraps=eval
  assert w.run_analysis();wait();result=w._evaluation_result;assert result is not None
  app.processEvents()
  view=w.results_widget;original=result.rankings.copy(deep=True)
- viewport=w.centralWidget().viewport()
- assert viewport.rect().contains(view.add_btn.mapTo(viewport,view.add_btn.rect().center()))
+ viewport=w.results_scroll.viewport()
+ assert w.data_controls.isVisible() and w.data_controls.mapTo(w,w.data_controls.rect().topLeft()).y()<=10
+ assert viewport.rect().contains(view.methods_table.mapTo(viewport,view.methods_table.rect().center()))
  assert view.methods_table.source.rowCount()==2
  incomplete=result.rankings[~result.rankings.eligible].iloc[0]
  view.tabs.setCurrentIndex(1);assert view.rank_table.select_recipe(incomplete.recipe_key)
@@ -267,8 +268,11 @@ with patch('ui.autoreseach_ui.evaluation_controller.evaluate_dataset',wraps=eval
  bad=result.rankings[(result.rankings.kind=='threshold')&result.rankings.params.map(lambda value:json.loads(value).get('threshold')==100)].iloc[0]
  view.tabs.setCurrentIndex(1);view.rank_table.sortByColumn(3,Qt.DescendingOrder);view.rank_table.select_recipe(bad.recipe_key)
  assert 'Порог: 100' in view.properties.toPlainText() and view.add_btn.isEnabled()
+ w.data_controls._refresh_output_menu()
+ save_action=next(action for action in w.data_controls.output_menu_button.menu().actions() if action.text()==view.add_btn.text())
+ assert save_action.isEnabled() and view.add_btn.isHidden()
  with patch.object(w,'add_to_presets') as save:
-  view.add_btn.click();assert save.call_args.args[0].iloc[0].recipe_key==bad.recipe_key
+  save_action.trigger();assert save.call_args.args[0].iloc[0].recipe_key==bad.recipe_key
  view.tabs.setCurrentIndex(2);view.problem_filter.setCurrentIndex(3)
  assert len(view.image_table.source.frame)==2 and (view.image_table.source.frame.fn>0).all()
  view.kind_filter.setCurrentIndex(1);assert set(view.rank_table.source.frame.kind)=={'threshold'}

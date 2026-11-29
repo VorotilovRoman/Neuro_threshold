@@ -499,7 +499,7 @@ class YoloInspectWindow(QMainWindow):
         idx = self.current_index
         total = len(self._lazy_cache)
 
-        self.info_label.setText(f"Image {idx + 1} of {total}")
+        self.info_label.setText(os.path.basename(self.image_paths[idx]))
         current_file = os.path.basename(self.image_paths[idx])
         self.log(f"Отображён снимок: {current_file}")
 

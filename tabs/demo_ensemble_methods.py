@@ -707,7 +707,7 @@ class YoloDemoWindow(QMainWindow):
         total = len(self.images)
         if total > 0:
             self.current_file_label.setText(
-                f"{self.current_index + 1} / {total}: {os.path.basename(self.image_paths[self.current_index])}"
+                os.path.basename(self.image_paths[self.current_index])
             )
         print_flush("=== display_current_groundtruth END ===")
 

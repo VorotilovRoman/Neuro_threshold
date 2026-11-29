@@ -64,11 +64,12 @@ controls.button('folder').click();assert len(folders)==2
 assert 'torch' not in sys.modules and 'cv2' not in sys.modules
 ''')
 
-    def test_counter_boundaries_detached_busy_state_and_source_only_counts(self):
+    def test_counter_boundaries_top_busy_state_and_source_only_counts(self):
         self.gui('''
 w=QWidget();layout=QVBoxLayout(w)
 controls=DataControlsWidget(navigation=True)
-layout.addWidget(controls);layout.addWidget(controls.take_navigation());w.show();app.processEvents()
+layout.addWidget(controls);w.show();app.processEvents()
+assert controls.navigation_widget.parent() is controls and not hasattr(controls,'take_navigation')
 pages=QSignalSpy(controls.goto_page)
 controls.set_current_index(0,3)
 assert not controls._prev_btn.isEnabled() and controls._next_btn.isEnabled()
@@ -91,6 +92,9 @@ batch=DataControlsWidget(('yolo_yaml',));layout.addWidget(batch)
 assert batch.navigation_widget is None
 batch.set_count(42);assert batch.count_label.text()=='Снимков: 42'
 batch.set_count(None);assert batch.count_label.isHidden()
+batch.set_count(42,caption='Эталон',key='reference');batch.set_count(40,caption='Отчёты',key='reports')
+assert batch.count_label.text()=='Эталон: 42 · Отчёты: 40'
+batch.set_count(None,key='reports');assert batch.count_label.text()=='Эталон: 42'
 ''')
 
     def test_output_menu_uses_real_enabled_state_and_preserves_callbacks(self):
@@ -112,6 +116,39 @@ save.click();export.menu().actions()[1].trigger()
 assert calls[-2:]==['project',True]
 ''')
 
+    def test_bound_file_actions_preserve_availability_and_shared_colors(self):
+        self.gui('''
+from PyQt5.QtWidgets import QPushButton
+from ui.dataset_source import tag_file_action
+root=QWidget();layout=QVBoxLayout(root);controls=DataControlsWidget(('images',))
+layout.addWidget(controls);body=QWidget();body_layout=QVBoxLayout(body);layout.addWidget(body)
+model=tag_file_action(QPushButton('Загрузить модель'), 'input');body_layout.addWidget(model)
+save=tag_file_action(QPushButton('Сохранить конфигурацию'), 'output');body_layout.addWidget(save)
+calls=[];model.clicked.connect(lambda:calls.append('model'));save.clicked.connect(lambda:calls.append('save'))
+controls.setProperty('headerMounted',True);controls.collect_file_actions(root)
+root.show();app.processEvents()
+assert model.isHidden() and save.isHidden() and controls.file_menu_button.isVisible()
+controls._refresh_file_menu();controls.file_menu_button.menu().actions()[0].trigger()
+controls._refresh_output_menu();controls.output_menu_button.menu().actions()[0].trigger()
+assert calls==['model','save']
+def color(button):
+ app.processEvents();return button.grab().toImage().pixelColor(7,7).name()
+assert color(controls.button('images'))=='#1d4ed8'
+assert color(controls.output_menu_button)=='#15803d'
+model.setProperty('modelLoaded',True);app.processEvents();app.processEvents()
+assert controls.file_menu_button.property('fileReady') and color(controls.file_menu_button)=='#15803d'
+model.setEnabled(False);app.processEvents();app.processEvents()
+assert not controls.file_menu_button.isEnabled() and color(controls.file_menu_button)=='#e5e7eb'
+model.setEnabled(True);app.processEvents();controls._refresh_file_menu()
+assert controls.file_menu_button.isEnabled()
+ready=[False]
+button=controls.add_output('derived',enabled_when=lambda:ready[0])
+controls._sync_bindings();assert not button.isEnabled()
+ready[0]=True;controls._sync_bindings();assert button.isEnabled()
+body.hide();app.processEvents();app.processEvents()
+assert not controls.file_menu_button.isVisible()
+''')
+
     def test_all_tabs_and_training_forms_use_the_common_block(self):
         self.gui('''
 from main import ImagePlayer
@@ -122,6 +159,15 @@ for index,(key,title) in enumerate(ALL_TABS):
  window.tab_widget.setCurrentIndex(index);app.processEvents();owner=window._tab_widgets[index]
  blocks=owner.findChildren(DatasetSourceWidget)
  assert blocks and all(isinstance(block,DataControlsWidget) for block in blocks),key
+ for block in blocks:
+  if block.isVisible():
+   assert block.mapTo(owner,block.rect().topLeft()).y()<=20,(key,block.mapTo(owner,block.rect().topLeft()).y())
+   if block.navigation_widget is not None:assert block.navigation_widget.parent() is block
+ for button in owner.findChildren(QWidget):
+  if button.property('fileActionRole') and button.isVisible():
+   parent=button.parentWidget()
+   while parent is not None and not isinstance(parent,DataControlsWidget):parent=parent.parentWidget()
+   assert parent is not None and parent.property('headerMounted'),(key,button.objectName())
  assert window.width()<=1280,(key,window.width())
  if key in ('labeler','test'):
   assert isinstance(owner.task_modes.controls,DataControlsSwitcher)
@@ -131,7 +177,17 @@ for index,(key,title) in enumerate(ALL_TABS):
   assert 'dataset' in owner.dataset_source.output_buttons
   assert owner.dataset_source.navigation_widget is None
  if key=='settings':assert not any(block.buttons for block in blocks)
+ if key=='dataset_analysis':
+  for page in range(owner.toolbox.count()):
+   owner.toolbox.setCurrentIndex(page);app.processEvents()
+   if owner.val_data_edit.isVisible():break
+  assert owner.val_data_edit.isVisible() and not owner.btn_browse_val_data.isVisible()
  if key=='yolo_train':
+  for family in range(owner.tab_widget.count()):
+   owner.tab_widget.setCurrentIndex(family);app.processEvents()
+   assert owner.file_controls.currentIndex()==family
+   active=owner.file_controls.currentWidget()
+   assert active.isVisible() and active.mapTo(owner,active.rect().topLeft()).y()<=20
   assert all(hasattr(getattr(owner,kind+'_train_widget'),'dataset_source') for kind in ('yolo','unet','deeplab','segformer','sam'))
   assert owner.model_export_widget.data_controls.output_buttons['ONNX'] is owner.model_export_widget.buttons['ONNX']
 window.close()

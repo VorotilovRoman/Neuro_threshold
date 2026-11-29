@@ -12,7 +12,7 @@ UI-слой вкладки YOLO + AE/VAE.
   • лог с кнопкой переключения — в правой половине, под настройками.
 """
 
-from ui.dataset_source import make_source_button
+from ui.dataset_source import make_source_button, tag_file_action
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -53,7 +53,8 @@ def setup_yolo_ae_vae_ui(parent):
     parent.reset_zoom_button = QPushButton("Reset zoom")
 
     # Кнопки сохранения — сразу после блока загрузки изображений.
-    parent.btn_save_image = parent.nav_widget.add_output("crop", caption="💾 Сохранить снимок")
+    parent.btn_save_image = parent.nav_widget.add_output("crop", caption="💾 Сохранить снимок",
+        enabled_when=lambda: getattr(parent, 'displayed_image', None) is not None)
     parent.btn_save_image.setToolTip(
         "Сохранить обработанный кроп из второго окна:\n"
         "после авто-обрезки, авто-доворота, ручных поворотов,\n"
@@ -63,7 +64,8 @@ def setup_yolo_ae_vae_ui(parent):
         "QPushButton { background-color: #27ae60; color: white; font-weight: 600; }"
     )
 
-    parent.btn_save_errmap = parent.nav_widget.add_output("error_map", caption="🗺 Сохранить карту дефектов")
+    parent.btn_save_errmap = parent.nav_widget.add_output("error_map", caption="🗺 Сохранить карту дефектов",
+        enabled_when=lambda: getattr(parent, '_error_bgr', None) is not None)
     parent.btn_save_errmap.setToolTip(
         "Сохранить текущую карту ошибок AE/VAE (то, что в 4-м окне)."
     )
@@ -72,7 +74,8 @@ def setup_yolo_ae_vae_ui(parent):
     )
 
     # NEW: сохранить все кропы
-    parent.btn_save_all_crops = parent.nav_widget.add_output("all_crops", caption="📁 Сохранить все кропы")
+    parent.btn_save_all_crops = parent.nav_widget.add_output("all_crops", caption="📁 Сохранить все кропы",
+        enabled_when=lambda: getattr(parent, 'original_image', None) is not None and bool(getattr(parent, 'current_detections', ())))
     parent.btn_save_all_crops.setToolTip(
         "Для каждого объекта из списка построить изображение\n"
         "с текущими параметрами кропа/доворота/морфологии\n"
@@ -84,6 +87,7 @@ def setup_yolo_ae_vae_ui(parent):
     )
 
     main_layout.addWidget(parent.nav_widget)
+    parent.nav_widget.setProperty('headerMounted', True)
     save_row = QHBoxLayout()
     save_row.addWidget(parent.reset_zoom_button)
     save_row.addStretch()
@@ -176,7 +180,7 @@ def setup_yolo_ae_vae_ui(parent):
     parent.preset_combo.setEditable(False)
     parent.preset_combo.setMinimumWidth(150)
     presets_layout.addWidget(parent.preset_combo, 0, 1)
-    parent.save_preset_btn = QPushButton("Сохранить пресет")
+    parent.save_preset_btn = tag_file_action(QPushButton("Сохранить пресет"), "output")
     presets_layout.addWidget(parent.save_preset_btn, 1, 0)
     parent.delete_preset_btn = QPushButton("Удалить")
     presets_layout.addWidget(parent.delete_preset_btn, 1, 1)
@@ -429,3 +433,4 @@ def setup_yolo_ae_vae_ui(parent):
     main_splitter.addWidget(right_scroll_area)
     main_splitter.setSizes([400, 500])
     main_layout.addWidget(main_splitter, 1)
+    parent.nav_widget.collect_file_actions(parent)

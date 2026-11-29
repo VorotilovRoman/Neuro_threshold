@@ -707,7 +707,7 @@ class ViewingDataset(QMainWindow):
         if total == 0:
             self.info_label.setText("No images")
         else:
-            self.info_label.setText(f"Image {self.current_idx + 1} of {total}")
+            self.info_label.setText(Path(self.image_paths[self.current_idx]).name)
 
     # ------------------------------------------------------------------
     # Отображение текущего изображения

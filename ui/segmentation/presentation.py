@@ -161,7 +161,7 @@ def display(owner):
         owner.current_gray = frame.gray
         results.prepare_frame(owner, frame.gray)
         owner.info_label.setText(
-            f"Изображение {owner.current_index + 1} из {len(owner.image_paths)} — {Path(frame.path).name}"
+            f"{Path(frame.path).name} · {source.image.shape[1]}×{source.image.shape[0]} px"
         )
         owner.nav_widget.set_current_index(owner.current_index, len(owner.image_paths))
         for name, _ in STAGES[owner.segmentation_kind]:

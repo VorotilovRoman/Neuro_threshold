@@ -52,6 +52,7 @@ def setup_sahi_slicer_ui(parent):
     parent.dataset_type_combo = parent.dataset_source.type_combo
     parent.input_format_combo = parent.dataset_source.format_combo
     main_layout.addWidget(parent.dataset_source)
+    parent.dataset_source.setProperty('headerMounted', True)
     parent.btn_images = parent.btn_folder
     top_layout = QHBoxLayout()
     parent.progress_bar = QProgressBar()
@@ -178,7 +179,8 @@ def setup_sahi_slicer_ui(parent):
     parent.output_edit = QLineEdit()
     parent.output_edit.setReadOnly(True)
     parent.output_edit.setPlaceholderText("Папка не выбрана")
-    parent.btn_browse_output = QPushButton("Выбрать...")
+    from ui.dataset_source import tag_file_action
+    parent.btn_browse_output = tag_file_action(QPushButton("Выбрать..."), "input", "Папка результата SAHI…")
     parent.btn_open_output = QPushButton("Открыть")
     parent.btn_open_output.setMaximumWidth(90)
     parent.btn_open_output.setEnabled(False)
@@ -310,3 +312,4 @@ def setup_sahi_slicer_ui(parent):
     parent.btn_browse_output.clicked.connect(parent.browse_output)
     parent.btn_open_output.clicked.connect(parent.open_output_folder)
     parent.btn_generate.clicked.connect(parent.on_generate)
+    parent.dataset_source.collect_file_actions(parent, context=parent)

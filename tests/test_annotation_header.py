@@ -52,7 +52,7 @@ for cls in (Labeler,ViewingDataset):
   nav=pane.nav_widget if index==0 else pane.nav
   page=m.header_stack.currentWidget()
   assert page is nav and nav.source_widget is nav
-  assert nav.navigation_widget.parent() is not nav
+  assert nav.navigation_widget.parent() is nav
   assert m.stack.currentIndex()==index and m.header_stack.currentIndex()==index
   assert page.height()<60 and w.minimumSizeHint().width()<1100
   if index:

@@ -53,6 +53,7 @@ def build_source(parent):
     parent.dataset_type_combo = parent.dataset_source.type_combo
     parent.input_format_combo = parent.dataset_source.format_combo
     main_layout.addWidget(parent.dataset_source)
+    parent.dataset_source.setProperty('headerMounted', True)
     parent.btn_load_unet = parent.dataset_source.button("unet_yaml")
     top_layout = QHBoxLayout()
     parent.toggle_log_btn = QPushButton("Показать лог")

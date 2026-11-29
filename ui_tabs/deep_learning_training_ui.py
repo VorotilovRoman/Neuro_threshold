@@ -1,6 +1,6 @@
 # deep_learning_training_ui.py
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QScrollArea, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 
 from ui.DL_train_settings_base import UNetTrainWidget, YOLOTrainWidget
 from ui.DL_train_settings_new_model import (
@@ -97,6 +97,15 @@ def setup_deep_learning_training_ui(parent):
     parent.autoencoder_train_widget.stop_training.connect(parent.on_stop_autoencoder)
     parent.tab_widget.addTab(wrap_in_scroll(parent.autoencoder_train_widget), 'Обучение VAE/AE')
 
+    parent.file_controls = QStackedWidget()
+    for widget in (yolo_widget, unet_widget, deeplab_widget, segformer_widget, sam_widget,
+                   parent.model_export_widget, parent.autoencoder_train_widget):
+        controls = getattr(widget, 'dataset_source', None) or getattr(widget, 'data_controls', None) or widget.source_widget
+        parent.file_controls.addWidget(controls)
+        controls.setProperty('headerMounted', True)
+        controls.collect_file_actions(widget, context=widget, include_views=False)
+    parent.tab_widget.currentChanged.connect(parent.file_controls.setCurrentIndex)
+    main_layout.insertWidget(0, parent.file_controls)
     splitter.addWidget(right_widget)
     splitter.setStretchFactor(0, 1)
     splitter.setStretchFactor(1, 1)

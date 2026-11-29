@@ -112,6 +112,7 @@ class SAMTrainWidget(BaseTrainWidget):
 
     def _path(self, label, callback, placeholder):
         edit, button = QLineEdit(), QPushButton("…")
+        sources.tag_file_action(button, "input", label)
         edit.setPlaceholderText(placeholder)
         row = QHBoxLayout()
         row.addWidget(edit)

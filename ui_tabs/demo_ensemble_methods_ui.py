@@ -282,6 +282,7 @@ def setup_demo_ensemble_methods_ui(parent):
     source_layout = QVBoxLayout(source_group)
     source_layout.setContentsMargins(0, 0, 0, 0)
     parent.nav_widget = DataControlsWidget(navigation=True, profile="yolo_demo")
+    parent.nav_widget.setProperty("headerMounted", True)
     source_layout.addWidget(parent.nav_widget)
     parent.current_file_label = QLabel("")
     source_layout.addWidget(parent.current_file_label)
@@ -350,3 +351,4 @@ def setup_demo_ensemble_methods_ui(parent):
     right_scroll_area.setWidget(right_content)
     h_splitter.addWidget(right_scroll_area)
     h_splitter.setSizes([350, 550])
+    parent.nav_widget.collect_file_actions(parent)

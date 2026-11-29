@@ -3,10 +3,25 @@
 Only UI lives here. Callers supply handlers; no dataset parsing, image reads,
 model inference or filesystem writes happen while configuring this component.
 """
-from PyQt5.QtCore import Qt, pyqtSignal, QSize
+from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
                             QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton)
-from ui.dataset_source import DatasetSourceWidget, ACTIONS
+from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
+
+TOOLBAR_STYLE = """
+QWidget#dataControls { border-bottom: 1px solid palette(mid); }
+QPushButton[fileActionRole="input"], QToolButton[fileActionRole="input"] {
+ background: #1d4ed8; color: white; border: 1px solid #1e40af; border-radius: 4px; padding: 4px 6px; }
+QPushButton[fileActionRole="output"], QToolButton[fileActionRole="output"], QToolButton[fileReady="true"], QPushButton[modelLoaded="true"] {
+ background: #15803d; color: white; border: 1px solid #166534; border-radius: 4px; padding: 4px 6px; }
+QPushButton[fileActionRole]:hover, QToolButton[fileActionRole]:hover { border: 1px solid #f59e0b; }
+QPushButton[fileActionRole]:focus, QToolButton[fileActionRole]:focus { border: 2px solid #f59e0b; }
+QPushButton[fileActionRole]:disabled, QToolButton[fileActionRole]:disabled {
+ background: #e5e7eb; color: #4b5563; border: 1px solid #cbd5e1; }
+QSpinBox#dataImageIndex { border: 1px solid #64748b; border-radius: 4px; padding: 3px; font-weight: bold; }
+QLabel#dataImageTotal { font-weight: bold; padding: 0px 3px; }
+QPushButton[fileActionRole][compact="true"] { padding: 3px; }
+"""
 
 TASKS = (("objects", "Объекты: BBox / OBB / Segment"),
          ("pose", "Pose — ключевые точки"),
@@ -23,11 +38,11 @@ OUTPUTS = {
 
 
 class DataControlsWidget(DatasetSourceWidget):
-    """One configurable block, optionally with detachable image navigation.
+    """One top block containing sources, outputs and optional image navigation.
 
     ``button``/``requested`` describe source controls; ``output_buttons`` are
     separate, so callers cannot mistake save actions for import formats.
-    Busy state covers detached navigation as well as source/output controls.
+    File bindings retain the original handlers and their enabled state.
     """
     source_requested = pyqtSignal(str)
     load_images = pyqtSignal()
@@ -45,9 +60,19 @@ class DataControlsWidget(DatasetSourceWidget):
         if actions is None:
             actions = ("images", "folder")
         super().__init__(actions, parent=parent, **kwargs)
+        self.setObjectName("dataControls")
+        self.setStyleSheet(TOOLBAR_STYLE)
+        self._bindings = []
+        self._managed_buttons = set()
+        self._sync_pending = False
+        self._styling = False
+        self._disposed = False
+        self.destroyed.connect(lambda: setattr(self, '_disposed', True))
+        self._counts = {}
         self.source_widget = self
         self.task = None
         self.output_buttons = {}
+        self._output_readiness = {}
         self._pinned_outputs = set()
         self.navigation_widget = None
         self._current = self._total = 0
@@ -59,6 +84,15 @@ class DataControlsWidget(DatasetSourceWidget):
         self.header_layout.setContentsMargins(0, 0, 0, 0)
         self.header_layout.setSpacing(4)
         self.header_layout.addWidget(self._bar, 1, Qt.AlignVCenter)
+        self.file_menu_button = QToolButton(self)
+        self.file_menu_button.setText("Файлы…")
+        self.file_menu_button.setToolTip("Загрузка моделей, весов, пресетов и дополнительных источников этой вкладки.")
+        self.file_menu_button.setPopupMode(QToolButton.InstantPopup)
+        self.file_menu_button.setMenu(QMenu(self.file_menu_button))
+        self.file_menu_button.menu().aboutToShow.connect(self._refresh_file_menu)
+        self.header_layout.addWidget(self.file_menu_button)
+        self.file_menu_button.hide()
+        self._manage_button(self.file_menu_button, "input")
         self._layout.insertLayout(0, self.header_layout)
         self.outputs_widget = QWidget(self)
         self.outputs_layout = QHBoxLayout(self.outputs_widget)
@@ -71,6 +105,7 @@ class DataControlsWidget(DatasetSourceWidget):
         self.output_menu_button.menu().aboutToShow.connect(self._refresh_output_menu)
         self.outputs_layout.addWidget(self.output_menu_button)
         self.output_menu_button.hide()
+        self._manage_button(self.output_menu_button, "output")
         self.header_layout.addWidget(self.outputs_widget)
         self.outputs_widget.hide()
         self.count_label = QLabel(self)
@@ -83,6 +118,153 @@ class DataControlsWidget(DatasetSourceWidget):
             self.configure_task(task)
         if not self.actions:
             self._bar.hide()
+        for button in self.buttons.values():
+            self._manage_button(button, "input")
+        self._manage_button(self.overflow, "input")
+
+    def _manage_button(self, button, role):
+        tag_file_action(button, role)
+        self._managed_buttons.add(button)
+        button.setStyleSheet("")
+        button.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Show and watched.property('topFileActionBound'):
+            watched.hide()
+        if watched in getattr(self, '_managed_buttons', ()) and event.type() == QEvent.StyleChange:
+            if watched.styleSheet() and not self._styling:
+                self._styling = True
+                watched.setStyleSheet("")
+                self._styling = False
+        if watched in getattr(self, '_managed_buttons', ()) and event.type() == QEvent.DynamicPropertyChange:
+            if bytes(event.propertyName()) == b'modelLoaded':
+                watched.style().unpolish(watched)
+                watched.style().polish(watched)
+        if getattr(self, '_bindings', None) and event.type() in (
+                QEvent.Show, QEvent.Hide, QEvent.EnabledChange, QEvent.DynamicPropertyChange, QEvent.LayoutRequest):
+            self._schedule_sync()
+        return super().eventFilter(watched, event)
+
+    def _schedule_sync(self, *_):
+        if not self._sync_pending and not self._disposed:
+            self._sync_pending = True
+            QTimer.singleShot(0, self._sync_bindings)
+
+    def _binding_active(self, binding):
+        context, scope = binding['context'], binding['scope']
+        try:
+            context.objectName()  # Reject already destroyed contexts during close.
+            return context is scope or context.isVisibleTo(scope)
+        except RuntimeError:
+            return False
+
+    def _binding_enabled(self, binding):
+        enabled = binding.get('enabled')
+        try:
+            return bool(enabled()) if enabled is not None else binding['button'].isEnabled()
+        except RuntimeError:
+            return False
+
+    @staticmethod
+    def _binding_loaded(binding):
+        try:
+            button = binding.get('button')
+            return button is not None and bool(button.property('modelLoaded'))
+        except RuntimeError:
+            return False
+
+    def _sync_bindings(self):
+        self._sync_pending = False
+        if self._disposed: return
+        for key, ready in self._output_readiness.items():
+            button = self.output_buttons[key]
+            allowed = bool(ready())
+            if allowed == button.testAttribute(Qt.WA_ForceDisabled):
+                button.setEnabled(allowed)
+        active = [item for item in self._bindings if self._binding_active(item)]
+        inputs = [item for item in active if item['role'] == 'input']
+        self.file_menu_button.setVisible(bool(inputs))
+        self.file_menu_button.setEnabled(any(self._binding_enabled(item) for item in inputs))
+        ready = any(self._binding_loaded(item) for item in inputs)
+        if self.file_menu_button.property('fileReady') != bool(ready):
+            self.file_menu_button.setProperty('fileReady', bool(ready))
+            self.file_menu_button.style().unpolish(self.file_menu_button)
+            self.file_menu_button.style().polish(self.file_menu_button)
+        bound_outputs = any(item['role'] == 'output' for item in active)
+        grouped = bound_outputs or len(set(self.output_buttons) - self._pinned_outputs) > 2
+        for key, button in self.output_buttons.items():
+            button.setVisible(not grouped or key in self._pinned_outputs)
+        self.output_menu_button.setVisible(grouped)
+        self.outputs_widget.setVisible(bool(self.output_buttons) or bound_outputs)
+        enabled = any(button.isEnabled() for key, button in self.output_buttons.items() if key not in self._pinned_outputs)
+        enabled = enabled or any(self._binding_enabled(item) for item in active if item['role'] == 'output')
+        self.output_menu_button.setEnabled(enabled)
+
+    def collect_file_actions(self, scope, *, context=None, include_views=True):
+        """Expose declared file actions in the top bar; preserve their handlers."""
+        for button in scope.findChildren(QWidget):
+            role = button.property('fileActionRole')
+            if role not in ('input', 'output') or button.property('topFileActionBound'):
+                continue
+            if button in self._managed_buttons or any(button in block._managed_buttons for block in scope.findChildren(DataControlsWidget)):
+                continue
+            self._bind_button(button, scope, context or getattr(button, '_file_action_context', button.parentWidget()))
+        if include_views:
+            for view in scope.findChildren(QWidget):
+                if not hasattr(view, 'save_current_image') or not hasattr(view, '_current_pixmap') or view.property('topViewExportBound'):
+                    continue
+                view.setProperty('topViewExportBound', True)
+                parent = view.parentWidget()
+                title = view.accessibleName() or (parent.title() if hasattr(parent, 'title') else 'Снимок')
+                enabled = lambda view=view: view._current_pixmap is not None and not view._current_pixmap.isNull()
+                for caption, callback in (("Текущий вид с разметкой", view.save_current_image), ("Изображение без разметки", view.save_source_image)):
+                    self._bindings.append(dict(role='output', group=title, caption=caption,
+                        callback=callback, enabled=enabled, context=view, scope=scope))
+                scene = view.scene() if callable(view.scene) else view.scene
+                scene.changed.connect(self._schedule_sync)
+                view.installEventFilter(self)
+        self._sync_bindings()
+
+    def _bind_button(self, button, scope, context, caption=None):
+        if button.property('topFileActionBound'): return
+        button.setProperty('topFileActionBound', True)
+        self._bindings.append(dict(button=button, role=button.property('fileActionRole'),
+            caption=caption or button.property('fileActionCaption') or button.text(), context=context, scope=scope))
+        button.hide()
+        button.installEventFilter(self)
+        ancestor = button.parentWidget()
+        while ancestor is not None:
+            ancestor.installEventFilter(self)
+            if ancestor is scope: break
+            ancestor = ancestor.parentWidget()
+
+    def _populate_bindings(self, menu, role):
+        groups = {}
+        for item in self._bindings:
+            if item['role'] != role or not self._binding_active(item): continue
+            target = menu
+            if item.get('group'):
+                title = item['group']
+                target = groups.setdefault(title, menu.addMenu(title)) if title not in groups else groups[title]
+            button = item.get('button')
+            if button is not None and button.menu() is not None:
+                submenu = target.addMenu(item['caption'])
+                submenu.setEnabled(self._binding_enabled(item))
+                submenu.addActions(button.menu().actions())
+            else:
+                action = target.addAction(item['caption'])
+                action.setEnabled(self._binding_enabled(item))
+                if self._binding_loaded(item):
+                    action.setCheckable(True)
+                    action.setChecked(True)
+                callback = item.get('callback') or button.click
+                action.triggered.connect(lambda checked=False, callback=callback: callback())
+
+    def _refresh_file_menu(self):
+        self._sync_bindings()
+        menu = self.file_menu_button.menu()
+        menu.clear()
+        self._populate_bindings(menu, 'input')
 
     def _dispatch_source(self, action):
         if action == "yolo_yaml" and self.task == "classify":
@@ -136,7 +318,7 @@ class DataControlsWidget(DatasetSourceWidget):
             menu.addAction(caption, lambda checked=False, action=action: self.requested.emit(action))
         button.setMenu(menu)
 
-    def add_output(self, key, button=None, *, caption=None, tooltip=None, callback=None, menu=(), pinned=False):
+    def add_output(self, key, button=None, *, caption=None, tooltip=None, callback=None, menu=(), pinned=False, enabled_when=None):
         if key in self.output_buttons:
             raise ValueError(f"Duplicate output action: {key}")
         default_caption, default_hint = OUTPUTS.get(key, (key, ""))
@@ -155,16 +337,22 @@ class DataControlsWidget(DatasetSourceWidget):
             button.setMenu(popup)
         self.outputs_layout.insertWidget(self.outputs_layout.count() - 1, button)
         self.output_buttons[key] = button
-        if pinned:
+        if enabled_when is not None:
+            self._output_readiness[key] = enabled_when
+            button.setEnabled(bool(enabled_when()))
+        self._manage_button(button, "input" if key == 'inspect' else "output")
+        if pinned or key in ('labels', 'all_labels'):
             self._pinned_outputs.add(key)
         grouped = len(set(self.output_buttons) - self._pinned_outputs) > 2
         for action, widget in self.output_buttons.items():
             widget.setVisible(not grouped or action in self._pinned_outputs)
         self.output_menu_button.setVisible(grouped)
         self.outputs_widget.show()
+        self._schedule_sync()
         return button
 
     def _refresh_output_menu(self):
+        self._sync_bindings()
         menu = self.output_menu_button.menu()
         menu.clear()
         for key, button in self.output_buttons.items():
@@ -179,6 +367,7 @@ class DataControlsWidget(DatasetSourceWidget):
                 action.setToolTip(button.toolTip())
                 action.setEnabled(button.isEnabled())
                 action.triggered.connect(lambda checked=False, button=button: button.click())
+        self._populate_bindings(menu, 'output')
 
     def add_task_outputs(self, *, save_project, export_yolo):
         if self.task not in ("pose", "classify"):
@@ -190,23 +379,20 @@ class DataControlsWidget(DatasetSourceWidget):
         export = self.add_output("export", menu=entries)
         return save, export
 
-    def set_count(self, total, *, caption="Снимков"):
-        if total is None:
-            self.count_label.hide()
-            return
-        self.count_label.setText(f"{caption}: {max(0, int(total))}")
-        self.count_label.show()
+    def set_count(self, total, *, caption="Снимков", key='default'):
+        if total is None: self._counts.pop(key, None)
+        else: self._counts[key] = f"{caption}: {max(0, int(total))}"
+        self.count_label.setText(' · '.join(self._counts.values()))
+        self.count_label.setVisible(bool(self._counts))
+
+    def set_summary(self, text):
+        target = self._total_label if self.navigation_widget is not None else self.count_label
+        target.setToolTip(text)
 
     def add_path_selector(self, caption, field, browse_button):
         self.add_path_field(caption, field)
         self._paths.addWidget(browse_button)
-
-    def take_navigation(self):
-        if self.navigation_widget is None:
-            raise ValueError("Image navigation is not enabled for this block")
-        self.header_layout.removeWidget(self.navigation_widget)
-        self.navigation_widget.setParent(None)
-        return self.navigation_widget
+        self._manage_button(browse_button, 'input')
 
     def setEnabled(self, enabled):
         super().setEnabled(enabled)
@@ -237,12 +423,14 @@ class DataControlsWidget(DatasetSourceWidget):
         self._prev_btn.setFixedWidth(28)
         self._next_btn.setFixedWidth(28)
         self._page_spin = QSpinBox()
+        self._page_spin.setObjectName('dataImageIndex')
         self._page_spin.setRange(1, 1)
         self._page_spin.setFixedWidth(86)
         self._page_spin.setAlignment(Qt.AlignCenter)
         self._page_spin.setKeyboardTracking(False)
         self._page_spin.setToolTip('Номер текущего снимка. Введите число для перехода.')
         self._total_label = QLabel('/ 0')
+        self._total_label.setObjectName('dataImageTotal')
         self._total_label.setToolTip('Всего снимков в загруженном наборе')
         self.resize_limit = resize_limit or (
             640 if profile == "traditional_ml" else 1024
@@ -260,6 +448,10 @@ class DataControlsWidget(DatasetSourceWidget):
             self._resize_cb,
         ):
             layout.addWidget(widget)
+        self._manage_button(self._prev_btn, 'input')
+        self._manage_button(self._next_btn, 'input')
+        self._prev_btn.setProperty('compact', True)
+        self._next_btn.setProperty('compact', True)
         layout.addStretch()
         self._prev_btn.clicked.connect(self.prev.emit)
         self._next_btn.clicked.connect(self.next.emit)
@@ -332,6 +524,7 @@ class DataControlsSwitcher(QWidget):
         self.selector.currentIndexChanged.connect(self._change)
 
     def add_controls(self, task, controls):
+        controls.setProperty("headerMounted", True)
         self.stack.addWidget(controls)
         self.selector.addItem(dict(TASKS)[task], task)
 

@@ -272,7 +272,7 @@ with TemporaryDirectory() as directory:
  widget=ModelExportWidget();widget.kind.setCurrentText('U-Net');widget.path.setText(str(path))
  widget.inspect();wait(widget)
  assert widget.loaded is not None,widget.status.text()
- assert widget.load.styleSheet()
+ assert widget.load.property("modelLoaded") and not widget.load.styleSheet()
  assert widget.buttons['ONNX'].isEnabled()
  widget.output.setText(str(root/'exports'));widget.start_export('ONNX');wait(widget)
  assert widget.status.text().startswith('Сохранено:'),widget.status.text()
@@ -282,7 +282,7 @@ with TemporaryDirectory() as directory:
  widget.size.setValue(33)
  assert not widget.buttons['NCNN'].isEnabled()
  widget.path.setText(str(root/'different.pth'))
- assert widget.loaded is None
+ assert widget.loaded is None and not widget.load.property("modelLoaded")
  assert not widget.buttons['ONNX'].isEnabled()
  widget.close()
 '''

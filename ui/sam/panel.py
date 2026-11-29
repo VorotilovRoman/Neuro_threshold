@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, 
 from utils_new.import_export.sam_weights import MODELS
 from utils_new.segmentation.backends.sam import MODELS_DIR
 from ui.segmentation.prompt_tools import PromptTools
+from ui.dataset_source import tag_file_action
 
 
 class AutoLabelStack(QStackedWidget):
@@ -55,12 +56,13 @@ class SamPanel(QWidget):
         self.device = QComboBox()
         self.device.addItems(["auto", "cpu", "cuda:0"])
         form.addRow("Устройство:", self.device)
-        self.load = QPushButton("Загрузить SAM")
+        self.load = tag_file_action(QPushButton("Загрузить SAM"), "input", "Загрузить SAM")
         self.set_model_loaded(False)
-        self.download = QPushButton("Скачать файлы…")
+        self.download = tag_file_action(QPushButton("Скачать файлы…"), "input", "Скачать файлы SAM…")
         self.download.setToolTip("Найти локальные веса выбранной архитектуры и предложить скачать отсутствующие файлы.")
         self.download_more = QToolButton()
         self.download_more.setText("⋯")
+        tag_file_action(self.download_more, "input", "Дополнительные веса SAM…")
         self.download_more.setToolTip("Дополнительные веса: SAM3.1 Multiplex. Скачивание без подключения к текущему backend.")
         self.download_more.setPopupMode(QToolButton.InstantPopup)
         model_actions = QHBoxLayout()
@@ -179,6 +181,7 @@ class SamPanel(QWidget):
         row = QHBoxLayout(widget)
         row.setContentsMargins(0, 0, 0, 0)
         edit, button = QLineEdit(), QPushButton("…")
+        tag_file_action(button, "input", "SAM — " + label)
         edit.setPlaceholderText(placeholder)
         button.setMaximumWidth(32)
         row.addWidget(edit)

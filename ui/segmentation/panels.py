@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
 from ui.annotation_objects import AnnotationObjectsWidget
 from ui.annotation_review_view import DatasetReviewGraphicsView
 from ui.data_controls import DataControlsWidget
+from ui.dataset_source import tag_file_action
 from ui.log_widget import LogWidget
 from ui.segmentation.histogram import HistogramCanvas
 from ui.segmentation.prompt_view import PromptInputView
@@ -70,7 +71,7 @@ class PresetPanel(QWidget):
         row.addWidget(QLabel("Пресеты:"))
         owner.preset_combo = QComboBox()
         owner.preset_combo.setMinimumWidth(150)
-        owner.save_preset_btn = QPushButton("Сохранить как пресет")
+        owner.save_preset_btn = tag_file_action(QPushButton("Сохранить как пресет"), "output")
         owner.delete_preset_btn = QPushButton("Удалить пресет")
         row.addWidget(owner.preset_combo, 1)
         actions = QHBoxLayout()
@@ -107,6 +108,7 @@ def begin_layout(owner, kind):
     root.setContentsMargins(0, 0, 0, 0)
     owner.nav_widget = DataControlsWidget(navigation=True, profile=kind)
     root.addWidget(owner.nav_widget)
+    owner.nav_widget.setProperty('headerMounted', True)
     row = owner.nav_widget.navigation_layout
     owner.reset_zoom_button = QPushButton("Сбросить масштаб")
     row.insertWidget(row.count() - 1, owner.reset_zoom_button)
@@ -197,3 +199,4 @@ def finish_layout(owner):
     from ui.segmentation.controller import initialize
 
     initialize(owner)
+    owner.nav_widget.collect_file_actions(owner)

@@ -44,7 +44,8 @@ def build_report(parent):
         rc.addWidget(cb)
 
     rc.addStretch()
-    parent.btn_generate_report = QPushButton("💾 Сгенерировать .md отчёт")
+    from ui.dataset_source import tag_file_action
+    parent.btn_generate_report = tag_file_action(QPushButton("💾 Сгенерировать .md отчёт"), "output")
     parent.btn_generate_report.setStyleSheet(
         "background-color: #673AB7; color: white; font-weight: bold;"
     )

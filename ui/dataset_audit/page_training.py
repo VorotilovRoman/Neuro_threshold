@@ -1,6 +1,6 @@
 """Dataset analysis UI page construction."""
 
-from ui.dataset_source import make_source_button
+from ui.dataset_source import make_source_button, tag_file_action
 
 from PyQt5.QtWidgets import (
     QHBoxLayout,
@@ -29,7 +29,7 @@ def build_training(parent):
         "Папка run/ с результатами обучения не выбрана"
     )
     parent.btn_browse_training_results = make_source_button("training_run")
-    parent.btn_load_training_results = QPushButton("Загрузить")
+    parent.btn_load_training_results = tag_file_action(QPushButton("Загрузить"), "input", "Загрузить результаты обучения…")
     tr_row.addWidget(QLabel("Папка run/:"))
     tr_row.addWidget(parent.training_results_edit, 1)
     tr_row.addWidget(parent.btn_browse_training_results)

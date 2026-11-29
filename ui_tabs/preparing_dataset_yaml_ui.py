@@ -95,9 +95,11 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.dataset_type_combo = parent.dataset_source.type_combo
     parent.input_format_combo = parent.dataset_source.format_combo
     main_layout.addWidget(parent.dataset_source)
+    parent.dataset_source.setProperty('headerMounted', True)
     parent.btn_load_unet = parent.dataset_source.button("unet_yaml")
     top_layout = QHBoxLayout()
-    parent.btn_output = QPushButton("Папка экспорта…")
+    from ui.dataset_source import tag_file_action
+    parent.btn_output = tag_file_action(QPushButton("Папка экспорта…"), "input")
     top_layout.addWidget(parent.btn_output)
 
     parent.output_path_display = QLineEdit()
@@ -675,3 +677,4 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.out_coco.toggled.connect(_sync_all_states)
     parent.out_yolo_subtype.currentIndexChanged.connect(_sync_all_states)
     parent.out_masks_offset.valueChanged.connect(_sync_all_states)
+    parent.dataset_source.collect_file_actions(parent, context=parent)

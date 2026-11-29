@@ -135,7 +135,7 @@ class BaseTrainWidget(QWidget):
     def add_project_field(self):
         self.project_path = QLineEdit()
         self.project_path.setPlaceholderText("Куда сохранить результаты (модели, логи)")
-        self.browse_project_btn = QPushButton("Обзор")
+        self.browse_project_btn = source_dialogs.tag_file_action(QPushButton("Обзор"), "input", "Папка результатов обучения…")
         self.browse_project_btn.clicked.connect(self._browse_project)
         row = QHBoxLayout()
         row.addWidget(self.project_path)
@@ -237,6 +237,9 @@ class BaseTrainWidget(QWidget):
         self.open_folder_btn.setToolTip("Каталог текущего запуска: "+str(folder))
 
     def set_running(self, running):
+        controls = getattr(self, 'dataset_source', None) or getattr(self, 'source_widget', None)
+        if controls is not None:
+            controls.setEnabled(not running)
         self.run_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
         if hasattr(self,'settings_tabs'):

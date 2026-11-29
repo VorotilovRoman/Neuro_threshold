@@ -28,7 +28,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.profile.addItems(AE_PROFILES)
         self.profile.setCurrentText('residual_ae')
         self.apply_profile = QPushButton('Применить профиль')
-        self.import_config = QPushButton('JSON…')
+        self.import_config = sources.tag_file_action(QPushButton('JSON…'), 'input', 'Загрузить параметры AE/VAE из JSON…')
         self.source_widget = DataControlsWidget(('folder', 'ae_images_yaml'))
         self.export_config = self.source_widget.add_output('training_config', caption='Сохранить JSON…')
         row.addWidget(self.profile, 1)
@@ -154,6 +154,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
 
     def _path(self, form, label, callback):
         field=QLineEdit();button=QPushButton('…');button.clicked.connect(callback)
+        sources.tag_file_action(button, 'input', label)
         row=QHBoxLayout();row.addWidget(field,1);row.addWidget(button);form.addRow(label,row);return field
 
     def _field(self, form, label, spec):

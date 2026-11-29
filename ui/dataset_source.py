@@ -251,6 +251,15 @@ TAB_DESCRIPTIONS = {
 }
 
 
+def tag_file_action(button, role, caption=None, *, context=None):
+    """Declare a file action for the common toolbar without changing its handler."""
+    button.setProperty("fileActionRole", role)
+    button.setProperty("fileActionCaption", caption or button.text())
+    if context is not None:
+        button._file_action_context = context
+    return button
+
+
 def make_source_button(key, parent=None):
     caption, _, _, _, hint = ACTIONS[key]
     button = QPushButton(caption, parent)
@@ -258,7 +267,7 @@ def make_source_button(key, parent=None):
     button.setToolTip(hint)
     button.setAccessibleName(ACTIONS[key][1])
     button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-    return button
+    return tag_file_action(button, "input", ACTIONS[key][1])
 
 
 def annotation_format_combo(parent=None, *, mixed=True):
@@ -466,7 +475,8 @@ class DatasetSourceWidget(QWidget):
         return QSize(width, self.sizeHint().height())
 
     def eventFilter(self, watched, event):
-        if watched is self._bar and event.type() == QEvent.Resize:
+        # Qt can deliver final events while Python collects the widget graph.
+        if watched is getattr(self, "_bar", None) and event.type() == QEvent.Resize:
             self._fit_buttons(event.size().width())
         return super().eventFilter(watched, event)
 

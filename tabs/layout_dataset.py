@@ -728,7 +728,7 @@ class Labeler(QMainWindow):
         self._apply_validation_colors_to_list()
 
         self.update_image_display()
-        self.info_label.setText(f"Image {idx + 1} of {total}")
+        self.info_label.setText(f"{Path(self.image_paths[idx]).name} · {self.img_w}×{self.img_h} px")
         self.nav_widget.set_current_index(idx, total)
 
         tool = self._active_tool_name()
