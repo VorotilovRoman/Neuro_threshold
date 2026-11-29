@@ -20,7 +20,10 @@ class SamHost:
     def identity(self):
         owner = self.owner
         path = str(owner.image_paths[owner.current_index]) if 0 <= owner.current_index < len(owner.image_paths) else None
-        return id(owner._lazy_cache), getattr(owner, '_data_revision', 0), owner.current_index, path
+        from ui.segmentation.preprocessing import signature
+        recipe = signature(owner)
+        cache_key = (id(owner._lazy_cache), recipe) if recipe else id(owner._lazy_cache)
+        return cache_key, getattr(owner, '_data_revision', 0), owner.current_index, path
 
     def can_start(self):
         return True
@@ -54,7 +57,8 @@ class LabelerSamHost(SamHost):
         return self.owner._current_frame_ready()
 
     def image(self):
-        return self.owner._lazy_cache.get(self.owner.current_index)['image']
+        from ui.segmentation.preprocessing import calculation_image
+        return calculation_image(self.owner, self.owner._lazy_cache.get(self.owner.current_index)['image'])
 
     def reset_tool(self):
         self.owner.reset_drawing_tool()
@@ -104,7 +108,9 @@ class DeepLearningSamHost(SamHost):
                 and self.identity()[-1] == frame.path)
 
     def image(self):
-        return self.owner.original_image
+        from ui.segmentation.session import current_frame
+        frame = current_frame(self.owner)
+        return frame.image if frame is not None else None
 
     def reset_tool(self):
         self.view.set_drawing_tool(None)

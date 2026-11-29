@@ -2,7 +2,7 @@
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QCheckBox, QPushButton
 
 
 class HistogramCanvas(FigureCanvasQTAgg):
@@ -12,15 +12,41 @@ class HistogramCanvas(FigureCanvasQTAgg):
 
 
 def update_histogram(owner, gray, threshold=None):
+    import numpy as np
+    from utils_new.images.processing import image_histogram
+
     axes = owner.hist_ax
-    axes.clear()
-    axes.hist(gray.ravel(), bins=256, range=(0, 256), color='black', alpha=0.7)
-    axes.set_title('Grayscale Histogram')
-    axes.set_xlabel('Pixel intensity')
-    axes.set_ylabel('Frequency')
-    if threshold is not None:
-        axes.axvline(x=threshold, color='red', linestyle='--', linewidth=1.5, label=f'Threshold: {threshold}')
-        axes.legend()
+    source = getattr(owner, '_source_frame', None)
+    if source is not None:
+        gray = source.gray
+    same_source = getattr(owner, '_histogram_source', None) is gray
+    if not same_source:
+        owner._histogram_counts = image_histogram(gray)
+        owner._histogram_source = gray
+    bars = getattr(owner, '_histogram_bars', ())
+    if not same_source or len(bars) != 256 or any(bar not in axes.patches for bar in bars):
+        axes.clear()
+        owner._histogram_bars = axes.bar(np.arange(256), owner._histogram_counts, width=1,
+                                         align='edge', color='black', alpha=0.7)
+        axes.set_xlim(0, 256)
+        axes.set_title('Grayscale Histogram')
+        axes.set_xlabel('Pixel intensity')
+        owner._histogram_threshold_line = None
+        owner._histogram_threshold = None
+    previous = getattr(owner, '_histogram_threshold', None)
+    line = getattr(owner, '_histogram_threshold_line', None)
+    if threshold != previous:
+        if line is not None:
+            line.remove()
+        legend = axes.get_legend()
+        if legend is not None:
+            legend.remove()
+        owner._histogram_threshold_line = None
+        if threshold is not None:
+            owner._histogram_threshold_line = axes.axvline(
+                x=threshold, color='red', linestyle='--', linewidth=1.5, label=f'Threshold: {threshold}')
+            axes.legend()
+        owner._histogram_threshold = threshold
     apply_axis_scale(owner)
     owner.hist_canvas.draw_idle()
 
@@ -34,30 +60,61 @@ def update_current(owner):
 
 
 class HistogramDisplayControls(QWidget):
-    """Local presentation flags; no data/preset or algorithm parameters."""
+    """Image preprocessing policy and independent histogram presentation."""
     image_changed = pyqtSignal()
     histogram_changed = pyqtSignal(bool)
+    calculation_changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        row.addWidget(QLabel('Препроцессинг:'))
         self.log_image = QPushButton('Логарифм изображения')
         self.auto_minmax = QPushButton('Авто min–max')
+        self.invert_image = QPushButton('Инверсия изображения')
         self.log_histogram = QPushButton('Логарифм гистограммы')
-        for button in (self.log_image, self.auto_minmax, self.log_histogram):
+        for button in (self.log_image, self.auto_minmax, self.invert_image, self.log_histogram):
             button.setCheckable(True)
             row.addWidget(button)
         row.addStretch()
-        self.log_image.setToolTip('Только исходное окно: log(1 + I) с выводом в 0–255. Обработка и гистограмма не меняются.')
-        self.auto_minmax.setToolTip('Только исходное окно: растянуть min/max рабочей яркости на 0–255. При совместном включении логарифм применяется после растяжения.')
+        self.use_for_calculations = QCheckBox('Использовать исходное изображение с учетом препроцессинга')
+        self.use_for_calculations.setToolTip('Включено: обработанные пиксели подаются в расчёты и модели. Исходные файлы и гистограмма не меняются.')
+        layout.addWidget(self.use_for_calculations)
+        self.invert_image.setToolTip('255 − I после min–max и логарифма. По умолчанию только предпросмотр.')
+        self.invert_image.toggled.connect(self.image_changed)
+        self.use_for_calculations.toggled.connect(self.calculation_changed)
+        self.log_image.setToolTip('Предпросмотр исходного окна: log(1 + I) с выводом в 0–255. Расчёты меняются только при включении галочки ниже. Гистограмма не меняется.')
+        self.auto_minmax.setToolTip('Предпросмотр исходного окна: растянуть min/max рабочей яркости на 0–255. При совместном включении логарифм применяется после растяжения.')
         self.log_histogram.setToolTip('Логарифмическая шкала частот по оси Y. Яркость и количество пикселей не меняются.')
         self.log_image.toggled.connect(self.image_changed)
         self.auto_minmax.toggled.connect(self.image_changed)
         self.log_histogram.toggled.connect(self.histogram_changed)
 
     def image_options(self):
-        return dict(logarithm=self.log_image.isChecked(), auto_minmax=self.auto_minmax.isChecked())
+        return dict(logarithm=self.log_image.isChecked(), auto_minmax=self.auto_minmax.isChecked(), invert=self.invert_image.isChecked())
+
+
+    def calculation_options(self):
+        from utils_new.images.processing import validate_image_preprocessing
+        return validate_image_preprocessing(self.image_options()) if self.use_for_calculations.isChecked() else {}
+
+    def set_calculation_options(self, options):
+        from utils_new.images.processing import validate_image_preprocessing
+        options = validate_image_preprocessing(options)
+        widgets = (self.log_image, self.auto_minmax, self.invert_image, self.use_for_calculations)
+        previous = [widget.blockSignals(True) for widget in widgets]
+        try:
+            if options:
+                for key, widget in zip(('logarithm','auto_minmax','invert'),widgets):
+                    widget.setChecked(options[key])
+            self.use_for_calculations.setChecked(bool(options))
+        finally:
+            for widget, blocked in zip(widgets,previous):
+                widget.blockSignals(blocked)
+        self.calculation_changed.emit()
 
 
 def apply_axis_scale(owner):
@@ -71,7 +128,11 @@ def install_display_controls(owner, redraw_original):
     controls = HistogramDisplayControls(owner.hist_container)
     owner.hist_display_controls = controls
     owner.hist_container.layout().insertWidget(0, controls)
-    controls.image_changed.connect(redraw_original)
+    def changed():
+        from ui.segmentation.preprocessing import preprocessing_changed
+        preprocessing_changed(owner, redraw_original)
+    controls.image_changed.connect(changed)
+    controls.calculation_changed.connect(changed)
 
     def scale_changed(_):
         apply_axis_scale(owner)

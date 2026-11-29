@@ -78,7 +78,10 @@ def run_search(
     *,
     resize_enabled=True,
     max_side=1024,
+    image_preprocessing=None,
 ):
+    from utils_new.images.processing import preprocess_image, validate_image_preprocessing
+    image_preprocessing = validate_image_preprocessing(image_preprocessing)
     kind = search_kind(settings)
     suffix = "_full_report.txt" if kind == "threshold" else "_gradient_report.txt"
     count = combination_count(settings)
@@ -108,7 +111,8 @@ def run_search(
             )
             if record is None:
                 raise ValueError("Не удалось прочитать изображение.")
-            image, gray = record["image"], record["gray"]
+            image = preprocess_image(record["image"], image_preprocessing)
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image_preprocessing else record["gray"]
             h, w = gray.shape
             raw_cache = RawMaskCache(gray)
             with tempfile.NamedTemporaryFile(
@@ -136,6 +140,7 @@ def run_search(
                             "resize_enabled": bool(resize_enabled),
                             "max_side": max_side,
                             "pipeline_version": 1,
+                            **({"image_preprocessing": image_preprocessing} if image_preprocessing else {}),
                         },
                         "source_size": record["source_size"],
                         "working_size": [w, h],

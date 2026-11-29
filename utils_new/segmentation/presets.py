@@ -77,6 +77,9 @@ def validate_preset(state, kind=None):
             raise ValueError(
                 "Пресет поддерживает preprocessing: resize_enabled=bool, max_side=1024, pipeline_version=1."
             )
+    from utils_new.images.processing import validate_image_preprocessing
+    validate_image_preprocessing(state.get("image_preprocessing"))
+    validate_image_preprocessing(state.get("preprocessing", {}).get("image_preprocessing"))
     validate_morphology(state.get("morphology"))
     if not isinstance(state.get("invert"), bool) or not isinstance(
         state.get("use_hull"), bool

@@ -56,9 +56,9 @@ def schedule(owner, stage="prediction"):
     owner.update_timer.start(50)
 
 
-def invalidate_prediction(owner):
+def invalidate_prediction(owner, *, data_only=False):
     owner._pending_apply = False
-    owner.jobs.invalidate()
+    owner.jobs.invalidate(data_only=data_only)
     for name in ("mask", "prediction_mask", "model_prediction", "processed_prediction"):
         if hasattr(owner, name):
             setattr(owner, name, None)
@@ -86,6 +86,7 @@ def resize_changed(owner, enabled):
 
 def close(owner):
     owner.original_view._source_image_provider = None
+    owner._source_frame = owner._preprocessed_frame = owner._histogram_source = None
     owner.update_timer.stop()
     owner.jobs.close()
     cache = getattr(owner, "_lazy_cache", None)

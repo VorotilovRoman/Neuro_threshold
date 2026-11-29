@@ -71,10 +71,14 @@ def features(image, spec):
 
 def prepare_training(images, grays, spec, cancel, paths=None):
     all_x, all_y = [], []
+    from utils_new.images.processing import preprocess_image
     for index, (image, gray) in enumerate(zip(images, grays)):
         checkpoint(cancel)
         if image is None:
             continue
+        if spec.get("image_preprocessing"):
+            image = preprocess_image(image, spec["image_preprocessing"])
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
         x, segments = features(image, spec)
         if spec["model_type"] in ("K-Means Clustering", "MeanShift"):
             pseudo = np.zeros(gray.shape, np.uint8)  # clustering does not consume labels
@@ -168,7 +172,8 @@ def optimal_k(images, spec, cancel):
     for image in images:
         checkpoint(cancel)
         if image is not None:
-            values.append(features(image, spec)[0])
+            from utils_new.images.processing import preprocess_image
+            values.append(features(preprocess_image(image, spec.get("image_preprocessing")), spec)[0])
     if not values:
         raise ValueError("Нет корректных изображений.")
     return ops.find_optimal_k_elbow(

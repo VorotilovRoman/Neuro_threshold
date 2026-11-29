@@ -250,12 +250,12 @@ def display_intensity_range(image):
     return int(pixels.min()), int(pixels.max())
 
 
-def apply_display_tone(image, *, logarithm=False, auto_minmax=False, intensity_range=None):
-    """Display-only uint8 LUT; never mutate model input or source pixels.
+def apply_display_tone(image, *, logarithm=False, auto_minmax=False, invert=False, intensity_range=None):
+    """Non-mutating uint8 LUT shared by display and calculation snapshots.
 
     Stretch before log1p when both are enabled. Keep constant ranges unchanged.
     """
-    if image is None or not (logarithm or auto_minmax):
+    if image is None or not (logarithm or auto_minmax or invert):
         return image
     if image.dtype != np.uint8:
         raise ValueError('Display tone expects uint8 pixels.')
@@ -267,8 +267,40 @@ def apply_display_tone(image, *, logarithm=False, auto_minmax=False, intensity_r
     if logarithm:
         values = np.log1p(values) * (255.0 / np.log(256.0))
     lut = np.rint(values).clip(0, 255).astype(np.uint8)
+    if invert:
+        lut = 255 - lut
     if image.ndim == 3 and image.shape[2] == 4:
         result = image.copy()
         result[..., :3] = cv2.LUT(image[..., :3], lut)
         return result
     return cv2.LUT(image, lut)
+
+
+PREPROCESSING_KEYS = ('logarithm', 'auto_minmax', 'invert')
+
+
+def validate_image_preprocessing(options=None):
+    """Canonical JSON-compatible recipe; an empty dict means unchanged pixels."""
+    if options is None:
+        return {}
+    if not isinstance(options, dict) or set(options) - set(PREPROCESSING_KEYS):
+        raise ValueError('Неизвестные параметры препроцессинга изображения.')
+    if any(type(value) is not bool for value in options.values()):
+        raise ValueError('Параметры препроцессинга должны быть bool.')
+    values = {key: options.get(key, False) for key in PREPROCESSING_KEYS}
+    return values if any(values.values()) else {}
+
+
+def preprocess_image(image, options=None):
+    return apply_display_tone(image, **validate_image_preprocessing(options))
+
+
+def image_histogram(gray):
+    """Exact 256-bin uint8 counts, bounded temporary storage even for huge frames."""
+    if gray.dtype != np.uint8 or gray.ndim != 2:
+        raise ValueError('Гистограмма требует 2D uint8 изображение.')
+    counts = np.zeros(256, dtype=np.int64)
+    rows = max(1, 1048576 // max(1, gray.shape[1]))
+    for start in range(0, gray.shape[0], rows):
+        counts += np.bincount(gray[start:start + rows].ravel(), minlength=256)
+    return counts

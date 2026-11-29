@@ -18,6 +18,9 @@ def describe_preset(preset):
     """Derive display/export parameters from the actual recipe, never a sample row."""
     validate_search_preset(preset)
     params = dict(method_params(preset))
+    preprocessing = preset.get("preprocessing", {}).get("image_preprocessing", {})
+    if preprocessing:
+        params["image_preprocessing"] = preprocessing
     if preset["kind"] == "gradient":
         params.update(
             threshold=preset["threshold"],
@@ -81,6 +84,8 @@ def read_report(
             or processing.get("pipeline_version") != 1
         ):
             raise ValueError("Неверные условия обработки в отчёте.")
+        from utils_new.images.processing import validate_image_preprocessing
+        validate_image_preprocessing(processing.get("image_preprocessing"))
         processed = 0
         failed = 0
         footer = None

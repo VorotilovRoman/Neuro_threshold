@@ -171,6 +171,13 @@ class MethodPresetManager(PresetManager):
                 max_side=1024,
                 pipeline_version=1,
             )
+        from ui.segmentation.preprocessing import calculation_options
+        options = calculation_options(main)
+        if options:
+            if self.kind in ("threshold", "gradient"):
+                state["preprocessing"]["image_preprocessing"] = options
+            else:
+                state["image_preprocessing"] = options
         self._capture_extra(state)
         self._validate(state)
         return state
@@ -231,6 +238,10 @@ class MethodPresetManager(PresetManager):
                 state["annotation_mode"] in ("obb", "segment")
             )
             main.morphology_widget.set_settings(state["morphology"])
+        display = getattr(main, 'hist_display_controls', None)
+        if display is not None:
+            options = state.get('image_preprocessing', state.get('preprocessing', {}).get('image_preprocessing'))
+            display.set_calculation_options(options)
         self._after_apply(state)
         return True
 

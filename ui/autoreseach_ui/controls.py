@@ -92,6 +92,8 @@ class SearchController(QObject):
         self.dialog.canceled.connect(self.cancel.set)
         self.dialog.show()
         resize = owner.nav_widget.is_resize_enabled()
+        from ui.segmentation.preprocessing import calculation_options
+        preprocessing = calculation_options(owner)
         cancel = self.cancel
 
         last_progress = 0.0
@@ -107,7 +109,7 @@ class SearchController(QObject):
                     pass
 
         future = self.executor.submit(
-            run_search, paths, settings, cancel, report, resize_enabled=resize
+            run_search, paths, settings, cancel, report, resize_enabled=resize, image_preprocessing=preprocessing
         )
 
         def finished(future):

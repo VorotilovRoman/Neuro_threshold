@@ -187,6 +187,7 @@ class TraditionalMLWindow(QMainWindow):
         if 'n_trees' in metadata and metadata['n_trees'] is not None:
             self.rf_trees.setValue(metadata['n_trees'])
             self.xgb_trees.setValue(metadata['n_trees'])
+        self.hist_display_controls.set_calculation_options(metadata.get("image_preprocessing"))
         self.ignore_ui_changes = False
         self.check_settings_match_model()
 
@@ -433,6 +434,8 @@ class TraditionalMLWindow(QMainWindow):
         elif model_name in ("Random Forest", "XGBoost"):
             settings_dict['n_trees'] = (self.rf_trees.value() if model_name == "Random Forest"
                                         else self.xgb_trees.value())
+        from ui.segmentation.preprocessing import calculation_options
+        settings_dict["image_preprocessing"] = calculation_options(self)
         return settings_dict
 
     def check_settings_match_model(self):
@@ -443,7 +446,8 @@ class TraditionalMLWindow(QMainWindow):
             return False
 
         current = self._get_current_settings_dict()
-        match = all(current.get(k) == v for k, v in self.model_metadata.items() if k in current)
+        match = (current.get("image_preprocessing", {}) == self.model_metadata.get("image_preprocessing", {})
+                 and all(current.get(k) == v for k, v in self.model_metadata.items() if k in current))
 
         if match:
             self.model_mismatch_label.setText("✅ Настройки соответствуют модели")

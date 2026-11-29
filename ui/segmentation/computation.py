@@ -196,6 +196,8 @@ def predict_ml(owner, cluster=False):
     model = owner.model
     metadata = dict(owner.model_metadata or {})
     spec = owner._get_current_settings_dict()
+    from ui.segmentation.preprocessing import calculation_options
+    spec["image_preprocessing"] = calculation_options(owner)
     image, gray = frame.image.copy(), frame.gray.copy()
     owner.jobs.start(
         "Применение ML",
@@ -223,6 +225,8 @@ def train_ml(owner):
     images = [None if image is None else image.copy() for image in owner.display_images]
     grays = [None if gray is None else gray.copy() for gray in owner.gray_images]
     spec = owner._get_current_settings_dict()
+    from ui.segmentation.preprocessing import calculation_options
+    spec["image_preprocessing"] = calculation_options(owner)
     paths = list(owner.image_paths)
 
     def prepared(values):
@@ -287,6 +291,8 @@ def find_k(owner):
         return
     images = [None if image is None else image.copy() for image in owner.display_images]
     spec = owner._get_current_settings_dict()
+    from ui.segmentation.preprocessing import calculation_options
+    spec["image_preprocessing"] = calculation_options(owner)
 
     def accepted(value):
         owner.kmeans_clusters.setValue(value)

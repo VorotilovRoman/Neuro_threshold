@@ -3,7 +3,7 @@
 from utils_new.segmentation.result import ImageFrame
 
 
-def current_frame(owner):
+def source_frame(owner):
     paths = owner.image_paths
     if not paths:
         return None
@@ -28,7 +28,7 @@ def current_frame(owner):
     image, gray = record["image"], record["gray"]
     h, w = gray.shape[:2]
     source = record.get("source_size", (w, h))
-    return ImageFrame(
+    frame = ImageFrame(
         str(paths[index]),
         image,
         gray,
@@ -37,6 +37,31 @@ def current_frame(owner):
         record.get("scale", (w / source[0], h / source[1])),
         (getattr(owner, "_data_revision", 0), index, str(paths[index]), id(image)),
     )
+
+    owner._source_frame = frame
+    return frame
+
+
+def current_frame(owner):
+    from dataclasses import replace
+    import cv2
+    from ui.segmentation.preprocessing import calculation_options
+    from utils_new.images.processing import preprocess_image
+    frame = source_frame(owner)
+    if frame is None:
+        return None
+    options = calculation_options(owner)
+    if not options:
+        return frame
+    key = frame.key + (tuple(sorted(options.items())),)
+    previous = getattr(owner, '_preprocessed_frame', None)
+    if previous is not None and previous.key == key:
+        return previous
+    image = preprocess_image(frame.image, options)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    result = replace(frame, image=image, gray=gray, key=key)
+    owner._preprocessed_frame = result
+    return result
 
 
 def prefetch(owner):

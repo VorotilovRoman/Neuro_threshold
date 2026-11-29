@@ -73,6 +73,7 @@ def show_unavailable(owner, status, error=None):
 def no_frame(owner, status=ResultStatus.NO_IMAGE, error=None):
     owner.original_image = owner.current_gray = None
     owner._current_frame = None
+    owner._source_frame = owner._preprocessed_frame = owner._histogram_source = None
     owner._pending_apply = False
     owner._raw_mask = None
     owner._raw_signature = None
@@ -151,7 +152,8 @@ def display(owner):
             owner.result_state = SegmentationResult()
         owner._frame_key = frame.key
         owner._current_frame = frame
-        owner.original_image = frame.image
+        source = owner._source_frame
+        owner.original_image = source.image
         owner.current_gray = frame.gray
         results.prepare_frame(owner, frame.gray)
         owner.info_label.setText(
@@ -162,7 +164,7 @@ def display(owner):
             getattr(owner, name).set_suggested_save_name(
                 f"{owner.segmentation_kind}_{name}_{Path(frame.path).stem}"
             )
-        show_image(owner.original_view, frame.image, display_tone=owner.hist_display_controls.image_options())
+        show_image(owner.original_view, source.image, display_tone=owner.hist_display_controls.image_options())
         hook = getattr(owner, "_present_input_frame", None)
         if hook is not None:
             hook(frame)

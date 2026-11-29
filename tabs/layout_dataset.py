@@ -483,6 +483,7 @@ class Labeler(QMainWindow):
             self.task_modes.close_jobs()
         self.sam_controller.close()
         self.image_view._source_image_provider = None
+        self._histogram_source = None
         self.overlap_review.close_review()
         if self._lazy_cache is not None:
             try:
@@ -994,6 +995,8 @@ class Labeler(QMainWindow):
         if self.auto_model is None:
             return [], "unknown"
 
+        from ui.segmentation.preprocessing import calculation_image
+        img_bgr = calculation_image(self, img_bgr)
         conf = float(self.auto_conf_spin.value())
         iou = float(self.auto_iou_spin.value())
         imgsz = int(self.auto_imgsz_spin.value())
