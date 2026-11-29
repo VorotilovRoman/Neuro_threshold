@@ -69,7 +69,7 @@ def setup_viewing_dataset_ui(parent):
     top_layout.addStretch()
 
     # Слайдер прозрачности маски
-    top_layout.addWidget(QLabel("Mask opacity:"))
+    top_layout.addWidget(QLabel("Непрозрачность маски:"))
     parent.opacity_slider = QSlider(Qt.Horizontal)
     parent.opacity_slider.setRange(0, 100)
     parent.opacity_slider.setValue(50)
@@ -80,7 +80,7 @@ def setup_viewing_dataset_ui(parent):
     top_layout.addWidget(parent.opacity_label)
 
     # Информация о текущем изображении
-    parent.info_label = QLabel("No images")
+    parent.info_label = QLabel("Снимки не загружены")
     parent.info_label.setAlignment(Qt.AlignCenter)
     parent.info_label.setMinimumWidth(150)
 
@@ -222,7 +222,7 @@ def setup_viewing_dataset_ui(parent):
 
     # Горизонтальный ряд кнопок
     button_row = QHBoxLayout()
-    parent.btn_delete = QPushButton("Delete Selected")
+    parent.btn_delete = QPushButton("Удалить выбранное")
     parent.toggle_log_btn = QPushButton("Показать лог")
     parent.toggle_log_btn.setCheckable(True)
     button_row.addWidget(parent.btn_delete)
@@ -242,11 +242,9 @@ def setup_viewing_dataset_ui(parent):
     main_layout.addWidget(main_splitter, 1)  # растягивается
 
     # ----- Гистограмма (скрыта по умолчанию) -----
-    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-    from matplotlib.figure import Figure
-
-    parent.hist_canvas = FigureCanvas(Figure(figsize=(5, 2)))
-    parent.hist_ax = parent.hist_canvas.figure.add_subplot(111)
+    from ui.segmentation.histogram import HistogramCanvas
+    parent.hist_canvas = HistogramCanvas(paired=False)
+    parent.hist_ax = parent.hist_canvas.axes
 
     parent.hist_container = QWidget()
     hist_layout = QVBoxLayout(parent.hist_container)
@@ -254,3 +252,5 @@ def setup_viewing_dataset_ui(parent):
     hist_layout.addWidget(parent.hist_canvas)
     parent.hist_container.setVisible(False)
     main_layout.addWidget(parent.hist_container)
+    parent.log_widget.bind_toggle(parent.toggle_log_btn)
+    parent.btn_delete.setToolTip("Удалить выбранную аннотацию из текущей разметки. Запись на диск выполняется отдельно кнопкой сохранения.")

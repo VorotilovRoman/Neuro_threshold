@@ -27,7 +27,7 @@ def setup_deep_learning_methods_ui(parent):
 
     # Выбор модели
     model_layout = QHBoxLayout()
-    model_layout.addWidget(QLabel("Model:"))
+    model_layout.addWidget(QLabel("Тип модели:"))
     parent.model_combo = QComboBox()
     models = ["YOLO-seg", "U-Net", "DeepLabV3+", "SegFormer", "SAM", "ONNX / NCNN"]
     parent.model_combo.addItems(models)
@@ -68,7 +68,7 @@ def setup_deep_learning_methods_ui(parent):
     # Общий выбор устройства
     device_container = parent.device_container = QWidget()
     device_layout = QHBoxLayout(device_container)
-    device_layout.addWidget(QLabel("Device:"))
+    device_layout.addWidget(QLabel("Устройство:"))
     parent.device_combo = QComboBox()
     parent.device_combo.addItems(["Auto (best available)", "CPU", "CUDA (GPU)", "MPS (Apple Silicon)"])
     device_layout.addWidget(parent.device_combo)
@@ -76,17 +76,17 @@ def setup_deep_learning_methods_ui(parent):
     controls_layout.addWidget(device_container)
 
     # Кнопка сегментации и прогресс
-    parent.segment_button = QPushButton("Segment Current Image")
+    parent.segment_button = QPushButton("Сегментировать текущий снимок")
     controls_layout.addWidget(parent.segment_button)
     parent.progress_bar = QProgressBar()
     controls_layout.addWidget(parent.progress_bar)
 
     # Invert mask
-    parent.invert_checkbox = QCheckBox("Invert mask")
+    parent.invert_checkbox = QCheckBox("Инвертировать маску")
     controls_layout.addWidget(parent.invert_checkbox)
 
     # Морфология
-    morph_label = QLabel("Post-processing morphology:")
+    morph_label = QLabel("Морфология после сегментации:")
     controls_layout.addWidget(morph_label)
 
     parent.morphology_widget = MorphologyWidget(contour_available=False)
@@ -95,4 +95,5 @@ def setup_deep_learning_methods_ui(parent):
     # Отрисовка объектов
     controls_layout.addWidget(ResultPanel(parent))
 
+    parent.segment_button.setToolTip('Применить выбранную загруженную модель к текущему снимку. Для SAM используются подсказки и предпросмотр в его блоке.')
     finish_layout(parent)

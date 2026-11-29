@@ -41,6 +41,7 @@ class AnalysisPages(QWidget):
         }
         self.stack.addWidget(widget)
         self.navigation.addItem(labels.get(title, title))
+        self.navigation.item(self.navigation.count() - 1).setToolTip(title)
         if self.navigation.currentRow() < 0:
             self.navigation.setCurrentRow(0)
         return self.stack.count() - 1

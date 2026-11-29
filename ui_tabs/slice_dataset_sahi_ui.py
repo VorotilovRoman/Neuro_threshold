@@ -121,7 +121,7 @@ def setup_sahi_slicer_ui(parent):
     parent.color_stats_label.setStyleSheet("font-weight: bold; color: #333;")
     left_layout.addWidget(parent.color_stats_label)
 
-    labels_group = QGroupBox("Class Labels")
+    labels_group = QGroupBox("Классы датасета")
     labels_vbox = QVBoxLayout(labels_group)
     parent.class_table = QTableWidget()
     parent.class_table.setColumnCount(5)
@@ -200,7 +200,7 @@ def setup_sahi_slicer_ui(parent):
     parent.slice_size.setRange(64, 4096)
     parent.slice_size.setSingleStep(32)
     parent.slice_size.setValue(640)
-    par_form.addRow("Размер тайла:", parent.slice_size)
+    par_form.addRow("Размер тайла, px:", parent.slice_size)
 
     parent.overlap = QDoubleSpinBox()
     parent.overlap.setRange(0.0, 0.9)
@@ -279,13 +279,13 @@ def setup_sahi_slicer_ui(parent):
     )
     parent.btn_generate.setEnabled(False)
 
-    parent.log_view = QTextEdit()
-    parent.log_view.setReadOnly(True)
-    parent.log_view.setMaximumHeight(180)
-    parent.log_view.setStyleSheet("font-family: Consolas, monospace; font-size: 10pt;")
-    parent.log_view.setPlaceholderText("Лог операций появится здесь при генерации.")
-    parent.log_view.setVisible(False)
-    right_layout.addWidget(parent.log_view)
+    from ui.log_widget import LogWidget
+    parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
+    parent.log_view = parent.log_widget.text
+    parent.log_widget.setMaximumHeight(220)
+    parent.log_widget.hide()
+    parent.log_widget.bind_toggle(parent.btn_toggle_log)
+    right_layout.addWidget(parent.log_widget)
 
     parent.status_label = QLabel("Готов к работе")
     parent.status_label.setStyleSheet("color: #333; font-weight: bold;")
@@ -313,3 +313,10 @@ def setup_sahi_slicer_ui(parent):
     parent.btn_open_output.clicked.connect(parent.open_output_folder)
     parent.btn_generate.clicked.connect(parent.on_generate)
     parent.dataset_source.collect_file_actions(parent, context=parent)
+    from ui.workspace_ui import configure_item_view
+    configure_item_view(parent.file_list)
+    configure_item_view(parent.class_table)
+    parent.slice_size.setToolTip('Сторона квадратного тайла в пикселях исходного снимка.')
+    parent.overlap.setToolTip('Доля перекрытия соседних тайлов. 0.20 означает 20% стороны тайла.')
+    parent.keep_negative.setToolTip('Доля сохраняемых фоновых тайлов без объектов. 0 исключает фоновые тайлы.')
+    parent.split_ratio.setToolTip('Доля train от 0 до 1. Части одного исходного снимка остаются в одном split.')

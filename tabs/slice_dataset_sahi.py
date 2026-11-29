@@ -22,6 +22,8 @@ from copy import deepcopy
 from pathlib import Path
 from contextlib import redirect_stdout
 
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QShortcut
@@ -619,9 +621,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             print(f"[log] {message}")
 
     def toggle_log(self, checked=False):
-        self.log_view.setVisible(bool(checked))
-        self.btn_toggle_log.setText(
-            "Скрыть лог" if checked else "Показать лог")
+        set_panel_visible(self.btn_toggle_log, self.log_widget, "лог", checked)
 
     def get_class_names_from_table(self):
         names = {}

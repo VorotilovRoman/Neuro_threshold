@@ -15,6 +15,8 @@ prepare_windows_torch()
 import os
 import sys
 
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QKeySequence
 from PyQt5.QtWidgets import QApplication, QFileDialog, QListWidgetItem, QMainWindow, QMessageBox, QShortcut, QTableWidgetItem
@@ -326,8 +328,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         return names
 
     def toggle_log(self, checked):
-        self.log_widget.setVisible(checked)
-        self.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
+        set_panel_visible(self.toggle_log_btn, self.log_widget, "лог", checked)
 
     # ==================================================================
     # Каналы чтения YOLO

@@ -41,6 +41,8 @@ from copy import deepcopy
 
 import cv2
 import numpy as np
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (
     QApplication,
@@ -316,8 +318,7 @@ class YoloInspectWindow(QMainWindow):
         print(message)
 
     def toggle_log(self, checked):
-        self.log_widget.setVisible(checked)
-        self.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
+        set_panel_visible(self.toggle_log_btn, self.log_widget, "лог", checked)
 
     def schedule_update(self, *_):
         self.update_timer.start(50)

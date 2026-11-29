@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtWidgets import QInputDialog, QMessageBox
 
 
@@ -82,15 +84,11 @@ def delete_current_preset(owner):
 
 
 def toggle_log(owner, checked):
-    owner.log_widget.setVisible(checked)
-    owner.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
+    set_panel_visible(owner.toggle_log_btn, owner.log_widget, "лог", checked)
 
 
 def toggle_histogram(owner, checked):
-    owner.hist_container.setVisible(checked)
-    owner.toggle_hist_btn.setText(
-        "Скрыть гистограмму" if checked else "Показать гистограмму"
-    )
+    set_panel_visible(owner.toggle_hist_btn, owner.hist_container, "гистограмму", checked)
 
 
 def log(owner, message):

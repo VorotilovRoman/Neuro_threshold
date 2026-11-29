@@ -389,6 +389,7 @@ class DatasetSourceWidget(QWidget):
         )
         self.overflow.setPopupMode(QToolButton.InstantPopup)
         self.overflow.setMenu(QMenu(self.overflow))
+        self.overflow.menu().setToolTipsVisible(True)
         self.overflow.menu().aboutToShow.connect(self._refresh_menu)
         self.overflow.hide()
         self._row.addWidget(self.overflow)

@@ -22,3 +22,4 @@ def connect_source(parent):
     parent.btn_add_coco.clicked.connect(parent.add_from_coco)
     parent.btn_add_yaml.clicked.connect(parent.add_from_yaml)
     parent.btn_load_unet.clicked.connect(parent.load_from_unet_yaml)
+    parent.log_widget.bind_toggle(parent.toggle_log_btn)

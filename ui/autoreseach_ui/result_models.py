@@ -183,7 +183,8 @@ class ComparisonTable(QTableView):
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.setAlternatingRowColors(True)
+        from ui.workspace_ui import configure_item_view
+        configure_item_view(self, 'Выберите строку для просмотра параметров. Ctrl/Shift — несколько рецептов; заголовок столбца — сортировка.')
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.horizontalHeader().setStretchLastSection(True)
         self.verticalHeader().setVisible(False)

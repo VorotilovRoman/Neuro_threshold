@@ -17,6 +17,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog, QSpinBox, QVBoxLayout
@@ -2238,14 +2240,10 @@ class Labeler(QMainWindow):
     #  Вспомогательные
     # ----------------------------------------------------------------------
     def toggle_log(self, checked):
-        self.log_widget.setVisible(checked)
-        self.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
+        set_panel_visible(self.toggle_log_btn, self.log_widget, "лог", checked)
 
     def toggle_histogram(self, checked):
-        self.hist_container.setVisible(checked)
-        self.toggle_hist_btn.setText(
-            "Скрыть гистограмму" if checked else "Показать гистограмму"
-        )
+        set_panel_visible(self.toggle_hist_btn, self.hist_container, "гистограмму", checked)
 
     def on_global_settings_changed(self, new_settings=None):
         if self.image_paths:

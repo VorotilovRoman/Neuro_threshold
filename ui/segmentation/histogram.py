@@ -6,12 +6,16 @@ from PyQt5.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QCheckBox
 
 
 class HistogramCanvas(FigureCanvasQTAgg):
-    def __init__(self):
-        super().__init__(Figure(figsize=(8, 2)))
-        self.axes, self.after_axes = self.figure.subplots(1, 2)
+    def __init__(self, *, paired=True):
+        super().__init__(Figure(figsize=(8 if paired else 5, 2)))
+        if paired:
+            self.axes, self.after_axes = self.figure.subplots(1, 2)
+        else:
+            self.axes, self.after_axes = self.figure.subplots(), None
         self.figure.subplots_adjust(left=.07, right=.985, bottom=.24, top=.83, wspace=.28)
         self.axes.set_title('Исходное — до обработки')
-        self.after_axes.set_title('Отображаемое — после обработки')
+        if self.after_axes is not None:
+            self.after_axes.set_title('Отображаемое — после обработки')
 
 
 def _render_counts(owner, axes, prefix, counts, title, threshold=None):
@@ -143,14 +147,17 @@ class HistogramDisplayControls(QWidget):
         row = QHBoxLayout()
         layout.addLayout(row)
         row.addWidget(QLabel('Препроцессинг:'))
-        self.log_image = QPushButton('Логарифм изображения')
+        self.log_image = QPushButton('Логарифм снимка')
         self.auto_minmax = QPushButton('Авто min–max')
-        self.invert_image = QPushButton('Инверсия изображения')
-        self.log_histogram = QPushButton('Логарифм гистограммы')
+        self.invert_image = QPushButton('Инверсия снимка')
+        self.log_histogram = QPushButton('Гистограмма: log Y')
         for button in (self.log_image, self.auto_minmax, self.invert_image, self.log_histogram):
             button.setCheckable(True)
             row.addWidget(button)
         row.addStretch()
+        self.scope_label = QLabel('Только просмотр')
+        self.scope_label.setToolTip('Обработка влияет только на исходное окно просмотра. Расчёты используют исходные пиксели.')
+        row.addWidget(self.scope_label)
         self.use_for_calculations = QCheckBox('Использовать исходное изображение с учетом препроцессинга')
         self.use_for_calculations.setToolTip('Включено: обработанные пиксели подаются в расчёты и модели. Исходные файлы не меняются; слева показан исходник, справа — предпросмотр.')
         layout.addWidget(self.use_for_calculations)
@@ -160,6 +167,7 @@ class HistogramDisplayControls(QWidget):
         self.input_range = None
         self.invert_image.setToolTip('255 − I после min–max и логарифма. По умолчанию только предпросмотр.')
         self.invert_image.toggled.connect(self.image_changed)
+        self.use_for_calculations.toggled.connect(self._update_scope)
         self.use_for_calculations.toggled.connect(self.calculation_changed)
         self.log_image.setToolTip('Предпросмотр исходного окна: log(1 + I) с выводом в 0–255. Расчёты меняются только при включении галочки ниже. Исходная гистограмма сохраняется, правая обновляется.')
         self.auto_minmax.setToolTip('Предпросмотр исходного окна: растянуть min/max рабочей яркости на 0–255. При совместном включении логарифм применяется после растяжения.')
@@ -167,6 +175,12 @@ class HistogramDisplayControls(QWidget):
         self.log_image.toggled.connect(self.image_changed)
         self.auto_minmax.toggled.connect(self.image_changed)
         self.log_histogram.toggled.connect(self.histogram_changed)
+
+    def _update_scope(self):
+        calculations = self.use_for_calculations.isChecked()
+        self.scope_label.setText('Просмотр и расчёты' if calculations else 'Только просмотр')
+        self.scope_label.setToolTip('Обработанные пиксели используются алгоритмами и моделями.' if calculations else
+                                   'Обработка влияет только на исходное окно просмотра. Расчёты используют исходные пиксели.')
 
     def set_input_range(self, bounds):
         self.input_range = bounds
@@ -204,6 +218,7 @@ class HistogramDisplayControls(QWidget):
         finally:
             for widget, blocked in zip(widgets,previous):
                 widget.blockSignals(blocked)
+        self._update_scope()
         self.calculation_changed.emit()
 
 
@@ -218,6 +233,9 @@ def apply_axis_scale(owner):
 
 
 def install_display_controls(owner, redraw_original):
+    from ui.workspace_ui import bind_panel_toggle
+    if hasattr(owner, 'toggle_hist_btn'):
+        bind_panel_toggle(owner.toggle_hist_btn, owner.hist_container, 'гистограмму')
     controls = HistogramDisplayControls(owner.hist_container)
     owner.hist_display_controls = controls
     owner.hist_container.layout().insertWidget(0, controls)

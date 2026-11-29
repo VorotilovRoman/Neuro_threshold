@@ -27,7 +27,7 @@ def setup_threshold_ui(parent):
 
     # ----- Выбор метода бинаризации -----
     method_layout = QHBoxLayout()
-    method_layout.addWidget(QLabel("Binarization method:"))
+    method_layout.addWidget(QLabel("Метод бинаризации:"))
     parent.method_combo = QComboBox()
     methods = [
         "Simple Threshold",
@@ -49,7 +49,7 @@ def setup_threshold_ui(parent):
     # 1. Simple Threshold
     parent.simple_threshold_container = QWidget()
     simple_th_layout = QHBoxLayout(parent.simple_threshold_container)
-    simple_th_layout.addWidget(QLabel("Threshold value:"))
+    simple_th_layout.addWidget(QLabel("Порог яркости:"))
     parent.threshold_slider = QSlider(Qt.Horizontal)
     parent.threshold_slider.setRange(0, 255)
     parent.threshold_slider.setValue(127)
@@ -61,7 +61,7 @@ def setup_threshold_ui(parent):
     # 2. Adaptive Mean / Gauss
     parent.adaptive_container = QWidget()
     adaptive_layout = QHBoxLayout(parent.adaptive_container)
-    adaptive_layout.addWidget(QLabel("Window size (odd):"))
+    adaptive_layout.addWidget(QLabel("Окно, px (нечётное):"))
     parent.adaptive_win = QSpinBox()
     parent.adaptive_win.setRange(3, 201)
     parent.adaptive_win.setSingleStep(2)
@@ -78,7 +78,7 @@ def setup_threshold_ui(parent):
     parent.niblack_container = QWidget()
     niblack_layout = QVBoxLayout(parent.niblack_container)
     win_layout = QHBoxLayout()
-    win_layout.addWidget(QLabel("Window size (odd):"))
+    win_layout.addWidget(QLabel("Окно, px (нечётное):"))
     parent.niblack_win = QSpinBox()
     parent.niblack_win.setRange(3, 201)
     parent.niblack_win.setSingleStep(2)
@@ -101,7 +101,7 @@ def setup_threshold_ui(parent):
     parent.sauvola_container = QWidget()
     sauvola_layout = QVBoxLayout(parent.sauvola_container)
     win_s_layout = QHBoxLayout()
-    win_s_layout.addWidget(QLabel("Window size (odd):"))
+    win_s_layout.addWidget(QLabel("Окно, px (нечётное):"))
     parent.sauvola_win = QSpinBox()
     parent.sauvola_win.setRange(3, 201)
     parent.sauvola_win.setSingleStep(2)
@@ -133,7 +133,7 @@ def setup_threshold_ui(parent):
     # 5. ISODATA
     parent.isodata_container = QWidget()
     iso_layout = QHBoxLayout(parent.isodata_container)
-    iso_layout.addWidget(QLabel("Initial threshold:"))
+    iso_layout.addWidget(QLabel("Начальный порог:"))
     parent.isodata_init = QSpinBox()
     parent.isodata_init.setRange(0, 255)
     parent.isodata_init.setValue(128)
@@ -144,7 +144,7 @@ def setup_threshold_ui(parent):
     parent.background_container = QWidget()
     bg_layout = QVBoxLayout(parent.background_container)
     bg_thresh_layout = QHBoxLayout()
-    bg_thresh_layout.addWidget(QLabel("Excess threshold (sensitivity):"))
+    bg_thresh_layout.addWidget(QLabel("Чувствительность:"))
     parent.bg_excess = QSlider(Qt.Horizontal)
     parent.bg_excess.setRange(1, 100)
     parent.bg_excess.setValue(20)
@@ -158,7 +158,7 @@ def setup_threshold_ui(parent):
     parent.row_adaptive_container = QWidget()
     row_layout = QVBoxLayout(parent.row_adaptive_container)
     win_row_layout = QHBoxLayout()
-    win_row_layout.addWidget(QLabel("Window size:"))
+    win_row_layout.addWidget(QLabel("Окно, px:"))
     parent.row_win = QSpinBox()
     parent.row_win.setRange(10, 500)
     parent.row_win.setValue(50)
@@ -186,7 +186,7 @@ def setup_threshold_ui(parent):
     parent.row_adaptive_container.setVisible(False)
 
     # Invert mask checkbox
-    parent.invert_checkbox = QCheckBox("Invert mask")
+    parent.invert_checkbox = QCheckBox("Инвертировать маску")
     parent.invert_checkbox.setChecked(True)
     controls_layout.addWidget(parent.invert_checkbox)
 
@@ -205,4 +205,8 @@ def setup_threshold_ui(parent):
     from ui.autoreseach_ui.controls import AutoResearchPanel
     controls_layout.addWidget(AutoResearchPanel(parent))
 
+    parent.threshold_slider.setToolTip('Порог яркости рабочей шкалы 0–255. Ползунок меняет только параметр выбранного метода.')
+    parent.adaptive_win.setToolTip('Сторона локального окна в рабочих пикселях; используется нечётный размер.')
+    parent.adaptive_c.setToolTip('C вычитается из локального среднего. Отрицательные значения увеличивают локальный порог.')
+    parent.invert_checkbox.setToolTip('Меняет объект и фон в рассчитанной бинарной маске. Инверсия исходного просмотра настраивается отдельно в гистограмме.')
     finish_layout(parent)

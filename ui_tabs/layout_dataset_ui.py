@@ -54,7 +54,7 @@ def setup_layout_dataset_ui(parent):
         "Сохранить аннотации всех загруженных (и изменённых) изображений.\n"
         "Файлы .txt перезаписываются в текущем формате OBB."
     )
-    parent.btn_convert_all_to_obb = QPushButton("All Box → OBB")
+    parent.btn_convert_all_to_obb = QPushButton("Все BBox → OBB")
     parent.btn_convert_all_to_obb.setToolTip(
         "Перевести все обычные bounding box (detect)\n"
         "во всех загруженных снимках в OBB-аннотации.\n"
@@ -130,7 +130,7 @@ def setup_layout_dataset_ui(parent):
     parent.image_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     left_layout.addWidget(parent.image_view)
 
-    parent.info_label = QLabel("No image")
+    parent.info_label = QLabel("Снимки не загружены")
     parent.info_label.setAlignment(Qt.AlignCenter)
     left_layout.addWidget(parent.info_label)
 
@@ -154,7 +154,7 @@ def setup_layout_dataset_ui(parent):
     right_layout.addWidget(parent.auto_stack)
 
     # --- Группа автразметки YOLO (сверху справа) ---
-    parent.auto_group = QGroupBox("Auto-label (YOLO)")
+    parent.auto_group = QGroupBox("Авторазметка YOLO")
     auto_layout = QVBoxLayout(parent.auto_group)
 
     # Путь к модели
@@ -303,7 +303,7 @@ def setup_layout_dataset_ui(parent):
     right_layout.addWidget(parent.validation_status_label)
 
     # --- Список объектов ---
-    objects_group = QGroupBox("Objects")
+    objects_group = QGroupBox("Объекты")
     objects_layout = QVBoxLayout()
     parent.object_list = QListWidget()
     parent.object_list.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -316,8 +316,8 @@ def setup_layout_dataset_ui(parent):
     parent.overlap_review.changed.connect(parent._apply_validation_colors_to_list)
     objects_layout.addWidget(parent.overlap_review)
 
-    parent.delete_button = QPushButton("Delete Selected")
-    parent.delete_all_button = QPushButton("Delete All on Image")
+    parent.delete_button = QPushButton("Удалить выбранное")
+    parent.delete_all_button = QPushButton("Удалить все на снимке")
     parent.delete_all_button.setToolTip(
         "Удалить ВСЕ аннотации на текущем снимке.\n"
         "Действие не затрагивает другие изображения."
@@ -378,3 +378,6 @@ def setup_layout_dataset_ui(parent):
     log_hist_layout.addWidget(parent.toggle_hist_btn)
     log_hist_layout.addStretch()
     main_layout.addLayout(log_hist_layout)
+    parent.log_widget.bind_toggle(parent.toggle_log_btn)
+    parent.delete_button.setToolTip("Удалить выбранную аннотацию из текущей разметки. Запись на диск выполняется отдельно кнопкой сохранения.")
+    parent.delete_all_button.setToolTip("Удалить все аннотации текущего снимка. Исходный снимок не удаляется; изменения меток нужно сохранить.")

@@ -318,7 +318,14 @@ class setup_yolo_find_img_ui(object):
         self.statusbar.showMessage("Готов")
 
         self.retranslateUi(MainWindow)
+        from ui.workspace_ui import configure_item_view
+        configure_item_view(self.file_tree, 'Двойной щелчок открывает снимок. Колонки доступны горизонтальной прокруткой.')
+        configure_item_view(self.class_list_widget)
+        configure_item_view(self.results_list, 'Ctrl/Shift — выбор нескольких результатов. Копирование и перемещение — в верхней панели.')
+        self.copy_btn.setToolTip('Копировать выбранные снимки в целевую папку. Метки не копируются.')
+        self.move_btn.setToolTip('Переместить выбранные снимки в целевую папку. Метки не переносятся; исходные снимки перемещаются.')
         self.dataset_source.collect_file_actions(MainWindow)
+        self.log_widget.bind_toggle(self.toggle_log_btn)
 
     def retranslateUi(self, MainWindow):
         pass

@@ -50,7 +50,7 @@ def setup_yolo_ae_vae_ui(parent):
 
     # ---------- Верхняя панель: навигация + сохранение ----------
     parent.nav_widget = DataControlsWidget(navigation=True, profile="yolo_aeb")
-    parent.reset_zoom_button = QPushButton("Reset zoom")
+    parent.reset_zoom_button = QPushButton("Сбросить масштаб")
 
     # Кнопки сохранения — сразу после блока загрузки изображений.
     parent.btn_save_image = parent.nav_widget.add_output("crop", caption="💾 Сохранить снимок",
@@ -117,6 +117,8 @@ def setup_yolo_ae_vae_ui(parent):
 
     def add_result(view, title, row, column):
         panel = QGroupBox(title)
+        view.setAccessibleName(title)
+        view.setToolTip(title + ". Колесо — масштаб; средняя кнопка — сброс. Сохранение — в верхнем меню.")
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(view)
@@ -156,7 +158,7 @@ def setup_yolo_ae_vae_ui(parent):
     grid.setColumnStretch(1, 1)
     left_layout.addLayout(grid)
 
-    parent.info_label = QLabel("No images")
+    parent.info_label = QLabel("Снимки не загружены")
     parent.info_label.setAlignment(Qt.AlignCenter)
     left_layout.addWidget(parent.info_label)
 
@@ -434,3 +436,8 @@ def setup_yolo_ae_vae_ui(parent):
     main_splitter.setSizes([400, 500])
     main_layout.addWidget(main_splitter, 1)
     parent.nav_widget.collect_file_actions(parent)
+    parent.log_widget.bind_toggle(parent.toggle_log_btn)
+    from ui.workspace_ui import configure_item_view
+    configure_item_view(parent.objects_list, 'Выберите объект: кроп, реконструкция и карта ошибок относятся к нему. Без выбранного объекта используется весь снимок.')
+    parent.ae_perc_spin.setToolTip('Относительный пиксельный порог по ошибкам текущего снимка; не является обученным порогом дефекта.')
+    parent.crop_padding_spin.setToolTip('Отступ от рамки объекта, px. Положительный расширяет кроп, отрицательный обрезает края.')

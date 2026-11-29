@@ -80,6 +80,7 @@ def setup_demo_ensemble_methods_ui(parent):
         row, col = divmod(idx, 2)
         group = QGroupBox()
         group.setTitle(title)
+        group.setToolTip(title + ". Координаты и текстовые сведения раскрываются стрелкой; сохранение вида — в верхнем меню.")
         group.setStyleSheet("QGroupBox { font-weight: bold; }")
         group_layout = QVBoxLayout(group)
 
@@ -96,6 +97,8 @@ def setup_demo_ensemble_methods_ui(parent):
         group_layout.addLayout(btn_layout)
 
         view = DatasetReviewGraphicsView()
+        view.setAccessibleName(title)
+        view.setToolTip(title + ". Колесо — масштаб; средняя кнопка — сброс. Сохранение — в верхнем меню.")
         view.setMinimumSize(240, 160)
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         view.setStyleSheet("background-color: #2b2b2b;")
@@ -116,11 +119,13 @@ def setup_demo_ensemble_methods_ui(parent):
         def make_toggle(text_widget, btn):
             def toggle():
                 visible = btn.isChecked()
-                text_widget.setVisible(visible)
-                btn.setText("▲" if visible else "▼")
+                from ui.workspace_ui import set_panel_visible
+                set_panel_visible(btn, text_widget, 'описание результата', visible)
 
             return toggle
 
+        from ui.workspace_ui import bind_panel_toggle
+        bind_panel_toggle(toggle_btn, text_edit, 'описание результата', compact=True)
         toggle_btn.clicked.connect(make_toggle(text_edit, toggle_btn))
 
         grid.addWidget(group, row, col)
@@ -338,10 +343,8 @@ def setup_demo_ensemble_methods_ui(parent):
 
     def toggle_log():
         visible = parent.log_toggle_btn.isChecked()
-        parent.log_widget.setVisible(visible)
-        parent.log_toggle_btn.setText(
-            "▼ Лог выполнения" if visible else "► Лог выполнения"
-        )
+        from ui.workspace_ui import set_panel_visible
+        set_panel_visible(parent.log_toggle_btn, parent.log_widget, 'лог', visible)
 
     parent.log_toggle_btn.clicked.connect(toggle_log)
 
@@ -352,3 +355,4 @@ def setup_demo_ensemble_methods_ui(parent):
     h_splitter.addWidget(right_scroll_area)
     h_splitter.setSizes([350, 550])
     parent.nav_widget.collect_file_actions(parent)
+    parent.log_widget.bind_toggle(parent.log_toggle_btn)

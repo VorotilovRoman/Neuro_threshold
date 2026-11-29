@@ -43,6 +43,16 @@ class AutoencoderTrainWidget(BaseTrainWidget):
             forms[key] = QFormLayout(page)
             forms[key].setSpacing(6)
             self.pages.addTab(page, label)
+        from ui.workspace_ui import describe_tabs
+        describe_tabs(self.pages, {
+            'Данные': 'Снимки без обязательной разметки, YAML, начальные веса и продолжение checkpoint.',
+            'Модель': 'Архитектура AE/VAE, каналы, размер входа и латентное представление.',
+            'MAE/FCMAE': 'Параметры маскирования patches и masked encoder/decoder.',
+            'Обучение': 'Эпохи, batch, устройство и оптимизация.',
+            'Аугментации': 'Преобразования обучающего входа с сохранением цели реконструкции.',
+            'Потери': 'Потери реконструкции и дополнительные слагаемые выбранной архитектуры.',
+            'Калибровка': 'Пороги ошибок по нормальным снимкам для последующего поиска аномалий.',
+        })
         self.forms = forms
         self.form_layout.addRow(self.options)
         self.model_controls, self.train_controls = {}, {}

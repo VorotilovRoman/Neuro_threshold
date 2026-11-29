@@ -29,6 +29,8 @@ class PromptTools(QWidget):
         self.region.setToolTip('Процент задаёт ширину и высоту центральной рамки относительно снимка. '
                                '50% — половина ширины и половина высоты. Можно нарисовать свою рамку или взять её из объекта.')
         self.selected_box, self.clear = QPushButton('Бокс из объекта'), QPushButton('Очистить')
+        self.box.setToolTip("Протяните ЛКМ для рамки-подсказки; Escape возвращает навигацию. Рамка ограничивает область работы выбранного метода.")
+        self.clear.setToolTip("Очистить точки, штрихи и рамку-подсказку. Исходные файлы не изменяются.")
         self.selected_box.setToolTip('Взять рамку активного объекта из списка или с изображения.')
         for widget in (self.region, self.selected_box, self.clear):
             row.addWidget(widget)

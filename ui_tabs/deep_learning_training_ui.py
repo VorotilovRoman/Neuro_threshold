@@ -110,3 +110,13 @@ def setup_deep_learning_training_ui(parent):
     splitter.setStretchFactor(0, 1)
     splitter.setStretchFactor(1, 1)
     splitter.setSizes([400, 500])   # начальные пропорции левой и правой части
+    from ui.workspace_ui import describe_tabs
+    describe_tabs(parent.tab_widget, {
+        'YOLO': 'Обучение YOLO Detect, Segment, OBB, Pose и Classification.',
+        'U-Net': 'Семантическая сегментация по снимкам и индексным маскам.',
+        'DeepLabV3/V3+': 'Обучение DeepLab по маскам с выбором backbone и декодера.',
+        'SegFormer': 'Обучение MiT encoder и MLP decoder по индексным маскам.',
+        'SAM': 'Дообучение SAM/SAM2 по маскам объектов и подсказкам.',
+        'Экспорт модели': 'Проверка локальной модели и экспорт в поддерживаемые ONNX/NCNN/GGUF.',
+        'Обучение VAE/AE': 'Реконструкция и поиск аномалий: AE/VAE, MAE и FCMAE.',
+    })

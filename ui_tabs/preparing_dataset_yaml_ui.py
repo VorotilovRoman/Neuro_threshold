@@ -546,11 +546,10 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.log_widget.setVisible(False)
     main_v_splitter.addWidget(parent.log_widget)
     main_v_splitter.setSizes([750, 140])
-    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-    from matplotlib.figure import Figure
+    from ui.segmentation.histogram import HistogramCanvas
+    parent.hist_canvas = HistogramCanvas(paired=False)
+    parent.hist_ax = parent.hist_canvas.axes
 
-    parent.hist_canvas = FigureCanvas(Figure(figsize=(5, 2)))
-    parent.hist_ax = parent.hist_canvas.figure.add_subplot(111)
     parent.hist_container = QWidget()
     hist_layout = QVBoxLayout(parent.hist_container)
     hist_layout.setContentsMargins(0, 0, 0, 0)
@@ -678,3 +677,15 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.out_yolo_subtype.currentIndexChanged.connect(_sync_all_states)
     parent.out_masks_offset.valueChanged.connect(_sync_all_states)
     parent.dataset_source.collect_file_actions(parent, context=parent)
+    parent.log_widget.bind_toggle(parent.toggle_log_btn)
+    from ui.workspace_ui import configure_item_view
+    configure_item_view(parent.file_list)
+    configure_item_view(parent.class_table)
+    from ui.workspace_ui import describe_tabs
+    describe_tabs(parent.preparation_tabs, {
+        'Обработка': 'Конверсия и преобразования исходных снимков; список обновляется после операции.',
+        'Аугментации': 'Настройки дополнительных вариантов снимков для нового датасета.',
+        'Разделение': 'Доли train/val/test и отбор пустой либо отсутствующей разметки.',
+        'Экспорт': 'Форматы и параметры записи нового набора. Запуск — в верхней панели.',
+        'Классы': 'Имена и ID классов, используемые в создаваемом датасете.',
+    })

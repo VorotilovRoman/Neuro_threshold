@@ -50,7 +50,7 @@ class ComparisonResultsWidget(QWidget):
         toolbar.addWidget(self.kind_filter)
         toolbar.addStretch()
         self.selection_hint = hint(
-            "Нажмите строку метода или настройки, чтобы увидеть параметры справа."
+            "Выберите строку для просмотра параметров справа. Ctrl/Shift — несколько настроек; сохранение — в верхней панели."
         )
         toolbar.addWidget(self.selection_hint, 1)
         layout.addLayout(toolbar)
@@ -83,6 +83,12 @@ class ComparisonResultsWidget(QWidget):
         box.addLayout(row)
         box.addWidget(self.image_table)
         self.tabs.addTab(images, "Снимки выбранной настройки")
+        from ui.workspace_ui import describe_tabs
+        describe_tabs(self.tabs, {
+            'Лучшие настройки методов': 'Лучший проверенный рецепт каждого метода по сравнению с ручным эталоном.',
+            'Все настройки': 'Все проверенные рецепты, включая неполные и исключённые из рекомендаций.',
+            'Снимки выбранной настройки': 'Ошибки по снимкам выбранного рецепта: лишние и пропущенные объекты, IoU.',
+        })
         split.addWidget(self.tabs)
         self.properties = QTextBrowser()
         self.properties.setPlaceholderText(
@@ -291,3 +297,4 @@ def setup_model_research_ui(owner):
     owner.setCentralWidget(shell)
     owner.data_controls.setProperty('headerMounted', True)
     owner.data_controls.collect_file_actions(owner, context=owner)
+    owner.log_widget.bind_toggle(owner.log_toggle)

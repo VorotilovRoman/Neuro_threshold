@@ -24,3 +24,7 @@ def setup_dataset_analysis_ui(parent):
     build_report(parent)
     connect_source(parent)
     parent.dataset_source.collect_file_actions(parent, context=parent)
+    from PyQt5.QtWidgets import QAbstractItemView
+    from ui.workspace_ui import configure_item_view
+    for view in parent.findChildren(QAbstractItemView):
+        configure_item_view(view)

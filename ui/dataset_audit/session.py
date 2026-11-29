@@ -2,6 +2,8 @@
 
 import traceback
 
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ui.dataset_audit import presentation as audit_presentation
@@ -165,9 +167,8 @@ class DatasetSessionController:
         self.analyzer.set_input_format(self.input_format)
 
     def toggle_log(self, checked):
-        self.log_widget.setVisible(bool(checked))
+        set_panel_visible(self.toggle_log_btn, self.log_widget, "лог", checked)
         self.main_v_splitter.setSizes([500, 200] if checked else [700, 0])
-        self.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
 
     def get_class_names_from_table(self):
         if self.dataset_type == 2:

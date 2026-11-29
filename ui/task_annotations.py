@@ -44,6 +44,7 @@ from ui.image_view import SmartGraphicsViewNew
 from ui.image_conversion import numpy_to_qpixmap
 from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.log_widget import LogWidget
+from ui.workspace_ui import configure_item_view
 from ui.segmentation.jobs import BackgroundTask
 from ui import dataset_source as sources
 from ui.dataset_source import tag_file_action
@@ -464,7 +465,7 @@ class TaskAnnotationWidget(QWidget):
         layout.addWidget(self.log_widget)
         self.log_button = QPushButton("Лог")
         self.log_button.setCheckable(True)
-        self.log_button.toggled.connect(self.log_widget.setVisible)
+        self.log_widget.bind_toggle(self.log_button)
         foot = QHBoxLayout()
         layout.addLayout(foot)
         self.bar = QProgressBar()
@@ -517,6 +518,9 @@ class TaskAnnotationWidget(QWidget):
             shortcut.activated.connect(callback)
         self.refresh_classes()
         self.update_editability()
+        configure_item_view(self.images, 'Снимки текущей задачи. Ctrl/Shift — выбор нескольких снимков для пакетных действий.')
+        configure_item_view(self.objects, 'Выбор объекта показывает его рамку и точки. Удаление доступно кнопкой ниже.')
+        configure_item_view(self.table)
         self.nav.collect_file_actions(self)
 
     def _source_requested(self, action):

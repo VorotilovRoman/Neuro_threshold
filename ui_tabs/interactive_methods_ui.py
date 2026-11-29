@@ -22,7 +22,7 @@ def setup_interactive_ui(parent):
 
     # Выбор метода
     method_layout = QHBoxLayout()
-    method_layout.addWidget(QLabel("Method:"))
+    method_layout.addWidget(QLabel("Метод:"))
     parent.method_combo = QComboBox()
     methods = ["GrabCut", "Lazy Snapping", "SuperCut", "OneCut", "Random Walker", "Watershed (marker)", "Active Contours", "Morphological Chan–Vese"]
     parent.method_combo.addItems(methods)
@@ -80,7 +80,7 @@ def setup_interactive_ui(parent):
     input_layout.addWidget(parent.prompt_tools)
 
     row2 = QHBoxLayout()
-    parent.run_seg_btn = QPushButton("Run Segmentation")
+    parent.run_seg_btn = QPushButton("Выполнить сегментацию")
     row2.addWidget(parent.run_seg_btn)
     input_layout.addLayout(row2)
 
@@ -88,11 +88,11 @@ def setup_interactive_ui(parent):
     controls_layout.addWidget(input_group)
 
     # Invert mask
-    parent.invert_checkbox = QCheckBox("Invert mask")
+    parent.invert_checkbox = QCheckBox("Инвертировать маску")
     controls_layout.addWidget(parent.invert_checkbox)
 
     # Морфологические операции
-    morph_label = QLabel("Morphological operations (applied after segmentation):")
+    morph_label = QLabel("Морфология после сегментации:")
     controls_layout.addWidget(morph_label)
 
     parent.morphology_widget = MorphologyWidget(contour_available=False)
@@ -101,4 +101,5 @@ def setup_interactive_ui(parent):
     # Режим отрисовки объектов
     controls_layout.addWidget(ResultPanel(parent))
 
+    parent.run_seg_btn.setToolTip('Выполнить выбранный метод с текущими точками, штрихами и рамкой. Требования к подсказкам показаны выше.')
     finish_layout(parent)

@@ -99,6 +99,7 @@ class ModelExportWidget(QWidget):
                                                    callback=lambda _, value=format: self.start_export(value))
             self.buttons[format] = button
         self.stop = QPushButton("Отмена")
+        self.stop.setToolTip('Отменить текущую проверку или экспорт. Исходные веса не изменяются.')
         self.stop.clicked.connect(self.cancel)
         row.addWidget(self.stop)
         layout.addLayout(row)

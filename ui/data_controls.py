@@ -89,6 +89,7 @@ class DataControlsWidget(DatasetSourceWidget):
         self.file_menu_button.setToolTip("Загрузка моделей, весов, пресетов и дополнительных источников этой вкладки.")
         self.file_menu_button.setPopupMode(QToolButton.InstantPopup)
         self.file_menu_button.setMenu(QMenu(self.file_menu_button))
+        self.file_menu_button.menu().setToolTipsVisible(True)
         self.file_menu_button.menu().aboutToShow.connect(self._refresh_file_menu)
         self.header_layout.addWidget(self.file_menu_button)
         self.file_menu_button.hide()
@@ -102,6 +103,7 @@ class DataControlsWidget(DatasetSourceWidget):
         self.output_menu_button.setText(output_caption)
         self.output_menu_button.setPopupMode(QToolButton.InstantPopup)
         self.output_menu_button.setMenu(QMenu(self.output_menu_button))
+        self.output_menu_button.menu().setToolTipsVisible(True)
         self.output_menu_button.menu().aboutToShow.connect(self._refresh_output_menu)
         self.outputs_layout.addWidget(self.output_menu_button)
         self.output_menu_button.hide()
@@ -118,6 +120,7 @@ class DataControlsWidget(DatasetSourceWidget):
             self.configure_task(task)
         if not self.actions:
             self._bar.hide()
+            self.header_layout.insertStretch(1, 1)
         for button in self.buttons.values():
             self._manage_button(button, "input")
         self._manage_button(self.overflow, "input")
@@ -254,6 +257,7 @@ class DataControlsWidget(DatasetSourceWidget):
             else:
                 action = target.addAction(item['caption'])
                 action.setEnabled(self._binding_enabled(item))
+                action.setToolTip(button.toolTip() if button is not None else 'Сохранить выбранное окно. Исходные данные не изменяются.')
                 if self._binding_loaded(item):
                     action.setCheckable(True)
                     action.setChecked(True)

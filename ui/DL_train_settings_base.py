@@ -111,6 +111,17 @@ class BaseTrainWidget(QWidget):
             scroll.setWidgetResizable(True);scroll.setWidget(content)
             self.stage_forms[key],self.stage_widgets[key] = form,content
             self.settings_tabs.addTab(scroll,title)
+        from ui.workspace_ui import describe_tabs
+        describe_tabs(self.settings_tabs, {
+            'Данные': 'Источники датасета и каталог результатов. Кнопки выбора находятся в верхней панели.',
+            'Модель': 'Архитектура, начальные веса, входной размер и параметры модели.',
+            'Обучение': 'Устройство, эпохи, batch, оптимизатор и скорость обучения.',
+            'Аугментации': 'Изменения обучающих примеров; исходные файлы не переписываются.',
+            'Потери': 'Функция потерь и баланс классов.',
+            'Валидация': 'Параметры оценки модели и обработки предсказаний.',
+            'Дополнительно': 'Дополнительные параметры выбранной архитектуры.',
+            'Подсказки': 'Типы и количество точек и рамок при обучении SAM.',
+        })
         self.form_layout.addRow(self.settings_tabs)
         for row in footer:add_row(self.form_layout,row)
         self.layout.setStretch(0,1)
@@ -178,6 +189,8 @@ class BaseTrainWidget(QWidget):
         self.run_btn = QPushButton("Запустить обучение")
         self.stop_btn = QPushButton("Остановить обучение")
         self.stop_btn.setEnabled(False)
+        self.run_btn.setToolTip("Запустить обучение с параметрами всех страниц и выбранного пресета.")
+        self.stop_btn.setToolTip("Запросить безопасную остановку. Дождитесь завершения записи результатов; сохранённые чекпоинты остаются.")
         self.open_folder_btn = QPushButton("Открыть папку проекта")
         # Кнопка активна, если указан путь к папке проекта
         self.open_folder_btn.setEnabled(bool(self.project_path.text().strip()))

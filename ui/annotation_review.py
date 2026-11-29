@@ -7,6 +7,7 @@ from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStyle, QTabWidget, QVBoxLayout, QWidget
 
 from ui.dataset_audit.workers import AuditWorker
+from ui.workspace_ui import configure_item_view
 from utils_new.annotations.processing import find_strong_overlaps, format_annotation_display, normalized_annotation
 from utils_new.dataset_audit.annotation_review import AnnotationReviewJob
 
@@ -24,6 +25,7 @@ def update_annotation_list(list_widget, annotations, image_width, image_height):
             except (TypeError, ValueError, IndexError, OverflowError):
                 text = f"Obj {index + 1}: некорректная аннотация"
             item = QListWidgetItem(text)
+            item.setToolTip(text)
             item.setData(Qt.UserRole, index)
             list_widget.addItem(item)
     finally:
@@ -43,6 +45,9 @@ class AnnotationReviewWidget(QWidget):
         self.objects = objects
         self.images = external_images if external_images is not None else QListWidget()
         self.external = external_images is not None
+        configure_item_view(self.images)
+        if objects is not None:
+            configure_item_view(objects)
         self._pairs, self._records, self._errors, self._memory = [], {}, {}, {}
         self._worker = None
         self._current = None

@@ -71,6 +71,7 @@ class PresetPanel(QWidget):
         row.addWidget(QLabel("Пресеты:"))
         owner.preset_combo = QComboBox()
         owner.preset_combo.setMinimumWidth(150)
+        owner.preset_combo.setToolTip("Выбор пресета применяет его параметры. Сохранение своего пресета доступно в верхнем меню сохранения.")
         owner.save_preset_btn = tag_file_action(QPushButton("Сохранить как пресет"), "output")
         owner.delete_preset_btn = QPushButton("Удалить пресет")
         row.addWidget(owner.preset_combo, 1)
@@ -90,6 +91,7 @@ class ResultPanel(QWidget):
         owner.draw_combo = QComboBox()
         for mode, label in MODE_LABELS.items():
             owner.draw_combo.addItem(label, mode)
+        owner.draw_combo.setToolTip("BBox — обычная рамка; OBB — повёрнутая рамка; Segment — полигон по маске. Формат совпадает с разметкой датасета.")
         row.addWidget(owner.draw_combo)
         layout.addLayout(row)
         owner.hull_checkbox = QCheckBox("Выпуклая оболочка (OBB / Segment)")
@@ -130,6 +132,8 @@ def begin_layout(owner, kind):
             view = PromptInputView()
         else:
             view = DatasetReviewGraphicsView()
+        view.setAccessibleName(title)
+        view.setToolTip(title + ". Колесо — масштаб; средняя кнопка — сброс масштаба. Сохранение вида — в верхнем меню.")
         view.setMinimumSize(280, 220)
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         if name == "annotated_view":
@@ -200,3 +204,6 @@ def finish_layout(owner):
 
     initialize(owner)
     owner.nav_widget.collect_file_actions(owner)
+    owner.log_widget.bind_toggle(owner.toggle_log_btn)
+    from ui.workspace_ui import bind_panel_toggle
+    bind_panel_toggle(owner.toggle_hist_btn, owner.hist_container, 'гистограмму')

@@ -15,6 +15,8 @@ import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+from ui.workspace_ui import set_panel_visible
+
 from PyQt5.QtCore import QDir, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QCursor, QDesktopServices, QPixmap
 from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog, QFileSystemModel, QFrame, QHBoxLayout, QLabel, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QVBoxLayout, QWidget
@@ -317,6 +319,7 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
         self.file_model.setNameFilterDisables(False)
         self.file_model.setRootPath("")
         self.file_tree.setModel(self.file_model)
+        self.file_tree.setColumnWidth(0, 240)
         self.file_tree.setRootIndex(self.file_model.index(QDir.rootPath()))
         self.file_tree.doubleClicked.connect(self.open_file_from_tree)
 
@@ -360,8 +363,7 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
     # --------------------------------------------------------
 
     def toggle_log(self, checked):
-        self.log_widget.setVisible(checked)
-        self.toggle_log_btn.setText("Скрыть лог" if checked else "Показать лог")
+        set_panel_visible(self.toggle_log_btn, self.log_widget, "лог", checked)
 
     def _on_thumb_size_changed(self, idx):
         sizes = [120, 180, 260]
