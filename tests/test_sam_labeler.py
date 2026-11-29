@@ -50,7 +50,9 @@ class SamLabelerTests(unittest.TestCase):
         self.panel, self.view = owner.sam_panel, owner.image_view
 
     def tearDown(self):
-        self.owner.close()
+        from PyQt5.QtWidgets import QMessageBox
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Discard):
+            self.owner.close()
         self.app.processEvents()
 
     def wait_until(self, condition, timeout=5):

@@ -480,7 +480,9 @@ class DatasetExportContracts(unittest.TestCase):
 
             for cls in (Labeler, ViewingDataset):
                 for kind in ("yolo", "unet", "coco"):
-                    stub = SimpleNamespace(_save_source_kind=kind, _yaml_label_map={})
+                    stub = SimpleNamespace(_save_source_kind=kind, _yaml_label_map={},
+                                           image_paths=[str(img)], all_annotations=[[]],
+                                           _annotation_baselines={})
                     cls._after_label_saved(stub, str(img), targets[str(img)])
                     self.assertEqual(stub._yaml_label_map[str(img)], targets[str(img)])
 

@@ -194,7 +194,8 @@ class SamNativeRoundtripTests(unittest.TestCase):
                         else:
                             np.testing.assert_array_equal(owner.prediction_mask, expected)
                     finally:
-                        owner.close()
+                        with patch.object(QMessageBox, "question", return_value=QMessageBox.Discard):
+                            owner.close()
                         app.processEvents()
                         owner.deleteLater()
                         app.processEvents()

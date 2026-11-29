@@ -188,7 +188,8 @@ process=QProcess();window.segformer_process=process
 process.finished.connect(lambda code,status:window._semantic_finished('segformer',code,status))
 child="import pathlib,sys,time\nwhile not pathlib.Path(sys.argv[1]).exists():time.sleep(.01)\nsys.exit(130)"
 process.start(sys.executable,['-c',child,str(stop_path)]);assert process.waitForStarted(3000)
-window.close();wait(lambda:not window.isVisible() and window.segformer_process is None)
+with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+ window.close();wait(lambda:not window.isVisible() and window.segformer_process is None)
 assert not window._worker_artifacts
 dl.close();app.processEvents()
 '''

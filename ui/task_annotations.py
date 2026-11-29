@@ -647,6 +647,21 @@ class TaskAnnotationWidget(QWidget):
             f'Источник: {data.source or "снимки"}. Загружено: {len(data.samples)}; классов: {len(data.classes)}. Pose TXT читаются при открытии снимка.'
         )
 
+    def can_close(self):
+        if not self.dirty:
+            return True
+        answer = QMessageBox.question(
+            self, 'Несохранённая разметка',
+            f'Есть изменения {self.task}. Сохранить проект перед закрытием?',
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer == QMessageBox.Save:
+            from PyQt5.QtCore import QTimer
+            window = self.window()
+            self.save_project(on_saved=lambda: QTimer.singleShot(0, window.close))
+            return False
+        return answer == QMessageBox.Discard
+
     def discard_ok(self):
         return (
             not self.dirty
@@ -1248,7 +1263,7 @@ class TaskAnnotationWidget(QWidget):
 
             self.run_job("Поиск TXT…", compute, accepted)
 
-    def save_project(self):
+    def save_project(self, *, on_saved=None):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Проект разметки",
@@ -1263,6 +1278,8 @@ class TaskAnnotationWidget(QWidget):
             self.project_path = path
             self.dirty = False
             self.status.setText(f"Проект сохранён: {path}")
+            if on_saved is not None:
+                on_saved()
 
         self.run_job(
             "Сохранение проекта…",
@@ -1504,7 +1521,7 @@ class AnnotationTaskModes(QWidget):
         owner.setCentralWidget(self)
 
     def can_close(self):
-        return all(pane.discard_ok() for pane in (self.pose, self.classify))
+        return all(pane.can_close() for pane in (self.pose, self.classify))
 
     def close_jobs(self):
         self.pose.close_jobs()

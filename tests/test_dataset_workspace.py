@@ -247,7 +247,10 @@ with tempfile.TemporaryDirectory() as directory:
   review.threshold.setValue(70);owner.current_annotations=owner.current_annotations[:1];owner._revalidate_current()
   assert not review.current_warnings
   assert review.images.item(0).icon().isNull()
-  owner.close();app.processEvents()
+  from unittest.mock import patch
+  from PyQt5.QtWidgets import QMessageBox
+  with patch.object(QMessageBox,'question',return_value=QMessageBox.Discard):owner.close()
+  app.processEvents()
 """)
 
     def test_preparation_file_warnings_and_pair_dialog_objects(self):

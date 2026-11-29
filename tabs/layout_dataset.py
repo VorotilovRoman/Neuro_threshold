@@ -42,6 +42,15 @@ from ui.annotation_review import update_annotation_list
 # ============================================================
 # Валидация одной унифицированной аннотации YOLO
 # ============================================================
+def _annotation_signature(value):
+    """Immutable value snapshot: detects edits, deletions, and restored originals."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return tuple(_annotation_signature(item) for item in value)
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def _validate_unified_annotation(ann):
     """Возвращает (is_valid, err_msg)."""
     try:
@@ -129,6 +138,7 @@ class Labeler(QMainWindow):
 
         self.img_w = 0
         self.img_h = 0
+        self._annotation_baselines = {}
         self.all_annotations = []  # список аннотаций на каждое изображение (лениво)
         self.current_annotations = []  # аннотации текущего изображения
 
@@ -224,6 +234,8 @@ class Labeler(QMainWindow):
         settings.settings_changed.connect(self.on_global_settings_changed)
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,True)
+        from ui.dataset_loading import DatasetTasks
+        self._dataset_tasks = DatasetTasks(self, close_on_event=False)
 
     # ----------------------------------------------------------------------
     #  Логирование
@@ -357,6 +369,7 @@ class Labeler(QMainWindow):
             return
 
         resize_enabled = self.nav_widget._resize_cb.isChecked()
+        self._loaded_resize_enabled = resize_enabled
         max_side = 1024
 
         if self._lazy_cache is not None:
@@ -383,6 +396,7 @@ class Labeler(QMainWindow):
         self.current_index = 0
         self.current_annotations = []
         self.all_annotations = [None] * len(all_files)
+        self._annotation_baselines = {}
         self._yaml_label_map = dict(label_map) if label_map else {}
         self._label_folder = None
         self._save_label_map = {}
@@ -419,37 +433,88 @@ class Labeler(QMainWindow):
         self._load_images(file_paths)
 
     def reload_current_images(self):
+        """Rebuild pixel buffers only; normalized annotations and save targets survive."""
         if not self.image_paths:
-            self.log("Нет загруженных изображений для перезагрузки.")
             return
-        self.log("Перезагрузка изображений с новыми настройками ресайза...")
-        label_map = self._yaml_label_map if self._yaml_label_map else None
-        saved_targets = dict(self._save_label_map)
-        saved_kind = self._save_source_kind
-        saved_folder = self._label_folder
-        self._load_images(list(self.image_paths), label_map=label_map)
-        self._save_label_map = saved_targets
-        self._save_source_kind = saved_kind
-        self._label_folder = saved_folder
-        self.log(f"Перезагружено {len(self.image_paths)} изображений.")
+        self._sync_current_annotations_to_storage()
+        enabled = self.nav_widget.is_resize_enabled()
+        load_sidecars = not bool(self._yaml_label_map)
+        old = self._lazy_cache
+        self._lazy_cache = LazyImageCache(
+            list(self.image_paths),
+            lambda path: load_one_image_item(path, resize_enabled=enabled, max_side=1024,
+                                            load_annotations_flag=load_sidecars),
+            window=8, prefetch_ahead=4, max_resident=16, max_workers=2,
+        )
+        self._loaded_resize_enabled = enabled
+        self._displayed_frame = None
+        self.current_annotations = []
+        self.sam_controller.invalidate()
+        if old is not None:
+            old.shutdown()
+        self.display_current_image()
+        self.update_navigation_state()
+        self.log('Рабочий размер изменён. Разметка и пути сохранения сохранены в памяти.')
 
     def on_resize_mode_changed(self, enabled):
-        if self.image_paths:
-            reply = QMessageBox.question(
-                self,
-                "Resize Mode Changed",
-                "Resize mode changed. To apply, you need to reload images.\n"
-                "Do you want to reload images now?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes,
+        previous = getattr(self, '_loaded_resize_enabled', not enabled)
+        if enabled == previous:
+            return
+        if self.image_paths and self.dirty_annotation_indices():
+            answer = QMessageBox.question(
+                self, 'Изменение рабочего размера',
+                'Есть несохранённая разметка. Изменить рабочий размер?\n'
+                'Все аннотации останутся в памяти, включая несохранённые. Файлы не изменяются.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
-            if reply == QMessageBox.Yes:
-                self.reload_current_images()
-            else:
-                self.clear_images()
-                self.log(
-                    "Resize mode changed, images cleared. Please load images again."
-                )
+            if answer != QMessageBox.Yes:
+                blocked = self.nav_widget.blockSignals(True)
+                self.nav_widget.set_resize_checked(previous)
+                self.nav_widget.blockSignals(blocked)
+                return
+        if self.image_paths:
+            self.reload_current_images()
+        else:
+            self._loaded_resize_enabled = enabled
+
+    def dirty_annotation_indices(self):
+        self._sync_current_annotations_to_storage()
+        return [index for index, path in enumerate(self.image_paths)
+                if index < len(self.all_annotations) and self.all_annotations[index] is not None
+                and _annotation_signature(self.all_annotations[index]) != self._annotation_baselines.get(path, ())]
+
+    def _save_dirty_annotations(self, indices):
+        try:
+            plan = self._confirm_label_save([self.image_paths[i] for i in indices],
+                                            'Сохранение изменений', self.chk_obb_xywhr.isChecked())
+            if plan is None:
+                return False
+            for index, (image, target) in zip(indices, plan.entries):
+                if not save_annotations_for_image(self.all_annotations[index], target, image,
+                                                  obb_as_xywhr=self.chk_obb_xywhr.isChecked()):
+                    raise OSError(f'Не удалось сохранить разметку: {target}')
+                self._after_label_saved(image, target, index=index)
+            return not self.dirty_annotation_indices()
+        except Exception as error:
+            QMessageBox.critical(self, 'Сохранение разметки', str(error))
+            return False
+
+    def can_close(self):
+        if getattr(self, '_shutdown_approved', False):
+            return True
+        changed = self.dirty_annotation_indices()
+        if changed:
+            answer = QMessageBox.question(
+                self, 'Несохранённая разметка',
+                f'Разметка изменена на {len(changed)} снимках. Сохранить изменения перед закрытием?',
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel,
+            )
+            if answer == QMessageBox.Save:
+                if not self._save_dirty_annotations(changed):
+                    return False
+            elif answer != QMessageBox.Discard:
+                return False
+        return not hasattr(self, 'task_modes') or self.task_modes.can_close()
 
     def clear_images(self):
         if hasattr(self, '_dataset_tasks'):
@@ -460,6 +525,7 @@ class Labeler(QMainWindow):
             self._lazy_cache = None
         self.image_paths = []
         self.all_annotations = []
+        self._annotation_baselines = {}
         self.current_annotations = []
         self.current_index = 0
         self._yaml_label_map = {}
@@ -481,8 +547,15 @@ class Labeler(QMainWindow):
         self.update_navigation_state()
 
     def closeEvent(self, event):
-        if hasattr(self,'task_modes'):
-            if not self.task_modes.can_close():event.ignore();return
+        if not self.can_close():
+            event.ignore()
+            return
+        self._shutdown_approved = True
+        self.shutdown_processing()
+        super().closeEvent(event)
+
+    def shutdown_processing(self):
+        if hasattr(self, 'task_modes'):
             self.task_modes.close_jobs()
         self.sam_controller.close()
         self.image_view._source_image_provider = None
@@ -497,7 +570,6 @@ class Labeler(QMainWindow):
         if hasattr(self, '_dataset_tasks'):
             self._dataset_tasks.close()
         self._validation_thread = None
-        super().closeEvent(event)
 
     # ----------------------------------------------------------------------
     #  Загрузка меток / YAML
@@ -528,6 +600,7 @@ class Labeler(QMainWindow):
                 self.all_annotations[i] = ann
                 if ann:
                     count += 1
+        self._annotation_baselines = {path: _annotation_signature(anns) for path, anns in zip(self.image_paths, self.all_annotations)}
         self.display_current_image()
         self.log(f"Загружены метки для {count} изображений.")
         self._start_annotation_validation()
@@ -642,6 +715,7 @@ class Labeler(QMainWindow):
                 self.all_annotations.append(None)
             self.all_annotations[idx] = anns
 
+        self._annotation_baselines.setdefault(self.image_paths[idx], _annotation_signature(self.all_annotations[idx]))
         self.current_annotations = list(self.all_annotations[idx])
 
         self.image_view.set_annotations(
@@ -1402,6 +1476,7 @@ class Labeler(QMainWindow):
                 while len(self.all_annotations) <= idx:
                     self.all_annotations.append(None)
 
+                self._annotation_baselines.setdefault(self.image_paths[idx], None)
                 if replace:
                     self.all_annotations[idx] = list(unified)
                 else:
@@ -1996,7 +2071,7 @@ class Labeler(QMainWindow):
             )
             if success:
                 self._sync_current_annotations_to_storage()
-                self._after_label_saved(img_path, txt_path)
+                self._after_label_saved(img_path, txt_path, index=self.current_index)
                 self.log(f"Saved {len(self.current_annotations)} labels to {txt_path}")
                 QMessageBox.information(self, "Save", f"Labels saved to {txt_path}")
             else:
@@ -2043,12 +2118,17 @@ class Labeler(QMainWindow):
         )
         return plan if answer == QMessageBox.Yes else None
 
-    def _after_label_saved(self, image_path, target_path):
+    def _after_label_saved(self, image_path, target_path, *, index=None):
         """Reopen future lazy reads from the newly saved canonical YOLO path."""
+        if index is None:
+            index = self.image_paths.index(image_path)
+        if index < len(self.all_annotations) and self.all_annotations[index] is not None:
+            self._annotation_baselines[image_path] = _annotation_signature(self.all_annotations[index])
         if self._save_source_kind in ("yolo", "coco", "unet"):
             self._yaml_label_map[image_path] = target_path
 
     def save_all_annotations(self):
+        self._sync_current_annotations_to_storage()
         if not self._current_frame_ready():
             self.log('Текущий снимок ещё читается; дождитесь его отображения.')
             return
@@ -2103,7 +2183,7 @@ class Labeler(QMainWindow):
                 )
                 if success:
                     ok += 1
-                    self._after_label_saved(img_path, txt_path)
+                    self._after_label_saved(img_path, txt_path, index=idx)
                 else:
                     err += 1
                     self.log(f"[Save All] ошибка записи: {txt_path}")

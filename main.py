@@ -238,6 +238,17 @@ class ImagePlayer(QMainWindow):
     #  Завершение работы / сбор информации
     # ------------------------------------------------------------------
     def closeEvent(self, event):
+        if not getattr(self, '_shutdown_approved', False):
+            tabs = list(getattr(self, '_tab_widgets', []))
+            # No cancellation or worker shutdown before every tab agrees.
+            for tab in tabs:
+                can_close = getattr(tab, 'can_close', None)
+                if can_close is not None and not can_close():
+                    event.ignore()
+                    return
+            self._shutdown_approved = True
+            for tab in tabs:
+                tab._shutdown_approved = True
         scanning = False
         training = False
         for tab in getattr(self, "_tab_widgets", []):
@@ -261,6 +272,7 @@ class ImagePlayer(QMainWindow):
                 shutdown()
                 scanning = scanning or tab._scan_busy
         if scanning or training:
+            self.tab_widget.setEnabled(False)
             event.ignore()
             if training:
                 from PyQt5.QtCore import QTimer

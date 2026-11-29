@@ -11,7 +11,7 @@ from ui.dataset_audit.workers import AuditWorker
 class DatasetTasks(QObject):
     settled = pyqtSignal(str)
 
-    def __init__(self, owner):
+    def __init__(self, owner, *, close_on_event=True):
         super().__init__(owner)
         self.owner = owner
         self.jobs = {}
@@ -20,7 +20,10 @@ class DatasetTasks(QObject):
         self.requests = {}
         self.rows = {}
         owner.destroyed.connect(self.close)
-        owner.installEventFilter(self)
+        # A guarded editor closes tasks explicitly after the user agrees.
+        # A Close event filter runs before its closeEvent and cannot see a veto.
+        if close_on_event:
+            owner.installEventFilter(self)
 
     def eventFilter(self, watched, event):
         if watched is getattr(self, "owner", None) and event.type() == QEvent.Close:

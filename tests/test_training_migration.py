@@ -628,7 +628,7 @@ temporary=tempfile.TemporaryDirectory();stop=Path(temporary.name)/'stop';window.
 process=QProcess();window.unet_process=process;process.finished.connect(window._on_unet_finished)
 child="import pathlib,sys,time\\nwhile not pathlib.Path(sys.argv[1]).exists():time.sleep(.01)\\nsys.exit(130)"
 process.start(sys.executable,['-c',child,str(stop)]);assert process.waitForStarted(3000)
-with patch.object(QMessageBox,'critical') as error,patch.object(QMessageBox,'information') as info:
+with patch.object(QMessageBox,'critical') as error,patch.object(QMessageBox,'information') as info,patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
  main.close();timer=QElapsedTimer();timer.start()
  while main.isVisible() and timer.elapsed()<10000:QTest.qWait(10)
  assert not main.isVisible() and window.unet_process is None

@@ -903,6 +903,25 @@ class YoloTrainWindow(QMainWindow):
             if not process.waitForFinished(3000):
                 process.kill()
 
+    def can_close(self):
+        if getattr(self, '_shutdown_approved', False):
+            return True
+        active = []
+        for kind in ('yolo', 'unet', 'deeplab', 'segformer', 'sam', 'autoencoder'):
+            attr, _, label = self._training_parts(kind)
+            process = getattr(self, attr, None)
+            if process is not None and process.state() != QProcess.NotRunning:
+                active.append(label)
+        if not active:
+            return True
+        return QMessageBox.question(
+            self, 'Обучение ещё выполняется',
+            'Запущено обучение: ' + ', '.join(active) + '.\n'
+            'Остановить обучение и закрыть приложение? Уже записанные чекпоинты сохранятся.\n'
+            'Приложение дождётся остановки воркеров.',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+
     def shutdown_training(self):
         self._closing_training = True
         busy = self.model_export_widget.shutdown()
@@ -916,7 +935,12 @@ class YoloTrainWindow(QMainWindow):
         return busy
 
     def closeEvent(self, event):
+        if not self.can_close():
+            event.ignore()
+            return
+        self._shutdown_approved = True
         if self.shutdown_training():
+            self.centralWidget().setEnabled(False)
             event.ignore()
             QTimer.singleShot(100, self.close)
         else:
