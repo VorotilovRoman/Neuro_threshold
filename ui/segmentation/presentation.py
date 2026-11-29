@@ -21,7 +21,7 @@ STATUS_TEXT = {
 }
 
 
-def show_image(view, image, annotations=(), *, display_tone=None):
+def show_image(view, image, annotations=(), *, display_tone=None, display_observer=None):
     view.set_selected_index(-1)
     if image is None:
         view.set_annotations([], 0, 0)
@@ -30,17 +30,19 @@ def show_image(view, image, annotations=(), *, display_tone=None):
     else:
         h, w = image.shape[:2]
         view.set_annotations(list(annotations), w, h)
-        view.set_pixmap(numpy_to_qpixmap(image, display_tone=display_tone))
+        view.set_pixmap(numpy_to_qpixmap(image, display_tone=display_tone, display_observer=display_observer))
         view._source_image_provider = (lambda: numpy_to_qpixmap(image)) if display_tone is not None else None
 
 
 
 def redraw_original(owner):
-    """Refresh source pixmap only; retain prompts, zoom, and computation state."""
+    """Refresh source presentation without touching model pixels or prompts."""
+    image = getattr(owner, 'original_image', None)
     controls = getattr(owner, 'hist_display_controls', None)
+    options = controls.image_options() if controls else None
+    observer = histogram.preview_observer(owner, image, options) if image is not None else None
     owner.original_view.set_pixmap(numpy_to_qpixmap(
-        getattr(owner, 'original_image', None),
-        display_tone=controls.image_options() if controls else None,
+        image, display_tone=options, display_observer=observer,
     ))
 
 
@@ -83,8 +85,7 @@ def no_frame(owner, status=ResultStatus.NO_IMAGE, error=None):
     owner._frame_key = None
     for name in owner.segmentation_view_names:
         show_image(getattr(owner, name), None)
-    owner.hist_ax.clear()
-    owner.hist_canvas.draw_idle()
+    histogram.clear_histograms(owner)
     owner.info_label.setText("Нет изображения")
     show_unavailable(owner, status, error)
 
@@ -167,7 +168,9 @@ def display(owner):
             getattr(owner, name).set_suggested_save_name(
                 f"{owner.segmentation_kind}_{name}_{Path(frame.path).stem}"
             )
-        show_image(owner.original_view, source.image, display_tone=owner.hist_display_controls.image_options())
+        options = owner.hist_display_controls.image_options()
+        show_image(owner.original_view, source.image, display_tone=options,
+                   display_observer=histogram.preview_observer(owner, source.image, options))
         hook = getattr(owner, "_present_input_frame", None)
         if hook is not None:
             hook(frame)

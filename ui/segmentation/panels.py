@@ -174,6 +174,7 @@ def finish_layout(owner):
     root = owner._method_root_layout
     owner.hist_canvas = HistogramCanvas()
     owner.hist_ax = owner.hist_canvas.axes
+    owner.hist_after_ax = owner.hist_canvas.after_axes
     owner.hist_container = QWidget()
     layout = QVBoxLayout(owner.hist_container)
     layout.setContentsMargins(0, 0, 0, 0)

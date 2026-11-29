@@ -4,7 +4,7 @@ import numpy as np
 from PyQt5.QtGui import QPixmap
 
 
-def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000, display_tone=None):
+def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000, display_tone=None, display_observer=None):
     """Display-only conversion. Geometry stays in source-image coordinates."""
     from PyQt5.QtGui import QImage
     if img_bgr is None:
@@ -53,4 +53,6 @@ def numpy_to_qpixmap(img_bgr, max_side=8192, max_pixels=16_000_000, display_tone
         import logging
         logging.getLogger(__name__).error("Недостаточно памяти для отображения снимка.")
         return QPixmap()
+    if not pixmap.isNull() and display_observer is not None:
+        display_observer(img)
     return pixmap

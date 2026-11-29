@@ -7,53 +7,119 @@ from PyQt5.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QCheckBox
 
 class HistogramCanvas(FigureCanvasQTAgg):
     def __init__(self):
-        super().__init__(Figure(figsize=(5, 2)))
-        self.axes = self.figure.add_subplot(111)
+        super().__init__(Figure(figsize=(8, 2)))
+        self.axes, self.after_axes = self.figure.subplots(1, 2)
+        self.figure.subplots_adjust(left=.07, right=.985, bottom=.24, top=.83, wspace=.28)
+        self.axes.set_title('Исходное — до обработки')
+        self.after_axes.set_title('Отображаемое — после обработки')
 
 
-def update_histogram(owner, gray, threshold=None, *, source_image=None):
+def _render_counts(owner, axes, prefix, counts, title, threshold=None):
     import numpy as np
-    from utils_new.images.processing import image_histogram
-
-    axes = owner.hist_ax
-    source = getattr(owner, '_source_frame', None)
-    if source is not None:
-        gray = source.gray
-    same_source = getattr(owner, '_histogram_source', None) is gray
-    if not same_source:
-        owner._histogram_counts = image_histogram(gray)
-        owner._histogram_source = gray
-        controls = getattr(owner, 'hist_display_controls', None)
-        if controls is not None:
-            from utils_new.images.processing import display_intensity_range
-            image = source.image if source is not None else (source_image if source_image is not None else gray)
-            controls.set_input_range(display_intensity_range(image))
-    bars = getattr(owner, '_histogram_bars', ())
-    if not same_source or len(bars) != 256 or any(bar not in axes.patches for bar in bars):
+    bars = getattr(owner, prefix + '_bars', ())
+    patches = set(axes.patches)
+    if counts is None:
         axes.clear()
-        owner._histogram_bars = axes.bar(np.arange(256), owner._histogram_counts, width=1,
-                                         align='edge', color='black', alpha=0.7)
-        axes.set_xlim(0, 256)
-        axes.set_title('Grayscale Histogram')
-        axes.set_xlabel('Pixel intensity')
-        owner._histogram_threshold_line = None
-        owner._histogram_threshold = None
-    previous = getattr(owner, '_histogram_threshold', None)
-    line = getattr(owner, '_histogram_threshold_line', None)
+        setattr(owner, prefix + '_bars', ())
+        setattr(owner, prefix + '_drawn_counts', None)
+        setattr(owner, prefix + '_threshold_line', None)
+        setattr(owner, prefix + '_threshold', None)
+    else:
+        rebuild = len(bars) != 256 or any(bar not in patches for bar in bars)
+        if rebuild:
+            axes.clear()
+            bars = axes.bar(np.arange(256), counts, width=1, align='edge',
+                            color='#2864a5' if prefix == '_histogram_after' else 'black', alpha=.8)
+            setattr(owner, prefix + '_bars', bars)
+            setattr(owner, prefix + '_threshold_line', None)
+            setattr(owner, prefix + '_threshold', None)
+        elif getattr(owner, prefix + '_drawn_counts', None) is not counts:
+            for bar, value in zip(bars, counts):
+                bar.set_height(int(value))
+            axes.relim()
+            axes.autoscale_view(scalex=False)
+        setattr(owner, prefix + '_drawn_counts', counts)
+    axes.set_title(title)
+    axes.set_xlim(-2, 258)
+    count = 0 if counts is None else int(counts.sum())
+    axes.set_xlabel(f'Яркость 0–255 · {count:,} пикс.'.replace(',', ' '))
+    previous = getattr(owner, prefix + '_threshold', None)
     if threshold != previous:
+        line = getattr(owner, prefix + '_threshold_line', None)
         if line is not None:
             line.remove()
         legend = axes.get_legend()
         if legend is not None:
             legend.remove()
-        owner._histogram_threshold_line = None
-        if threshold is not None:
-            owner._histogram_threshold_line = axes.axvline(
-                x=threshold, color='red', linestyle='--', linewidth=1.5, label=f'Threshold: {threshold}')
+        line = None
+        if threshold is not None and counts is not None:
+            line = axes.axvline(x=threshold, color='red', linestyle='--', linewidth=1.5,
+                                label=f'Threshold: {threshold}')
             axes.legend()
-        owner._histogram_threshold = threshold
+        setattr(owner, prefix + '_threshold_line', line)
+        setattr(owner, prefix + '_threshold', threshold)
+
+
+def _render_pair(owner):
+    threshold = getattr(owner, '_histogram_requested_threshold', None)
+    controls = getattr(owner, 'hist_display_controls', None)
+    processed_input = bool(controls and controls.calculation_options())
+    _render_counts(owner, owner.hist_ax, '_histogram',
+                   getattr(owner, '_histogram_counts', None), 'Исходное — до обработки',
+                   None if processed_input else threshold)
+    after = getattr(owner, '_histogram_after_counts', None)
+    if getattr(owner, '_histogram_after_source_id', None) != getattr(owner, '_histogram_input_id', None):
+        after = None
+    _render_counts(owner, owner.hist_after_ax, '_histogram_after', after,
+                   'Отображаемое — после обработки', threshold if processed_input else None)
     apply_axis_scale(owner)
     owner.hist_canvas.draw_idle()
+
+
+def update_histogram(owner, gray, threshold=None, *, source_image=None):
+    from utils_new.images.processing import image_histogram, display_intensity_range
+    source = getattr(owner, '_source_frame', None)
+    if source is not None:
+        gray = source.gray
+    image = source.image if source is not None else (source_image if source_image is not None else gray)
+    owner._histogram_input_id = id(image)
+    if getattr(owner, '_histogram_source', None) is not gray:
+        owner._histogram_counts = image_histogram(gray)
+        owner._histogram_source = gray
+        controls = getattr(owner, 'hist_display_controls', None)
+        if controls is not None:
+            controls.set_input_range(display_intensity_range(image))
+    owner._histogram_requested_threshold = threshold
+    _render_pair(owner)
+
+
+def preview_observer(owner, source_image, options):
+    """Count actual raster pixels before Qt adds any vector overlays. Cache by source/options."""
+    key = (getattr(owner, '_data_revision', 0), id(getattr(owner, '_lazy_cache', None)),
+           getattr(owner, 'current_index', 0), id(source_image), source_image.shape,
+           tuple(sorted((options or {}).items())))
+    source_id = id(source_image)
+
+    def observed(image):
+        from utils_new.images.processing import display_histogram
+        actual_key = (key, image.shape)
+        if getattr(owner, '_histogram_after_key', None) != actual_key:
+            owner._histogram_after_counts = display_histogram(image)
+            owner._histogram_after_key = actual_key
+        owner._histogram_after_source_id = source_id
+        _render_pair(owner)
+    return observed
+
+
+def clear_histograms(owner):
+    owner._histogram_source = owner._histogram_counts = None
+    owner._histogram_after_counts = owner._histogram_after_key = None
+    owner._histogram_after_source_id = owner._histogram_input_id = None
+    owner._histogram_requested_threshold = None
+    controls = getattr(owner, 'hist_display_controls', None)
+    if controls is not None:
+        controls.set_input_range(None)
+    _render_pair(owner)
 
 
 def update_current(owner):
@@ -86,7 +152,7 @@ class HistogramDisplayControls(QWidget):
             row.addWidget(button)
         row.addStretch()
         self.use_for_calculations = QCheckBox('Использовать исходное изображение с учетом препроцессинга')
-        self.use_for_calculations.setToolTip('Включено: обработанные пиксели подаются в расчёты и модели. Исходные файлы и гистограмма не меняются.')
+        self.use_for_calculations.setToolTip('Включено: обработанные пиксели подаются в расчёты и модели. Исходные файлы не меняются; слева показан исходник, справа — предпросмотр.')
         layout.addWidget(self.use_for_calculations)
         self.range_label = QLabel('Min–max: загрузите снимок.')
         self.range_label.setWordWrap(True)
@@ -95,9 +161,9 @@ class HistogramDisplayControls(QWidget):
         self.invert_image.setToolTip('255 − I после min–max и логарифма. По умолчанию только предпросмотр.')
         self.invert_image.toggled.connect(self.image_changed)
         self.use_for_calculations.toggled.connect(self.calculation_changed)
-        self.log_image.setToolTip('Предпросмотр исходного окна: log(1 + I) с выводом в 0–255. Расчёты меняются только при включении галочки ниже. Гистограмма не меняется.')
+        self.log_image.setToolTip('Предпросмотр исходного окна: log(1 + I) с выводом в 0–255. Расчёты меняются только при включении галочки ниже. Исходная гистограмма сохраняется, правая обновляется.')
         self.auto_minmax.setToolTip('Предпросмотр исходного окна: растянуть min/max рабочей яркости на 0–255. При совместном включении логарифм применяется после растяжения.')
-        self.log_histogram.setToolTip('Логарифмическая шкала частот по оси Y. Яркость и количество пикселей не меняются.')
+        self.log_histogram.setToolTip('Логарифмическая шкала Y обеих гистограмм. Яркость и количество пикселей не меняются.')
         self.log_image.toggled.connect(self.image_changed)
         self.auto_minmax.toggled.connect(self.image_changed)
         self.log_histogram.toggled.connect(self.histogram_changed)
@@ -144,8 +210,11 @@ class HistogramDisplayControls(QWidget):
 def apply_axis_scale(owner):
     controls = getattr(owner, 'hist_display_controls', None)
     log_scale = bool(controls and controls.log_histogram.isChecked())
-    owner.hist_ax.set_yscale('log' if log_scale else 'linear')
-    owner.hist_ax.set_ylabel('Frequency (log scale)' if log_scale else 'Frequency')
+    for axes in (owner.hist_ax, owner.hist_after_ax):
+        target = 'log' if log_scale else 'linear'
+        if axes.get_yscale() != target:
+            axes.set_yscale(target)
+        axes.set_ylabel('Число пикселей (log)' if log_scale else 'Число пикселей')
 
 
 def install_display_controls(owner, redraw_original):

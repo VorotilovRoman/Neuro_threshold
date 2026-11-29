@@ -304,3 +304,18 @@ def image_histogram(gray):
     for start in range(0, gray.shape[0], rows):
         counts += np.bincount(gray[start:start + rows].ravel(), minlength=256)
     return counts
+
+
+def display_histogram(image):
+    """Exact grayscale histogram of displayed uint8 pixels, without a full gray copy."""
+    if image.ndim == 2:
+        return image_histogram(image)
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] not in (3, 4):
+        raise ValueError('Гистограмма отображения требует uint8 Gray/BGR/BGRA.')
+    counts = np.zeros(256, dtype=np.int64)
+    rows = max(1, 1048576 // max(1, image.shape[1]))
+    code = cv2.COLOR_BGR2GRAY if image.shape[2] == 3 else cv2.COLOR_BGRA2GRAY
+    for start in range(0, image.shape[0], rows):
+        gray = cv2.cvtColor(image[start:start + rows], code)
+        counts += image_histogram(gray)
+    return counts

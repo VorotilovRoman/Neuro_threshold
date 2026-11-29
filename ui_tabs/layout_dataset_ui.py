@@ -1,6 +1,5 @@
 # layout_dataset_ui.py
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.figure import Figure
+from ui.segmentation.histogram import HistogramCanvas
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -357,8 +356,9 @@ def setup_layout_dataset_ui(parent):
     # ============================================================
     # Гистограмма (скрыта по умолчанию)
     # ============================================================
-    parent.hist_canvas = FigureCanvas(Figure(figsize=(5, 2)))
-    parent.hist_ax = parent.hist_canvas.figure.add_subplot(111)
+    parent.hist_canvas = HistogramCanvas()
+    parent.hist_ax = parent.hist_canvas.axes
+    parent.hist_after_ax = parent.hist_canvas.after_axes
 
     parent.hist_container = QWidget()
     hist_layout = QVBoxLayout(parent.hist_container)

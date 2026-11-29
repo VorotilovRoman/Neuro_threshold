@@ -471,6 +471,9 @@ class Labeler(QMainWindow):
         self.validation_status_label.setText("")
         self.image_view.set_annotations([], 0, 0)
         self.image_view.set_selected_index(-1)
+        self.image_view.set_pixmap(numpy_to_qpixmap(None))
+        from ui.segmentation.histogram import clear_histograms
+        clear_histograms(self)
         self.update_image_display()
         self.info_label.setText("No image")
         self.object_list.clear()
@@ -596,6 +599,8 @@ class Labeler(QMainWindow):
             self.current_annotations = []
             self.image_view.set_annotations([], 0, 0)
             self.image_view.set_pixmap(numpy_to_qpixmap(None))
+            from ui.segmentation.histogram import clear_histograms
+            clear_histograms(self)
             self.image_view.setEnabled(False)
             self.object_list.clear()
             self.info_label.setText("Чтение снимка…")
@@ -607,6 +612,8 @@ class Labeler(QMainWindow):
             self.current_annotations = []
             self.image_view.set_annotations([], 0, 0)
             self.image_view.set_pixmap(numpy_to_qpixmap(None))
+            from ui.segmentation.histogram import clear_histograms
+            clear_histograms(self)
             self.image_view.setEnabled(False)
             self.object_list.clear()
             self.info_label.setText("Чтение снимка…")
@@ -695,7 +702,10 @@ class Labeler(QMainWindow):
             image_key != getattr(self, "_last_display_image_key", None)
             or self.image_view._current_pixmap is None
         ):
-            self.image_view.set_pixmap(numpy_to_qpixmap(img, display_tone=self.hist_display_controls.image_options()))
+            from ui.segmentation.histogram import preview_observer
+            options = self.hist_display_controls.image_options()
+            self.image_view.set_pixmap(numpy_to_qpixmap(img, display_tone=options,
+                display_observer=preview_observer(self, img, options)))
             self.image_view._source_image_provider = lambda: numpy_to_qpixmap(img)
             self._last_display_image_key = image_key
         else:
