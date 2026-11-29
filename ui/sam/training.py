@@ -1,4 +1,5 @@
 """Prompt-model fine-tuning controls using the same model catalog and source dialogs."""
+from ui.data_controls import DataControlsWidget
 
 from pathlib import Path
 
@@ -22,7 +23,7 @@ class SAMTrainWidget(BaseTrainWidget):
             "SAM3 пока доступен только для применения.<br>"
             "YOLO Segment YAML, COCO с полигонами/RLE или YAML индексных масок. "
             "BBox/OBB не заменяют маски. В индексных масках объекты выделяются по связным компонентам класса.")
-        self.dataset_source = sources.DatasetSourceWidget(("yolo_yaml", "coco", "unet_yaml"), profile="yolo_train")
+        self.dataset_source = DataControlsWidget(("yolo_yaml", "coco", "unet_yaml"), profile="yolo_train")
         self.source = QLineEdit()
         self.dataset_source.add_path_field("Датасет:", self.source)
         for key in ("yolo_yaml", "coco", "unet_yaml"):

@@ -1,4 +1,5 @@
 """All AE/VAE variants in one parameter form; training stays in a worker."""
+from ui.data_controls import DataControlsWidget
 from pathlib import Path
 
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
@@ -28,9 +29,10 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.profile.setCurrentText('residual_ae')
         self.apply_profile = QPushButton('Применить профиль')
         self.import_config = QPushButton('JSON…')
-        self.export_config = QPushButton('Сохранить JSON…')
+        self.source_widget = DataControlsWidget(('folder', 'ae_images_yaml'))
+        self.export_config = self.source_widget.add_output('training_config', caption='Сохранить JSON…')
         row.addWidget(self.profile, 1)
-        for button in (self.apply_profile, self.import_config, self.export_config): row.addWidget(button)
+        for button in (self.apply_profile, self.import_config): row.addWidget(button)
         layout.addLayout(row)
         self.pages = QTabWidget()
         layout.addWidget(self.pages)
@@ -45,7 +47,6 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.form_layout.addRow(self.options)
         self.model_controls, self.train_controls = {}, {}
 
-        self.source_widget = sources.DatasetSourceWidget(('folder', 'ae_images_yaml'))
         self.source = QLineEdit()
         self.source_widget.add_path_field('Снимки:', self.source)
         self.source_widget.button('folder').clicked.connect(self._choose_folder)

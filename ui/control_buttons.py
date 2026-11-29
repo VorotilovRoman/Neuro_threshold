@@ -8,14 +8,15 @@ class ControlButtons(QWidget):
     cancel = pyqtSignal()
     save = pyqtSignal()
 
-    def __init__(self, show_generate=True, show_cancel=True, show_save=True, parent=None):
+    def __init__(self, show_generate=True, show_cancel=True, show_save=True, parent=None, *, generate_button=None):
         super().__init__(parent)
         layout = QHBoxLayout(self)
 
         if show_generate:
-            self._generate_btn = QPushButton("Generate")
+            self._generate_btn = generate_button if generate_button is not None else QPushButton("Generate")
             self._generate_btn.clicked.connect(self.generate.emit)
-            layout.addWidget(self._generate_btn)
+            if generate_button is None:
+                layout.addWidget(self._generate_btn)
 
         if show_cancel:
             self._cancel_btn = QPushButton("Cancel")

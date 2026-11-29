@@ -963,6 +963,7 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
 
     def update_select_all_state(self):
         total = self.results_list.count()
+        self.dataset_source.set_count(total, caption="Найдено")
         if total == 0:
             self.select_all_checkbox.blockSignals(True)
             self.select_all_checkbox.setChecked(False)

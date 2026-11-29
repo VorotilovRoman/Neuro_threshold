@@ -7,6 +7,8 @@ from PyQt5.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QLayout
 
 # Stable action keys; one caption/filter/meaning across every consumer.
 ACTIONS = {
+    'model_file': ('Веса…', 'Выберите локальную модель', 'Модели (*.pt *.pth *.onnx *.param *.gguf)', False,
+                   'Локальная модель и метаданные; поддержка формата определяется выбранным backend.'),
     'classification_dataset': ('Датасет CLS…', 'Папка классификации', '', True, 'Корень train/val/test с папками классов либо неразделённые папки классов. Исходные снимки не перемещаются.'),
     'task_project': ('Проект / Pose…', 'Проект разметки, Pose YAML или COCO Keypoints', 'Разметка (*.json *.yaml *.yml)', False, 'Классификация — JSON проекта; Pose — YAML со схемой или COCO Keypoints.'),
 
@@ -205,6 +207,7 @@ ORDER = (
     "reports",
     "report_folder",
     "model_yolo",
+    "model_file",
     "model_yolo_train",
     "model_torch",
     "sam_tokenizer",
@@ -368,7 +371,7 @@ class DatasetSourceWidget(QWidget):
             self.buttons[key] = button
             self._row.addWidget(button)
             button.clicked.connect(
-                lambda checked=False, key=key: self.requested.emit(key)
+                lambda checked=False, key=key, button=button: self.requested.emit(key) if button.menu() is None else None
             )
         self.overflow = QToolButton(self._bar)
         self.overflow.setText("Ещё…")

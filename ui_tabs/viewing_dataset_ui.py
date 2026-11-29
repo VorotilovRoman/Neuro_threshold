@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.annotation_review_view import DatasetReviewGraphicsView
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 
 
@@ -32,7 +32,8 @@ def setup_viewing_dataset_ui(parent):
     top_layout = QHBoxLayout()
 
     # Виджет навигации (загрузка папки/изображений, Prev/Next, resize)
-    parent.nav_widget = ImageNavigationWidget(
+    parent.nav_widget = DataControlsWidget(
+        navigation=True,
         source_actions=(
             "images",
             "folder",
@@ -51,8 +52,8 @@ def setup_viewing_dataset_ui(parent):
     parent.btn_load_yaml = parent.nav_widget.source_widget.button("yolo_yaml")
     parent.btn_load_coco = parent.nav_widget.source_widget.button("coco")
     parent.btn_load_unet = parent.nav_widget.source_widget.button("unet_yaml")
-    parent.btn_save = QPushButton("Save Labels")
-    parent.btn_save_all = QPushButton("Save All")
+    parent.btn_save = parent.nav_widget.add_output("labels")
+    parent.btn_save_all = parent.nav_widget.add_output("all_labels")
     parent.btn_save_all.setToolTip(
         "Сохранить аннотации всех уже просмотренных или изменённых изображений. "
         "Неоткрытые изображения не перезаписываются."
@@ -131,7 +132,7 @@ def setup_viewing_dataset_ui(parent):
     image_layout = QVBoxLayout(image_area)
     image_layout.setContentsMargins(0, 0, 0, 0)
     image_layout.addWidget(parent.image_panels_splitter, 1)
-    image_layout.addWidget(parent.nav_widget)
+    image_layout.addWidget(parent.nav_widget.take_navigation())
     image_layout.addWidget(parent.info_label)
     main_splitter.insertWidget(0, image_area)
 

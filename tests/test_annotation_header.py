@@ -51,11 +51,13 @@ for cls in (Labeler,ViewingDataset):
   pane=w if index==0 else m.stack.currentWidget()
   nav=pane.nav_widget if index==0 else pane.nav
   page=m.header_stack.currentWidget()
-  assert page.isAncestorOf(nav.source_widget) and not nav.isAncestorOf(nav.source_widget)
+  assert page is nav and nav.source_widget is nav
+  assert nav.navigation_widget.parent() is not nav
   assert m.stack.currentIndex()==index and m.header_stack.currentIndex()==index
   assert page.height()<60 and w.minimumSizeHint().width()<1100
   if index:
-   assert pane.buttons['save'].parent() is page and pane.buttons['export'].parent() is page
+   assert pane.buttons['save'] is page.output_buttons['project']
+   assert pane.buttons['export'] is page.output_buttons['export']
    assert not pane.nav.source_widget.button('unet_yaml').isEnabled()
    sources=pane.nav.source_widget;sources._fit_buttons(20);sources._refresh_menu()
    menus=[action.menu() for action in sources.overflow.menu().actions() if action.menu()]

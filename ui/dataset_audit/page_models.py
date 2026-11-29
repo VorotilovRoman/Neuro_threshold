@@ -1,6 +1,7 @@
 """Dataset analysis UI page construction."""
 
-from ui.dataset_source import DatasetSourceWidget, make_source_button
+from ui.data_controls import DataControlsWidget
+from ui.dataset_source import make_source_button
 
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -106,7 +107,7 @@ def build_models(parent):
     val_sep = QLabel("<hr><b>Валидация модели на тестовом датасете (YOLO val)</b>")
     ac.addWidget(val_sep)
 
-    parent.validation_source = DatasetSourceWidget(
+    parent.validation_source = DataControlsWidget(
         ("dataset_root", "yolo_yaml"), title="Датасет валидации YOLO"
     )
     parent.val_data_edit = QLineEdit()

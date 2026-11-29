@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
 
 from ui.image_view import SmartGraphicsViewNew
 from ui.image_conversion import numpy_to_qpixmap
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.log_widget import LogWidget
 from ui.segmentation.jobs import BackgroundTask
 from ui import dataset_source as sources
@@ -284,34 +284,11 @@ class TaskAnnotationWidget(QWidget):
         self.project_path = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.nav = ImageNavigationWidget(
-            source_actions=("images", "folder", "labels", "masks", "yolo_yaml", "coco", "unet_yaml")
+        self.nav = DataControlsWidget(
+            source_actions=("images", "folder", "labels", "masks", "yolo_yaml", "coco", "unet_yaml"),
+            navigation=True, task=task,
         )
-        if task == "pose":
-            self.nav.source_widget.button("labels").clicked.connect(self.choose_labels)
-        else:
-            self.nav.source_widget.button("labels").setEnabled(False)
-        for kind in ("masks", "unet_yaml"):
-            self.nav.source_widget.button(kind).setEnabled(False)
-            self.nav.source_widget.button(kind).setToolTip("Маски относятся к сегментации, а не Pose или Classification.")
-        yaml_button = self.nav.source_widget.button("yolo_yaml")
-        if task == "pose":
-            yaml_button.setToolTip("Pose YAML со схемой точек или JSON проекта. COCO Keypoints загружается отдельной кнопкой COCO.")
-            menu = QMenu(yaml_button)
-            menu.addAction("Pose YAML…", lambda: self.choose_source("yolo_yaml"))
-            menu.addAction("Проект JSON…", lambda: self.choose_source())
-            yaml_button.setMenu(menu)
-            self.nav.source_widget.button("coco").clicked.connect(lambda: self.choose_source("coco"))
-        else:
-            yaml_button.setText("Проект…")
-            yaml_button.setToolTip("Открыть JSON проекта Classification. Классы также загружаются из папок через «Папка…».")
-            yaml_button.clicked.connect(lambda: self.choose_source())
-            self.nav.source_widget.button("coco").setEnabled(False)
-            folder_button = self.nav.source_widget.button("folder")
-            menu = QMenu(folder_button)
-            menu.addAction("Папка снимков без классов…", self.choose_folder)
-            menu.addAction("Датасет с папками классов…", self.choose_classification_dataset)
-            folder_button.setMenu(menu)
+        self.nav.source_requested.connect(self._source_requested)
         self.nav._resize_cb.hide()  # Native source coordinates; graphics handles display scaling.
         row = QGridLayout()
         model_row = QGridLayout()
@@ -326,9 +303,6 @@ class TaskAnnotationWidget(QWidget):
             ("new", "Новый", self.new_dataset),
             ("classes", "Классы…", self.edit_classes),
             ("schema", "Шаблон Pose…", self.edit_schema),
-            ("save", "Сохранить проект…", self.save_project),
-            ("export", "Экспорт YOLO…", self.export_yolo),
-            ("coco", "Экспорт COCO…", lambda: self.export_yolo(True)),
             ("model", "Модель YOLO…", self.load_model),
             ("predict", "Предложить разметку", self.predict),
             ("adopt", "Классы / шаблон из модели", self.adopt_model_schema),
@@ -338,7 +312,7 @@ class TaskAnnotationWidget(QWidget):
             if key in ("model", "predict", "adopt"):
                 model_row.addWidget(button, ("model", "predict", "adopt").index(key), 0, 1, 2)
             else:
-                positions = dict(new=(1, 0), classes=(1, 1), schema=(2, 0), save=(3, 0), export=(3, 1), coco=(4, 0))
+                positions = dict(new=(1, 0), classes=(1, 1), schema=(2, 0))
                 row.addWidget(button, *positions[key])
             self.buttons[key] = button
         self.device = QComboBox()
@@ -361,16 +335,9 @@ class TaskAnnotationWidget(QWidget):
         model_row.addWidget(self.kpt_conf, 4, 1)
         self.kpt_conf.setVisible(task == "pose")
         self.buttons["schema"].setVisible(task == "pose")
-        self.buttons["coco"].setVisible(task == "pose")
-        # Export variants share the existing export button instead of a new row.
-        export_menu = QMenu(self.buttons["export"])
-        export_menu.addAction("YOLO Pose…" if task == "pose" else "YOLO Classification…", self.export_yolo)
-        if task == "pose":
-            export_menu.addAction("COCO Keypoints…", lambda: self.export_yolo(True))
-        self.buttons["export"].setText("Экспорт…")
-        self.buttons["export"].clicked.disconnect()
-        self.buttons["export"].setMenu(export_menu)
-        self.buttons["coco"].hide()
+        self.buttons["save"], self.buttons["export"] = self.nav.add_task_outputs(
+            save_project=self.save_project, export_yolo=self.export_yolo,
+        )
         body = QSplitter()
         layout.addWidget(body, 1)
         self.view = PoseGraphicsView()
@@ -382,7 +349,7 @@ class TaskAnnotationWidget(QWidget):
         image_layout = QVBoxLayout(image_area)
         image_layout.setContentsMargins(0, 0, 0, 0)
         image_layout.addWidget(self.view, 1)
-        image_layout.addWidget(self.nav)
+        image_layout.addWidget(self.nav.take_navigation())
         body.addWidget(image_area)
         right = QWidget()
         panel = QVBoxLayout(right)
@@ -510,8 +477,7 @@ class TaskAnnotationWidget(QWidget):
         self.cancel.setEnabled(False)
         self.progress.connect(self.show_progress)
         self.nav.load_images.connect(self.choose_images)
-        if task == "pose":
-            self.nav.load_folder.connect(self.choose_folder)
+        self.nav.load_folder.connect(self.choose_folder)
         self.nav.prev.connect(lambda: self.step(-1))
         self.nav.next.connect(lambda: self.step(1))
         self.nav.goto_page.connect(lambda n: self.navigate(n - 1))
@@ -553,6 +519,18 @@ class TaskAnnotationWidget(QWidget):
         self.refresh_classes()
         self.update_editability()
 
+    def _source_requested(self, action):
+        handlers = {
+            "labels": self.choose_labels,
+            "pose_yaml": lambda: self.choose_source("yolo_yaml"),
+            "task_project": self.choose_source,
+            "coco": lambda: self.choose_source("coco"),
+            "classification_dataset": self.choose_classification_dataset,
+        }
+        handler = handlers.get(action)
+        if handler is not None:
+            handler()
+
     def error(self, error):
         self.status.setText(str(error))
         self.log_widget.log(str(error))
@@ -571,7 +549,6 @@ class TaskAnnotationWidget(QWidget):
         self.bar.setRange(0, 0)
         self.status.setText(label)
         self.nav.setEnabled(False)
-        self.nav.source_widget.setEnabled(False)
         self.edit.setEnabled(False)
         self.append.setEnabled(False)
         self.device.setEnabled(False)
@@ -589,7 +566,6 @@ class TaskAnnotationWidget(QWidget):
             self.bar.setRange(0, 100)
             self.cancel.setEnabled(False)
             self.nav.setEnabled(True)
-            self.nav.source_widget.setEnabled(True)
             self.images.setEnabled(True)
             self.view.setEnabled(True)
             self.update_editability()
@@ -644,7 +620,6 @@ class TaskAnnotationWidget(QWidget):
         self.bar.setRange(0, 100)
         self.cancel.setEnabled(False)
         self.nav.setEnabled(True)
-        self.nav.source_widget.setEnabled(True)
         self.images.setEnabled(True)
         self.view.setEnabled(True)
         self.update_editability()
@@ -663,7 +638,7 @@ class TaskAnnotationWidget(QWidget):
         for key, b in self.buttons.items():
             b.setEnabled(
                 self.job is None
-                and (enabled or key in ("save", "export", "coco", "model"))
+                and (enabled or key in ("save", "export", "model"))
             )
         self.buttons["adopt"].setEnabled(enabled and self.model is not None)
         self.buttons["predict"].setEnabled(
@@ -1573,22 +1548,10 @@ class AnnotationTaskModes(QWidget):
         geometry = owner.takeCentralWidget()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.selector = QComboBox()
-        self.selector.addItems(
-            [
-                "Объекты: BBox / OBB / Segment",
-                "Pose — ключевые точки",
-                "Classification — класс снимка",
-            ]
-        )
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Задача:"))
-        self.selector.setMaximumWidth(280)
-        row.addWidget(self.selector)
-        self.header_stack = QStackedWidget()
-        self.header_stack.setSizePolicy(self.selector.sizePolicy().horizontalPolicy(), self.selector.sizePolicy().verticalPolicy())
-        row.addWidget(self.header_stack, 1)
-        layout.addLayout(row)
+        self.controls = DataControlsSwitcher(self)
+        self.selector = self.controls.selector
+        self.header_stack = self.controls.stack
+        layout.addWidget(self.controls)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.stack.addWidget(geometry)
@@ -1596,28 +1559,11 @@ class AnnotationTaskModes(QWidget):
         self.classify = TaskAnnotationWidget("classify", editable, self)
         self.stack.addWidget(self.pose)
         self.stack.addWidget(self.classify)
-        self._add_header(owner.nav_widget, (getattr(owner, 'save_button', None) or owner.btn_save, owner.btn_save_all))
-        for pane in (self.pose, self.classify):
-            self._add_header(pane.nav, (pane.buttons['save'], pane.buttons['export']))
-        self.selector.currentIndexChanged.connect(self._set_mode)
+        self.controls.add_controls("objects", owner.nav_widget)
+        self.controls.add_controls("pose", self.pose.nav)
+        self.controls.add_controls("classify", self.classify.nav)
+        self.controls.current_changed.connect(self.stack.setCurrentIndex)
         owner.setCentralWidget(self)
-
-    def _add_header(self, nav, save_buttons):
-        page = QWidget()
-        row = QHBoxLayout(page)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        nav.layout().removeWidget(nav.source_widget)
-        nav.source_widget.help_button.hide()
-        row.addWidget(nav.source_widget, 1)
-        for button in save_buttons:
-            row.addWidget(button)
-            button.show()
-        self.header_stack.addWidget(page)
-
-    def _set_mode(self, index):
-        self.stack.setCurrentIndex(index)
-        self.header_stack.setCurrentIndex(index)
 
     def can_close(self):
         return all(pane.can_close() for pane in (self.pose, self.classify))

@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, 
 
 from path_setup import get_project_root
 from ui import dataset_source as sources
+from ui.data_controls import DataControlsWidget
 from utils_new.import_export.model_load import GGUF_UNSUPPORTED
 from utils_new.import_export.sam_weights import MODELS
 
@@ -42,13 +43,11 @@ class ModelExportWidget(QWidget):
         self.sam_label = form.labelForField(self.sam_key)
         self.path = QLineEdit()
         self.path.setPlaceholderText("Локальные веса; raw U-Net/DeepLab требуют *_meta.json")
-        self.browse = QPushButton("Веса…")
-        self.load = QPushButton("Загрузить модель")
-        row = QHBoxLayout()
-        row.addWidget(self.path, 1)
-        row.addWidget(self.browse)
-        row.addWidget(self.load)
-        form.addRow("Модель:", row)
+        self.data_controls = DataControlsWidget(("model_file",), output_caption="Экспорт…")
+        self.browse = self.data_controls.button("model_file")
+        self.load = self.data_controls.add_output("inspect", caption="Загрузить модель", pinned=True)
+        self.data_controls.add_path_field("Модель:", self.path)
+        form.addRow(self.data_controls)
         self.size = QSpinBox()
         self.size.setRange(32, 4096)
         self.size.setSingleStep(32)
@@ -96,9 +95,8 @@ class ModelExportWidget(QWidget):
         row = QHBoxLayout()
         self.buttons = {}
         for format in ("ONNX", "NCNN", "GGUF"):
-            button = QPushButton("Экспорт " + format)
-            button.clicked.connect(lambda _, value=format: self.start_export(value))
-            row.addWidget(button)
+            button = self.data_controls.add_output(format, caption="Экспорт " + format,
+                                                   callback=lambda _, value=format: self.start_export(value))
             self.buttons[format] = button
         self.stop = QPushButton("Отмена")
         self.stop.clicked.connect(self.cancel)

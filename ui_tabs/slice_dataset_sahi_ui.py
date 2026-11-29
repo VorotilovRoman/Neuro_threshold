@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ui.dataset_source import DatasetSourceWidget
+from ui.data_controls import DataControlsWidget
 
 
 def setup_sahi_slicer_ui(parent):
@@ -37,7 +37,7 @@ def setup_sahi_slicer_ui(parent):
     # ============================================================
     # TOP TOOLBAR — COCO + YOLO + прогресс
     # ============================================================
-    parent.dataset_source = DatasetSourceWidget(
+    parent.dataset_source = DataControlsWidget(
         ("folder", "labels", "yolo_yaml", "add_yolo_yaml", "coco", "add_coco"),
         types=(0,),
         formats=True,
@@ -270,13 +270,12 @@ def setup_sahi_slicer_ui(parent):
 
     right_layout.addWidget(par_group)
 
-    parent.btn_generate = QPushButton("Сгенерировать новый датасет")
+    parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет")
     parent.btn_generate.setStyleSheet(
         "background-color: #4CAF50; color: white; "
         "font-weight: bold; padding: 10px; font-size: 12pt;"
     )
     parent.btn_generate.setEnabled(False)
-    right_layout.addWidget(parent.btn_generate)
 
     parent.log_view = QTextEdit()
     parent.log_view.setReadOnly(True)

@@ -147,10 +147,9 @@ def setup_traditional_ml_ui(parent):
     train_layout = QHBoxLayout()
     parent.train_button = QPushButton("Train Model")
     parent.load_model_button=make_source_button('model_ml')
-    parent.save_model_btn = QPushButton("Save Model")
+    parent.save_model_btn = parent.nav_widget.add_output("model", caption="Save Model")
     train_layout.addWidget(parent.train_button)
     train_layout.addWidget(parent.load_model_button)
-    train_layout.addWidget(parent.save_model_btn)
     controls_layout.addLayout(train_layout)
 
     # ----- Отображение пути к модели -----

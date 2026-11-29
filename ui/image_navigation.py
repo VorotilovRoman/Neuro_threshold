@@ -17,120 +17,13 @@ from ui.dataset_source import DatasetSourceWidget
 from ui.settings_service import settings
 
 
-class ImageNavigationWidget(QWidget):
-    load_images = pyqtSignal()
-    load_folder = pyqtSignal()
-    prev = pyqtSignal()
-    next = pyqtSignal()
-    goto_page = pyqtSignal(
-        int
-    )  # новый сигнал для перехода к конкретному изображению (индекс с 1)
-    resize_toggled = pyqtSignal(bool)
+from ui.data_controls import DataControlsWidget
 
-    def __init__(
-        self,
-        parent=None,
-        *,
-        source_actions=("images", "folder"),
-        profile=None,
-        resize_limit=None,
-    ):
-        super().__init__(parent)
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(4)
-        self.source_widget = DatasetSourceWidget(
-            source_actions, profile=profile, parent=self
-        )
-        root.addWidget(self.source_widget, 1)
-        self._load_images_btn = self.source_widget.button("images")
-        self._load_folder_btn = self.source_widget.button("folder")
-        self._load_images_btn.clicked.connect(self.load_images.emit)
-        self._load_folder_btn.clicked.connect(self.load_folder.emit)
-        layout = self.navigation_layout = QHBoxLayout()
-        root.addLayout(layout)
-        self._prev_btn = QPushButton("◀")
-        self._prev_btn.setToolTip("Предыдущий снимок")
-        self._next_btn = QPushButton("▶")
-        self._next_btn.setToolTip("Следующий снимок")
-        self._prev_btn.setFixedWidth(28)
-        self._next_btn.setFixedWidth(28)
-        self._page_spin = QSpinBox()
-        self._page_spin.setRange(1, 1)
-        self._page_spin.setFixedWidth(86)
-        self._page_spin.setAlignment(Qt.AlignCenter)
-        self._page_spin.setKeyboardTracking(False)
-        self._page_spin.setToolTip('Номер текущего снимка. Введите число для перехода.')
-        self._total_label = QLabel('/ 0')
-        self._total_label.setToolTip('Всего снимков в загруженном наборе')
-        self.resize_limit = resize_limit or (
-            640 if profile == "traditional_ml" else 1024
-        )
-        self._resize_cb = QCheckBox(f"До {self.resize_limit} px")
-        self._resize_cb.setChecked(True)
-        self._resize_cb.setToolTip(
-            "Меняет рабочее разрешение обработки и просмотра. Пиксельные параметры применяются на рабочей сетке; исходный файл не перезаписывается."
-        )
-        for widget in (
-            self._prev_btn,
-            self._page_spin,
-            self._total_label,
-            self._next_btn,
-            self._resize_cb,
-        ):
-            layout.addWidget(widget)
-        layout.addStretch()
-        self._prev_btn.clicked.connect(self.prev.emit)
-        self._next_btn.clicked.connect(self.next.emit)
-        self._page_spin.valueChanged.connect(self._on_page_changed)
-        self._resize_cb.toggled.connect(self.resize_toggled.emit)
-        self._total = 0
-        self._current = 0
-        self.set_current_index(0, 0)
 
-    def _on_page_changed(self, value):
-        """При изменении номера страницы (с 1) испускаем сигнал goto_page."""
-        if (
-            self._total > 0 and value != self._current + 1
-        ):  # предотвращаем рекурсию при программной установке
-            self.goto_page.emit(value)
-
-    def set_navigation_enabled(self, enabled):
-        self._prev_btn.setEnabled(enabled)
-        self._next_btn.setEnabled(enabled)
-        self._page_spin.setEnabled(enabled and self._total > 0)
-
-    def set_prev_enabled(self, enabled):
-        self._prev_btn.setEnabled(enabled)
-
-    def set_next_enabled(self, enabled):
-        self._next_btn.setEnabled(enabled)
-
-    def set_resize_checked(self, checked):
-        self._resize_cb.setChecked(checked)
-
-    def is_resize_enabled(self):
-        return self._resize_cb.isChecked()
-
-    def set_current_index(self, idx, total):
-        """
-        Устанавливает текущий отображаемый индекс и общее количество изображений.
-        idx – индекс с 0 (внутреннее представление).
-        """
-        total = max(0, int(total))
-        idx = max(0, min(int(idx), total - 1))
-        self._current = idx
-        self._total = total
-        self._page_spin.blockSignals(True)
-        self._page_spin.setRange(1 if total else 0, total)
-        self._page_spin.setValue(idx + 1 if total else 0)
-        self._total_label.setText(f'/ {total}')
-        self._page_spin.setEnabled(total > 0)
-        self._page_spin.blockSignals(False)
-
-        # Обновляем состояние кнопок (обычно это делает родитель, но можно и здесь)
-        self._prev_btn.setEnabled(total > 0 and idx > 0)
-        self._next_btn.setEnabled(total > 0 and idx < total - 1)
+class ImageNavigationWidget(DataControlsWidget):
+    """Public name retained for callers; all UI is implemented in data_controls."""
+    def __init__(self, parent=None, **kwargs):
+        super().__init__(parent=parent, navigation=True, **kwargs)
 
 
 # ============================================================

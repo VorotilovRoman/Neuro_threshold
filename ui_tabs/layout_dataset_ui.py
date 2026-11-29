@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.dataset_source import make_source_button
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget
 from ui.sam.panel import AutoLabelStack, SamPanel
 from ui.segmentation.prompt_view import PromptInputView
 from ui.log_widget import LogWidget
@@ -38,7 +38,8 @@ def setup_layout_dataset_ui(parent):
     # ============================================================
     # Верхняя панель: навигация + загрузка + инструменты + сохранение
     # ============================================================
-    parent.nav_widget = ImageNavigationWidget(
+    parent.nav_widget = DataControlsWidget(
+        navigation=True,
         source_actions=("images", "folder", "labels", "yolo_yaml", "coco", "unet_yaml"),
         profile="labeler",
     )
@@ -47,8 +48,8 @@ def setup_layout_dataset_ui(parent):
     parent.btn_load_yaml = parent.nav_widget.source_widget.button("yolo_yaml")
     parent.btn_load_coco = parent.nav_widget.source_widget.button("coco")
     parent.btn_load_unet = parent.nav_widget.source_widget.button("unet_yaml")
-    parent.save_button = QPushButton("Save Labels")
-    parent.btn_save_all = QPushButton("Save All")
+    parent.save_button = parent.nav_widget.add_output("labels")
+    parent.btn_save_all = parent.nav_widget.add_output("all_labels")
     parent.btn_save_all.setToolTip(
         "Сохранить аннотации всех загруженных (и изменённых) изображений.\n"
         "Файлы .txt перезаписываются в текущем формате OBB."
@@ -128,7 +129,7 @@ def setup_layout_dataset_ui(parent):
     parent.image_view.setMinimumSize(600, 500)
     parent.image_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     left_layout.addWidget(parent.image_view)
-    left_layout.addWidget(parent.nav_widget)
+    left_layout.addWidget(parent.nav_widget.take_navigation())
 
     parent.info_label = QLabel("No image")
     parent.info_label.setAlignment(Qt.AlignCenter)

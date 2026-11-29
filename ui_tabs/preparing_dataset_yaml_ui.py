@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Dataset Preparation V18: compact task-oriented UI, same data-loading strip/log."""
 
-from ui.dataset_source import DatasetSourceWidget
+from ui.data_controls import DataControlsWidget
 from ui.dataset_summary import DatasetSummary
 
 from PyQt5.QtCore import Qt
@@ -80,7 +80,7 @@ def setup_preparing_dataset_yaml_ui(parent):
     # ============================================================
     # ВЕРХНЯЯ ПАНЕЛЬ
     # ============================================================
-    parent.dataset_source = DatasetSourceWidget(
+    parent.dataset_source = DataControlsWidget(
         ("folder", "labels", "yolo_yaml", "add_yolo_yaml", "coco", "add_coco", "unet_yaml"),
         types=(0, 1, 2),
         formats=True,
@@ -515,7 +515,8 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.preparation_tabs.addTab(class_page, "Классы")
 
     parent.control_buttons = ControlButtons(
-        show_generate=True, show_cancel=True, show_save=False
+        show_generate=True, show_cancel=True, show_save=False,
+        generate_button=parent.dataset_source.add_output("dataset"),
     )
     parent.generate_btn = parent.control_buttons._generate_btn
     parent.cancel_btn = parent.control_buttons._cancel_btn

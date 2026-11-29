@@ -37,7 +37,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.annotation_review_view import DatasetReviewGraphicsView
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 from ui.morphology_ui import MorphologyWidget
 
@@ -49,11 +49,11 @@ def setup_yolo_ae_vae_ui(parent):
     main_layout.setContentsMargins(0, 0, 0, 0)
 
     # ---------- Верхняя панель: навигация + сохранение ----------
-    parent.nav_widget = ImageNavigationWidget(profile="yolo_aeb")
+    parent.nav_widget = DataControlsWidget(navigation=True, profile="yolo_aeb")
     parent.reset_zoom_button = QPushButton("Reset zoom")
 
     # Кнопки сохранения — сразу после блока загрузки изображений.
-    parent.btn_save_image = QPushButton("💾 Сохранить снимок")
+    parent.btn_save_image = parent.nav_widget.add_output("crop", caption="💾 Сохранить снимок")
     parent.btn_save_image.setToolTip(
         "Сохранить обработанный кроп из второго окна:\n"
         "после авто-обрезки, авто-доворота, ручных поворотов,\n"
@@ -63,7 +63,7 @@ def setup_yolo_ae_vae_ui(parent):
         "QPushButton { background-color: #27ae60; color: white; font-weight: 600; }"
     )
 
-    parent.btn_save_errmap = QPushButton("🗺 Сохранить карту дефектов")
+    parent.btn_save_errmap = parent.nav_widget.add_output("error_map", caption="🗺 Сохранить карту дефектов")
     parent.btn_save_errmap.setToolTip(
         "Сохранить текущую карту ошибок AE/VAE (то, что в 4-м окне)."
     )
@@ -72,7 +72,7 @@ def setup_yolo_ae_vae_ui(parent):
     )
 
     # NEW: сохранить все кропы
-    parent.btn_save_all_crops = QPushButton("📁 Сохранить все кропы")
+    parent.btn_save_all_crops = parent.nav_widget.add_output("all_crops", caption="📁 Сохранить все кропы")
     parent.btn_save_all_crops.setToolTip(
         "Для каждого объекта из списка построить изображение\n"
         "с текущими параметрами кропа/доворота/морфологии\n"
@@ -85,9 +85,6 @@ def setup_yolo_ae_vae_ui(parent):
 
     main_layout.addWidget(parent.nav_widget)
     save_row = QHBoxLayout()
-    save_row.addWidget(parent.btn_save_image)
-    save_row.addWidget(parent.btn_save_errmap)
-    save_row.addWidget(parent.btn_save_all_crops)
     save_row.addWidget(parent.reset_zoom_button)
     save_row.addStretch()
     main_layout.addLayout(save_row)

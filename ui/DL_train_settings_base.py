@@ -1,3 +1,4 @@
+from ui.data_controls import DataControlsWidget
 # widgets/DL_train_settings_base.py
 import os
 
@@ -273,7 +274,7 @@ class YOLOTrainWidget(BaseTrainWidget):
         self.dataset_hint = self.add_dataset_structure_hint(hint)
 
         # Выбор датасета: папка или YAML
-        self.dataset_source = source_dialogs.DatasetSourceWidget(
+        self.dataset_source = DataControlsWidget(
             ("dataset_root", "yolo_yaml"), profile="yolo_train"
         )
         self.dataset_folder = QLineEdit()
@@ -542,7 +543,7 @@ class UNetTrainWidget(BaseTrainWidget):
         self.add_dataset_structure_hint(hint.replace("U‑Net", self.family_title))
 
         # --- Папка датасета ---
-        self.dataset_source = source_dialogs.DatasetSourceWidget(
+        self.dataset_source = DataControlsWidget(
             ("dataset_root", "unet_yaml"), profile="yolo_train"
         )
         self.dataset_path = QLineEdit()

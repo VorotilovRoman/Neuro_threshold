@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import (
 
 from ui.annotation_review_view import DatasetReviewGraphicsView
 from ui.DL_predict_settings import YOLOInferenceSettings
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 
 
@@ -281,7 +281,7 @@ def setup_demo_ensemble_methods_ui(parent):
     source_group = QWidget()
     source_layout = QVBoxLayout(source_group)
     source_layout.setContentsMargins(0, 0, 0, 0)
-    parent.nav_widget = ImageNavigationWidget(profile="yolo_demo")
+    parent.nav_widget = DataControlsWidget(navigation=True, profile="yolo_demo")
     source_layout.addWidget(parent.nav_widget)
     parent.current_file_label = QLabel("")
     source_layout.addWidget(parent.current_file_label)

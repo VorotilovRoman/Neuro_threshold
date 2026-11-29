@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (
 
 from ui.annotation_objects import AnnotationObjectsWidget
 from ui.annotation_review_view import DatasetReviewGraphicsView
-from ui.image_navigation import ImageNavigationWidget
+from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 from ui.segmentation.histogram import HistogramCanvas
 from ui.segmentation.prompt_view import PromptInputView
@@ -96,8 +96,7 @@ class ResultPanel(QWidget):
         layout.addWidget(owner.hull_checkbox)
         owner.objects_widget = AnnotationObjectsWidget()
         layout.addWidget(owner.objects_widget)
-        owner.save_button = QPushButton("Сохранить разметку")
-        layout.addWidget(owner.save_button)
+        owner.save_button = owner.nav_widget.add_output("annotations")
 
 
 def begin_layout(owner, kind):
@@ -106,7 +105,7 @@ def begin_layout(owner, kind):
     owner.setCentralWidget(central)
     root = QVBoxLayout(central)
     root.setContentsMargins(0, 0, 0, 0)
-    owner.nav_widget = ImageNavigationWidget(profile=kind)
+    owner.nav_widget = DataControlsWidget(navigation=True, profile=kind)
     root.addWidget(owner.nav_widget)
     row = owner.nav_widget.navigation_layout
     owner.reset_zoom_button = QPushButton("Сбросить масштаб")

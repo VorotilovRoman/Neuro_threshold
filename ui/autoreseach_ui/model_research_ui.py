@@ -100,12 +100,11 @@ class ComparisonResultsWidget(QWidget):
         self.add_btn.setToolTip(
             "Сохранить выбранные полные настройки во вкладках «Пороговые методы» или «Градиентные методы». Несколько строк выбираются с Ctrl/Shift."
         )
-        self.owner.btn_export_evaluation = QPushButton("Сохранить сравнение…")
+        self.owner.btn_export_evaluation = self.owner.report_source.add_output("comparison", caption="Сохранить сравнение…")
         self.owner.btn_export_evaluation.setToolTip(
             "Сохранить понятную сводку, рейтинг, полные пресеты и результаты по каждому снимку в отдельную пустую папку."
         )
         actions.addWidget(self.add_btn)
-        actions.addWidget(self.owner.btn_export_evaluation)
         layout.addLayout(actions)
         self.add_btn.clicked.connect(self._add_selected)
         self.kind_filter.currentIndexChanged.connect(self._refresh_settings)

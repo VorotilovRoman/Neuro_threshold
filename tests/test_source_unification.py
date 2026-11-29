@@ -164,8 +164,8 @@ for index,(key,title) in enumerate(ALL_TABS):
  assert window.tab_widget.tabToolTip(index)==TAB_DESCRIPTIONS[key]
  assert chooser.checkboxes[key].toolTip()==TAB_DESCRIPTIONS[key]
  widgets=owner.findChildren(DatasetSourceWidget)
- if key=='settings':assert not widgets
- else:assert widgets,key
+ assert widgets,key
+ if key=='settings':assert not any(widget.buttons for widget in widgets)
  for widget in widgets:
   for action,button in widget.buttons.items():
    classification_source = key in ('labeler','test') and widget is owner.task_modes.classify.nav.source_widget

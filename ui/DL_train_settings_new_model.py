@@ -1,3 +1,4 @@
+from ui.data_controls import DataControlsWidget
 # widgets/DL_train_settings_new_model.py
 import ast
 import os
@@ -84,7 +85,7 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
 
         # ========== 3. Датасет: папка + YAML ==========
         # Папка датасета
-        self.dataset_source = source_dialogs.DatasetSourceWidget(
+        self.dataset_source = DataControlsWidget(
             ("dataset_root", "unet_yaml"), profile="yolo_train"
         )
         self.dataset_path = QLineEdit()

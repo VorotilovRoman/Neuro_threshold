@@ -12,6 +12,8 @@ from path_setup import setup_project_path
 
 setup_project_path()
 
+from ui.data_controls import DataControlsWidget
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
@@ -221,11 +223,11 @@ class SettingsWidget(QWidget):
         reset_btn.clicked.connect(self.reset_settings)
         footer.addWidget(reset_btn)
         footer.addStretch()
-        save_btn = QPushButton('Сохранить изменения')
+        self.data_controls = DataControlsWidget(())
+        save_btn = self.data_controls.add_output("settings", callback=self.save_settings)
         save_btn.setDefault(True)
         save_btn.setMinimumWidth(180)
-        save_btn.clicked.connect(self.save_settings)
-        footer.addWidget(save_btn)
+        footer.addWidget(self.data_controls)
         root.addLayout(footer)
 
     @staticmethod

@@ -1,4 +1,4 @@
-from ui.dataset_source import DatasetSourceWidget
+from ui.data_controls import DataControlsWidget
 
 """Dataset analysis source, filters and export controls."""
 
@@ -38,7 +38,7 @@ def build_source(parent):
     # ============================================================
     # ВЕРХНЯЯ ПАНЕЛЬ
     # ============================================================
-    parent.dataset_source = DatasetSourceWidget(
+    parent.dataset_source = DataControlsWidget(
         ("folder", "labels", "yolo_yaml", "add_yolo_yaml", "coco", "add_coco", "unet_yaml"),
         types=(0, 1, 2),
         formats=True,
@@ -333,7 +333,7 @@ def build_source(parent):
         "background-color: #4CAF50; color: white; font-weight: bold;"
     )
 
-    parent.btn_export_filtered = QPushButton("Экспорт набора")
+    parent.btn_export_filtered = parent.dataset_source.add_output("dataset", caption="Экспорт набора")
     parent.btn_export_filtered.setStyleSheet(
         "background-color: #2196F3; color: white; font-weight: bold;"
     )
@@ -350,7 +350,6 @@ def build_source(parent):
 
     btn_row = QGridLayout()
     btn_row.addWidget(parent.btn_apply_filters, 0, 0, 1, 2)
-    btn_row.addWidget(parent.btn_export_filtered, 1, 0)
     btn_row.addWidget(parent.btn_open_last_export, 1, 1)
     bl.addLayout(btn_row)
 

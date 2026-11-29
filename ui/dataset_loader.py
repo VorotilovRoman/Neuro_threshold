@@ -736,6 +736,7 @@ class DatasetLoaderMixin:
             self.update_included_classes()
 
     def _update_pair_count_label(self, extra_text, error=False):
+        self.dataset_source.set_count(len(self.pairs))
         if hasattr(self, 'dataset_summary'):
             self._update_color_stats_label()
             return

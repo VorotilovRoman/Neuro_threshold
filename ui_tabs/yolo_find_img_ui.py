@@ -21,7 +21,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ui.dataset_source import DatasetSourceWidget
+from ui.data_controls import DataControlsWidget
 from ui.DL_predict_settings import YOLOInferenceSettings
 from ui.log_widget import LogWidget
 
@@ -57,7 +57,7 @@ class setup_yolo_find_img_ui(object):
         left_header = QHBoxLayout()
         left_header.addWidget(QLabel("Файловая система"))
         left_header.addStretch()
-        self.dataset_source = DatasetSourceWidget(("folder",), profile="yolo_sort")
+        self.dataset_source = DataControlsWidget(("folder",), profile="yolo_sort")
         self.select_folder_btn = self.dataset_source.button("folder")
         left_layout.addWidget(self.dataset_source)
         left_layout.addLayout(left_header)
@@ -285,14 +285,13 @@ class setup_yolo_find_img_ui(object):
         copy_layout.addWidget(QLabel("Целевая папка:"))
         self.target_folder_edit = QLineEdit()
         self.target_folder_edit.setReadOnly(True)
-        copy_layout.addWidget(self.target_folder_edit, 1)
+
         self.browse_target_btn = QPushButton("Обзор…")
-        copy_layout.addWidget(self.browse_target_btn)
-        self.copy_btn = QPushButton("Копировать")
-        copy_layout.addWidget(self.copy_btn)
-        self.move_btn = QPushButton("Переместить")
-        copy_layout.addWidget(self.move_btn)
-        bottom_results_layout.addWidget(copy_group)
+
+        self.copy_btn = self.dataset_source.add_output("copy", caption="Копировать")
+        self.move_btn = self.dataset_source.add_output("move", caption="Переместить")
+        self.dataset_source.add_path_selector("Целевая папка:", self.target_folder_edit, self.browse_target_btn)
+        copy_group.hide()
 
         # --- Кнопка показать/скрыть лог ---
         self.toggle_log_btn = QPushButton("Показать лог")

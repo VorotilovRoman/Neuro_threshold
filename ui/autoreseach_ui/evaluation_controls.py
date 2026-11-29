@@ -1,4 +1,5 @@
-from ui.dataset_source import DatasetSourceWidget, annotation_format_combo
+from ui.data_controls import DataControlsWidget
+from ui.dataset_source import annotation_format_combo
 
 """Guided inputs and comparison controls with explicit next-action hints."""
 
@@ -34,7 +35,7 @@ def setup_evaluation_controls(owner, layout):
             "Выберите эталон: изображения с правильными рамками или контурами. Программа сравнит методы с этой разметкой."
         )
     )
-    owner.reference_source = DatasetSourceWidget(("reference_folder", "yolo_yaml"))
+    owner.reference_source = DataControlsWidget(("reference_folder", "yolo_yaml"))
     owner.btn_truth_yaml = owner.reference_source.button("yolo_yaml")
     owner.btn_truth_folder = owner.reference_source.button("reference_folder")
     box.addWidget(owner.reference_source)
@@ -59,7 +60,7 @@ def setup_evaluation_controls(owner, layout):
             "Добавьте готовые отчёты для тех же изображений. Можно сравнить пороговые и градиентные методы вместе."
         )
     )
-    owner.report_source = DatasetSourceWidget(("reports", "report_folder"))
+    owner.report_source = DataControlsWidget(("reports", "report_folder"))
     owner.btn_report_files = owner.report_source.button("reports")
     owner.btn_select = owner.report_source.button("report_folder")
     owner.btn_clear_reports = QPushButton("Очистить отчёты")
