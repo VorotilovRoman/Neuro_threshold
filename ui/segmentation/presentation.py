@@ -74,6 +74,9 @@ def no_frame(owner, status=ResultStatus.NO_IMAGE, error=None):
     owner.original_image = owner.current_gray = None
     owner._current_frame = None
     owner._source_frame = owner._preprocessed_frame = owner._histogram_source = None
+    controls = getattr(owner, "hist_display_controls", None)
+    if controls is not None:
+        controls.set_input_range(None)
     owner._pending_apply = False
     owner._raw_mask = None
     owner._raw_signature = None

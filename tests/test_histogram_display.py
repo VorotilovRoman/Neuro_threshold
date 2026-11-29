@@ -36,6 +36,43 @@ class DisplayToneContracts(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS')=='1','opt-in Qt')
 class HistogramDisplayGUI(unittest.TestCase):
+    def test_threshold_range_explains_identity_and_has_no_automatic_stretch(self):
+        code = r"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import numpy as np
+from PyQt5.QtWidgets import QApplication
+from tabs.threshold_methods import ThresholdWindow
+from utils_new.import_export.images import write_image
+app=QApplication([])
+def pixels(view):
+ image=view._current_pixmap.toImage().convertToFormat(4)
+ pointer=image.bits();pointer.setsize(image.byteCount());return bytes(pointer)
+with TemporaryDirectory() as directory:
+ narrow=np.tile(np.array([40,60,80],np.uint8),(32,10))
+ full=narrow.copy();full[0,0]=0;full[-1,-1]=255
+ source16=np.tile(np.array([10000,15000,20000],np.uint16),(32,10))
+ cases=[(narrow,(40,80),True),(full,(0,255),False),
+        (np.full((32,30),60,np.uint8),(60,60),False),(source16,(39,78),True)]
+ for i,(source,bounds,changes) in enumerate(cases):
+  path=Path(directory)/f'{i}.png';write_image(path,source)
+  window=ThresholdWindow();window._load_images([str(path)]);window.update_timer.stop();app.processEvents()
+  c=window.hist_display_controls
+  assert c.input_range==bounds,(c.input_range,bounds)
+  # Loading preserves the unsigned fixed range; there is no hidden min-max.
+  expected=source if source.dtype==np.uint8 else (source >> 8).astype(np.uint8)
+  np.testing.assert_array_equal(window.current_gray,expected)
+  assert f'min={bounds[0]}' in c.range_label.text() and f'max={bounds[1]}' in c.range_label.text()
+  old=pixels(window.original_view);c.auto_minmax.click();app.processEvents()
+  assert (pixels(window.original_view)!=old)==changes
+  if not changes:assert 'не изменит' in c.range_label.text()
+  c.auto_minmax.click();app.processEvents();assert pixels(window.original_view)==old
+  window.clear_images();app.processEvents();assert c.input_range is None
+  window.close();app.processEvents()
+"""
+        run=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=60)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+
     def test_six_tabs_preserve_inputs_results_histogram_prompts_and_source_export(self):
         code = r'''
 from pathlib import Path

@@ -619,7 +619,7 @@ class Labeler(QMainWindow):
         gray = item["gray"]
         self.img_h, self.img_w = img.shape[:2]
 
-        self.update_histogram(gray)
+        self.update_histogram(gray, img)
 
         if (idx >= len(self.all_annotations)) or (self.all_annotations[idx] is None):
             label_path = (
@@ -724,9 +724,9 @@ class Labeler(QMainWindow):
             fill_color=self._fill_color.name(),
         )
 
-    def update_histogram(self, gray_img):
+    def update_histogram(self, gray_img, source_image=None):
         from ui.segmentation.histogram import update_histogram
-        update_histogram(self, gray_img)
+        update_histogram(self, gray_img, source_image=source_image)
 
     def _sync_current_annotations_to_storage(self):
         if not self._current_frame_ready():

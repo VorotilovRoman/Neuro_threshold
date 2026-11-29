@@ -11,7 +11,7 @@ class HistogramCanvas(FigureCanvasQTAgg):
         self.axes = self.figure.add_subplot(111)
 
 
-def update_histogram(owner, gray, threshold=None):
+def update_histogram(owner, gray, threshold=None, *, source_image=None):
     import numpy as np
     from utils_new.images.processing import image_histogram
 
@@ -23,6 +23,11 @@ def update_histogram(owner, gray, threshold=None):
     if not same_source:
         owner._histogram_counts = image_histogram(gray)
         owner._histogram_source = gray
+        controls = getattr(owner, 'hist_display_controls', None)
+        if controls is not None:
+            from utils_new.images.processing import display_intensity_range
+            image = source.image if source is not None else (source_image if source_image is not None else gray)
+            controls.set_input_range(display_intensity_range(image))
     bars = getattr(owner, '_histogram_bars', ())
     if not same_source or len(bars) != 256 or any(bar not in axes.patches for bar in bars):
         axes.clear()
@@ -83,6 +88,10 @@ class HistogramDisplayControls(QWidget):
         self.use_for_calculations = QCheckBox('Использовать исходное изображение с учетом препроцессинга')
         self.use_for_calculations.setToolTip('Включено: обработанные пиксели подаются в расчёты и модели. Исходные файлы и гистограмма не меняются.')
         layout.addWidget(self.use_for_calculations)
+        self.range_label = QLabel('Min–max: загрузите снимок.')
+        self.range_label.setWordWrap(True)
+        layout.addWidget(self.range_label)
+        self.input_range = None
         self.invert_image.setToolTip('255 − I после min–max и логарифма. По умолчанию только предпросмотр.')
         self.invert_image.toggled.connect(self.image_changed)
         self.use_for_calculations.toggled.connect(self.calculation_changed)
@@ -92,6 +101,21 @@ class HistogramDisplayControls(QWidget):
         self.log_image.toggled.connect(self.image_changed)
         self.auto_minmax.toggled.connect(self.image_changed)
         self.log_histogram.toggled.connect(self.histogram_changed)
+
+    def set_input_range(self, bounds):
+        self.input_range = bounds
+        if bounds is None:
+            text = 'Min–max: загрузите снимок.'
+        else:
+            low, high = bounds
+            prefix = f'Исходные рабочие пиксели: min={low}, max={high}. '
+            if low == high:
+                text = prefix + 'Однородный снимок — min–max не изменит изображение.'
+            elif (low, high) == (0, 255):
+                text = prefix + 'Диапазон уже полный — min–max не изменит изображение.'
+            else:
+                text = prefix + f'Авто min–max: {low}…{high} → 0…255.'
+        self.range_label.setText(text)
 
     def image_options(self):
         return dict(logarithm=self.log_image.isChecked(), auto_minmax=self.auto_minmax.isChecked(), invert=self.invert_image.isChecked())
