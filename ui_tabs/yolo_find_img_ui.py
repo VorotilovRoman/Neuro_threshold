@@ -295,10 +295,9 @@ class setup_yolo_find_img_ui(object):
         copy_group.hide()
 
         # --- Кнопка показать/скрыть лог ---
-        self.toggle_log_btn = QPushButton("Показать лог")
+        self.toggle_log_btn = self.dataset_source.add_log_toggle()
         self.toggle_log_btn.setCheckable(True)
         self.toggle_log_btn.setToolTip("Показать или скрыть панель лога")
-        bottom_results_layout.addWidget(self.toggle_log_btn)
 
         # --- Лог (скрыт по умолчанию) ---
         self.log_widget = LogWidget(show_clear_btn=True, show_progress=False)

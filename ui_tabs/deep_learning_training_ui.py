@@ -23,14 +23,9 @@ def setup_deep_learning_training_ui(parent):
     main_layout.addWidget(splitter, 1)
 
     # ----- Левая панель: лог -----
-    left_widget = QWidget()
-    left_layout = QVBoxLayout(left_widget)
-    left_layout.setContentsMargins(5, 5, 5, 5)
-
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     parent.log_text = parent.log_widget.text
-    left_layout.addWidget(parent.log_widget)
-    splitter.addWidget(left_widget)
+    splitter.addWidget(parent.log_widget)
 
     # ----- Правая панель: вкладки с параметрами (с прокруткой внутри каждой вкладки) -----
     right_widget = QWidget()
@@ -103,6 +98,7 @@ def setup_deep_learning_training_ui(parent):
         controls = getattr(widget, 'dataset_source', None) or getattr(widget, 'data_controls', None) or widget.source_widget
         parent.file_controls.addWidget(controls)
         controls.setProperty('headerMounted', True)
+        controls.add_log_toggle(parent.log_widget)
         controls.collect_file_actions(widget, context=widget, include_views=False)
     parent.tab_widget.currentChanged.connect(parent.file_controls.setCurrentIndex)
     main_layout.insertWidget(0, parent.file_controls)

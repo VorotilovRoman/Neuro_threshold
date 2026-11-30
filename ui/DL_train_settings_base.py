@@ -252,7 +252,7 @@ class BaseTrainWidget(QWidget):
     def set_running(self, running):
         controls = getattr(self, 'dataset_source', None) or getattr(self, 'source_widget', None)
         if controls is not None:
-            controls.setEnabled(not running)
+            controls.set_data_enabled(not running)
         self.run_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
         if hasattr(self,'settings_tabs'):

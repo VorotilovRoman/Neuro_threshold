@@ -55,11 +55,8 @@ def build_source(parent):
     main_layout.addWidget(parent.dataset_source)
     parent.dataset_source.setProperty('headerMounted', True)
     parent.btn_load_unet = parent.dataset_source.button("unet_yaml")
-    top_layout = QHBoxLayout()
-    parent.toggle_log_btn = QPushButton("Показать лог")
+    parent.toggle_log_btn = parent.dataset_source.add_log_toggle()
     parent.toggle_log_btn.setCheckable(True)
-    top_layout.addWidget(parent.toggle_log_btn)
-    main_layout.addLayout(top_layout)
 
     # ============================================================
     # СПЛИТТЕРЫ

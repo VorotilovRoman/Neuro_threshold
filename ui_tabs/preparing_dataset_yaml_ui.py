@@ -531,9 +531,8 @@ def setup_preparing_dataset_yaml_ui(parent):
     control_row = QHBoxLayout()
     control_row.addWidget(parent.control_buttons)
     control_row.addStretch()
-    parent.toggle_log_btn = QPushButton("Показать лог")
+    parent.toggle_log_btn = parent.dataset_source.add_log_toggle()
     parent.toggle_log_btn.setCheckable(True)
-    control_row.addWidget(parent.toggle_log_btn)
     right_layout.addLayout(control_row)
     h_splitter.addWidget(right_widget)
     h_splitter.setSizes([480, 820])
@@ -544,8 +543,6 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.progress_bar = parent.log_widget._progress
     parent.log_widget._progress.setFormat("Готово: %p%")
     parent.log_widget.setVisible(False)
-    main_v_splitter.addWidget(parent.log_widget)
-    main_v_splitter.setSizes([750, 140])
     from ui.segmentation.histogram import HistogramCanvas
     parent.hist_canvas = HistogramCanvas(paired=False)
     parent.hist_ax = parent.hist_canvas.axes
@@ -555,7 +552,9 @@ def setup_preparing_dataset_yaml_ui(parent):
     hist_layout.setContentsMargins(0, 0, 0, 0)
     hist_layout.addWidget(parent.hist_canvas)
     parent.hist_container.setVisible(False)
-    main_layout.addWidget(parent.hist_container)
+    main_v_splitter.addWidget(parent.hist_container)
+    main_v_splitter.addWidget(parent.log_widget)
+    main_v_splitter.setSizes([750, 0, 140])
 
     parent.btn_folder.clicked.connect(parent.select_images_folder)
     parent.btn_labels.clicked.connect(parent.select_labels_folder)

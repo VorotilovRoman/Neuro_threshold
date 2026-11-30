@@ -65,10 +65,9 @@ def setup_sahi_slicer_ui(parent):
     parent.progress_bar.setVisible(True)
     top_layout.addWidget(parent.progress_bar)
 
-    parent.btn_toggle_log = QPushButton("Показать лог")
+    parent.btn_toggle_log = parent.dataset_source.add_log_toggle()
     parent.btn_toggle_log.setCheckable(True)
     parent.btn_toggle_log.setChecked(False)
-    top_layout.addWidget(parent.btn_toggle_log)
 
     main_layout.addLayout(top_layout)
 

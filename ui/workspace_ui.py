@@ -1,6 +1,6 @@
 """Small shared presentation helpers; processing and action handlers stay in tabs."""
 from PyQt5.QtCore import QObject, QEvent, QSignalBlocker, Qt
-from PyQt5.QtWidgets import QAbstractItemView
+from PyQt5.QtWidgets import QAbstractItemView, QCheckBox
 
 
 def set_panel_visible(button, panel, noun, visible):
@@ -13,7 +13,7 @@ def _sync_toggle(button, panel, noun):
     shown = not panel.isHidden()
     blocker = QSignalBlocker(button)
     button.setChecked(shown)
-    caption = ('Скрыть ' if shown else 'Показать ') + noun
+    caption = ('Показать ' if isinstance(button, QCheckBox) else 'Скрыть ' if shown else 'Показать ') + noun
     button.setText(('▼' if shown else '▶') if button.property('compactPanelToggle') else caption)
     button.setAccessibleName(caption)
     del blocker

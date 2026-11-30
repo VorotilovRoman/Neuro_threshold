@@ -1,4 +1,4 @@
-from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtCore import pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
     QApplication,
@@ -57,7 +57,22 @@ class LogWidget(QWidget):
 
     def bind_toggle(self, button):
         from ui.workspace_ui import bind_panel_toggle
-        return bind_panel_toggle(button, self, 'лог')
+        binding = bind_panel_toggle(button, self, 'лог')
+        if not button.property('revealLogBound'):
+            button.setProperty('revealLogBound', True)
+            button.clicked.connect(lambda checked: QTimer.singleShot(0, self._reveal_in_scroll_area) if checked else None)
+        return binding
+
+    def _reveal_in_scroll_area(self):
+        if not self.isVisible():
+            return
+        from PyQt5.QtWidgets import QScrollArea
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea):
+                parent.ensureWidgetVisible(self, 0, 8)
+                break
+            parent = parent.parentWidget()
 
     def find_next(self):
         query = self.search.text()

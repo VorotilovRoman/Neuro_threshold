@@ -5,7 +5,7 @@ model inference or filesystem writes happen while configuring this component.
 """
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton)
+                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
 
 TOOLBAR_STYLE = """
@@ -77,12 +77,17 @@ class DataControlsWidget(DatasetSourceWidget):
         self.navigation_widget = None
         self._current = self._total = 0
         self._navigation_enabled = True
+        self._data_enabled = True
+        self._busy_path_states = {}
         self._load_images_btn = self.buttons.get("images")
         self._load_folder_btn = self.buttons.get("folder")
         self._layout.removeWidget(self._bar)
         self.header_layout = QHBoxLayout()
         self.header_layout.setContentsMargins(0, 0, 0, 0)
         self.header_layout.setSpacing(4)
+        # Source buttons must yield space to counters and log disclosure, then
+        # move into their existing overflow menu rather than clipping the header.
+        self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.header_layout.addWidget(self._bar, 1, Qt.AlignVCenter)
         self.file_menu_button = QToolButton(self)
         self.file_menu_button.setText("Файлы…")
@@ -116,6 +121,14 @@ class DataControlsWidget(DatasetSourceWidget):
         self.requested.connect(self._dispatch_source)
         if navigation:
             self._create_navigation(resize_limit)
+        self.log_checkbox = QCheckBox('Показать лог')
+        self.log_checkbox.setObjectName('showLog')
+        self.log_checkbox.setToolTip('Показать или скрыть лог. Сообщения сохраняются при скрытии.')
+        self.log_checkbox.hide()
+        if navigation:
+            self.navigation_layout.insertWidget(self.navigation_layout.indexOf(self._resize_cb) + 1, self.log_checkbox)
+        else:
+            self.header_layout.addWidget(self.log_checkbox)
         if task is not None:
             self.configure_task(task)
         if not self.actions:
@@ -187,7 +200,7 @@ class DataControlsWidget(DatasetSourceWidget):
         active = [item for item in self._bindings if self._binding_active(item)]
         inputs = [item for item in active if item['role'] == 'input']
         self.file_menu_button.setVisible(bool(inputs))
-        self.file_menu_button.setEnabled(any(self._binding_enabled(item) for item in inputs))
+        self.file_menu_button.setEnabled(self._data_enabled and any(self._binding_enabled(item) for item in inputs))
         ready = any(self._binding_loaded(item) for item in inputs)
         if self.file_menu_button.property('fileReady') != bool(ready):
             self.file_menu_button.setProperty('fileReady', bool(ready))
@@ -398,6 +411,34 @@ class DataControlsWidget(DatasetSourceWidget):
         self._paths.addWidget(browse_button)
         self._manage_button(browse_button, 'input')
 
+    def add_log_toggle(self, panel=None):
+        """One checkbox per header; several training headers can share one log."""
+        self.log_checkbox.show()
+        if panel is not None:
+            panel.bind_toggle(self.log_checkbox)
+        return self.log_checkbox
+
+    def set_data_enabled(self, enabled):
+        """Lock data actions during work while keeping log disclosure usable."""
+        was_enabled = self._data_enabled
+        self._data_enabled = bool(enabled)
+        if self._paths is not None:
+            if was_enabled and not enabled:
+                self._busy_path_states = {self._paths.itemAt(i).widget(): self._paths.itemAt(i).widget().isEnabled()
+                                          for i in range(self._paths.count()) if self._paths.itemAt(i).widget() is not None}
+            for widget, previous in self._busy_path_states.items():
+                widget.setEnabled(previous if enabled else False)
+            if enabled:
+                self._busy_path_states.clear()
+        for widget in (self._bar, self.outputs_widget, self.file_menu_button, self.count_label):
+            widget.setEnabled(enabled)
+        if self.navigation_widget is not None:
+            for widget in self.navigation_widget.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+                if widget is not self.log_checkbox:
+                    widget.setEnabled(enabled)
+            self.set_current_index(self._current, self._total)
+        self._schedule_sync()
+
     def setEnabled(self, enabled):
         super().setEnabled(enabled)
         navigation = getattr(self, "navigation_widget", None)
@@ -408,7 +449,7 @@ class DataControlsWidget(DatasetSourceWidget):
         hint = super().minimumSizeHint()
         width = hint.width()
         for child in (getattr(self, "outputs_widget", None), getattr(self, "navigation_widget", None),
-                      getattr(self, "count_label", None)):
+                      getattr(self, "count_label", None), getattr(self, "log_checkbox", None)):
             if child is not None and child.parent() is self and not child.isHidden():
                 width += child.minimumSizeHint().width() + 4
         return QSize(width, hint.height())
@@ -468,7 +509,7 @@ class DataControlsWidget(DatasetSourceWidget):
     def _on_page_changed(self, value):
         """При изменении номера страницы (с 1) испускаем сигнал goto_page."""
         if (
-            self._total > 0 and value != self._current + 1
+            self._data_enabled and self._total > 0 and value != self._current + 1
         ):  # предотвращаем рекурсию при программной установке
             self.goto_page.emit(value)
 
@@ -477,10 +518,10 @@ class DataControlsWidget(DatasetSourceWidget):
         self.set_current_index(self._current, self._total)
 
     def set_prev_enabled(self, enabled):
-        self._prev_btn.setEnabled(enabled and self._navigation_enabled and self._current > 0)
+        self._prev_btn.setEnabled(enabled and self._data_enabled and self._navigation_enabled and self._current > 0)
 
     def set_next_enabled(self, enabled):
-        self._next_btn.setEnabled(enabled and self._navigation_enabled and self._current + 1 < self._total)
+        self._next_btn.setEnabled(enabled and self._data_enabled and self._navigation_enabled and self._current + 1 < self._total)
 
     def set_resize_checked(self, checked):
         self._resize_cb.setChecked(checked)
@@ -501,12 +542,12 @@ class DataControlsWidget(DatasetSourceWidget):
         self._page_spin.setRange(1 if total else 0, total)
         self._page_spin.setValue(idx + 1 if total else 0)
         self._total_label.setText(f'/ {total}')
-        self._page_spin.setEnabled(self._navigation_enabled and total > 0)
+        self._page_spin.setEnabled(self._data_enabled and self._navigation_enabled and total > 0)
         self._page_spin.blockSignals(blocked)
 
         # Обновляем состояние кнопок (обычно это делает родитель, но можно и здесь)
-        self._prev_btn.setEnabled(self._navigation_enabled and total > 0 and idx > 0)
-        self._next_btn.setEnabled(self._navigation_enabled and total > 0 and idx < total - 1)
+        self._prev_btn.setEnabled(self._data_enabled and self._navigation_enabled and total > 0 and idx > 0)
+        self._next_btn.setEnabled(self._data_enabled and self._navigation_enabled and total > 0 and idx < total - 1)
 
 
 
@@ -522,6 +563,8 @@ class DataControlsSwitcher(QWidget):
         layout.addWidget(QLabel("Задача:"))
         self.selector = QComboBox()
         self.selector.setMaximumWidth(280)
+        self.selector.setMinimumWidth(144)
+        self.selector.setToolTip("Задача разметки; полное название доступно в раскрытом списке.")
         layout.addWidget(self.selector)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)

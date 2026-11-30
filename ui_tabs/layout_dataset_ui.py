@@ -341,7 +341,6 @@ def setup_layout_dataset_ui(parent):
     # --- Лог ---
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     parent.log_text = parent.log_widget.text
-    right_layout.addWidget(parent.log_widget, 1)
 
     # Keep source controls and image navigation visible on smaller displays.
     controls_scroll = QScrollArea()
@@ -365,16 +364,16 @@ def setup_layout_dataset_ui(parent):
     hist_layout.addWidget(parent.hist_canvas)
     parent.hist_container.setVisible(False)
     main_layout.addWidget(parent.hist_container)
+    main_layout.addWidget(parent.log_widget)
 
     # ============================================================
     # Кнопки управления логом и гистограммой
     # ============================================================
     log_hist_layout = QHBoxLayout()
-    parent.toggle_log_btn = QPushButton("Показать лог")
+    parent.toggle_log_btn = parent.nav_widget.add_log_toggle()
     parent.toggle_log_btn.setCheckable(True)
     parent.toggle_hist_btn = QPushButton("Показать гистограмму")
     parent.toggle_hist_btn.setCheckable(True)
-    log_hist_layout.addWidget(parent.toggle_log_btn)
     log_hist_layout.addWidget(parent.toggle_hist_btn)
     log_hist_layout.addStretch()
     main_layout.addLayout(log_hist_layout)

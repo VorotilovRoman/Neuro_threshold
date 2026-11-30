@@ -416,12 +416,8 @@ def setup_yolo_ae_vae_ui(parent):
     right_layout.addWidget(controls_group)
 
     # --- Лог (кнопка переключения + сам лог) ---
-    log_toggle_row = QHBoxLayout()
-    parent.toggle_log_btn = QPushButton("Показать лог")
+    parent.toggle_log_btn = parent.nav_widget.add_log_toggle()
     parent.toggle_log_btn.setCheckable(True)
-    log_toggle_row.addWidget(parent.toggle_log_btn)
-    log_toggle_row.addStretch()
-    right_layout.addLayout(log_toggle_row)
 
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     parent.log_text = parent.log_widget.text

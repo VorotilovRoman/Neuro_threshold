@@ -178,12 +178,24 @@ with tempfile.TemporaryDirectory() as directory:
         assert not method.isWindow(), keys[index] + ': detached top-level window'
         assert method.centralWidget() is not None
         button = method.nav_widget._load_images_btn
+        menu = action = None
+        if not button.isVisible():
+            method.nav_widget._refresh_menu()
+            menu = method.nav_widget.overflow.menu()
+            action = next(value for value in menu.actions() if value.text() == button.text())
+            assert action.isEnabled()
+            button = method.nav_widget.overflow
         point = button.mapToGlobal(button.rect().center())
         assert app.widgetAt(point) is button, keys[index] + ': another widget covers the button'
         def select(parent, *args, **kwargs):
             assert parent.isVisible(), keys[index] + ': file dialog owner is hidden'
             return [str(image)], ''
         with patch.object(QFileDialog, 'getOpenFileNames', side_effect=select) as dialog:
+            if menu is not None:
+                def choose(menu=menu, caption=action.text()):
+                    current = next(value for value in menu.actions() if value.text() == caption)
+                    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(current).center())
+                QTimer.singleShot(0, choose)
             QTest.mouseClick(window.windowHandle(), Qt.LeftButton,
                              pos=window.mapFromGlobal(point))
             dialog.assert_called_once()

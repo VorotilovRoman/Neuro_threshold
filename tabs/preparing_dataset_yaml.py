@@ -144,7 +144,6 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         try:
             self.log_widget.setVisible(True)
             self.toggle_log_btn.setChecked(True)
-            self.toggle_log_btn.setText("Скрыть лог")
         except Exception:
             pass
 

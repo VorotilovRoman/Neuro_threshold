@@ -190,9 +190,9 @@ def finish_layout(owner):
     owner.hist_container.hide()
     root.addWidget(owner.hist_container)
     row = QHBoxLayout()
-    owner.toggle_log_btn = QPushButton("Показать лог")
+    owner.toggle_log_btn = owner.nav_widget.add_log_toggle()
     owner.toggle_hist_btn = QPushButton("Показать гистограмму")
-    for button in (owner.toggle_log_btn, owner.toggle_hist_btn):
+    for button in (owner.toggle_hist_btn,):
         button.setCheckable(True)
         row.addWidget(button)
     root.addLayout(row)

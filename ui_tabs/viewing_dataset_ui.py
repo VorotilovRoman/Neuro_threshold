@@ -223,10 +223,9 @@ def setup_viewing_dataset_ui(parent):
     # Горизонтальный ряд кнопок
     button_row = QHBoxLayout()
     parent.btn_delete = QPushButton("Удалить выбранное")
-    parent.toggle_log_btn = QPushButton("Показать лог")
+    parent.toggle_log_btn = parent.nav_widget.add_log_toggle()
     parent.toggle_log_btn.setCheckable(True)
     button_row.addWidget(parent.btn_delete)
-    button_row.addWidget(parent.toggle_log_btn)
     button_row.addStretch()  # прижимает кнопки к левому краю (опционально)
     objects_layout.addLayout(button_row)
     objects_group.setLayout(objects_layout)
@@ -235,7 +234,6 @@ def setup_viewing_dataset_ui(parent):
     # Лог-виджет
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     parent.log_widget.text.setMaximumHeight(150)
-    right_layout.addWidget(parent.log_widget, 1)
 
     main_splitter.addWidget(right_widget)
     main_splitter.setSizes([800, 400])  # начальные размеры
@@ -252,5 +250,6 @@ def setup_viewing_dataset_ui(parent):
     hist_layout.addWidget(parent.hist_canvas)
     parent.hist_container.setVisible(False)
     main_layout.addWidget(parent.hist_container)
+    main_layout.addWidget(parent.log_widget)
     parent.log_widget.bind_toggle(parent.toggle_log_btn)
     parent.btn_delete.setToolTip("Удалить выбранную аннотацию из текущей разметки. Запись на диск выполняется отдельно кнопкой сохранения.")

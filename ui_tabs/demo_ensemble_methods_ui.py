@@ -326,15 +326,10 @@ def setup_demo_ensemble_methods_ui(parent):
     parent.infer_progress.setToolTip("Прогресс выполнения инференса.")
     log_progress_layout.addWidget(parent.infer_progress)
 
-    log_toggle_layout = QHBoxLayout()
-    parent.log_toggle_btn = QToolButton()
-    parent.log_toggle_btn.setText("▼ Лог выполнения")
+    parent.log_toggle_btn = parent.nav_widget.add_log_toggle()
     parent.log_toggle_btn.setCheckable(True)
     parent.log_toggle_btn.setChecked(True)
     parent.log_toggle_btn.setToolTip("Показать / скрыть лог выполнения.")
-    log_toggle_layout.addWidget(parent.log_toggle_btn)
-    log_toggle_layout.addStretch()
-    log_progress_layout.addLayout(log_toggle_layout)
 
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     parent.log_text = parent.log_widget.text
