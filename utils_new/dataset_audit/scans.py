@@ -35,6 +35,11 @@ class ScanJob:
                 phash_threshold=self.options.get("phash_threshold", 8),
                 progress_cb=self.progress,
                 cancel_check=lambda: self.cancelled,
+                mode=self.options.get('similarity_mode', 'classic'),
+                structure_threshold=self.options.get('structure_threshold', .97),
+                arbitrary_rotation=self.options.get('arbitrary_rotation', True),
+                candidate_groups=self.options.get('similarity_candidate_groups', ()),
+                log_cb=self.log,
             )
             if result.get("cancelled") or self.cancelled:
                 return {"cancelled": True}
@@ -62,6 +67,7 @@ class ScanJob:
             )
             for step, kind in enumerate(kinds):
                 self.child = ScanJob(kind, self.pairs, self.options)
+                self.child.log = self.log
                 self.child.progress = lambda done, total, step=step: self.progress(
                     step * len(self.pairs) + done, len(kinds) * len(self.pairs)
                 )

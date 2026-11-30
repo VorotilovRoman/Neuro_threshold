@@ -2,6 +2,9 @@
 
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -20,6 +23,35 @@ def build_duplicates(parent):
     # ============================================================
     dup_content = QWidget()
     dc = QVBoxLayout(dup_content)
+    parent.similarity_mode = QComboBox()
+    parent.similarity_mode.addItem("Преобразованные копии: интенсивность, логарифм, поворот", "transformed")
+    parent.similarity_mode.addItem("Обычный поиск: MD5 + pHash", "classic")
+    dc.addWidget(parent.similarity_mode)
+    parent.similarity_arbitrary = QCheckBox("Произвольный угол: SIFT + визуальные кластеры кандидатов")
+    parent.similarity_arbitrary.setChecked(True)
+    dc.addWidget(parent.similarity_arbitrary)
+    parent.similarity_clip = QCheckBox("Добавить кандидатов из уже рассчитанных CLIP-кластеров")
+    parent.similarity_clip.setToolTip("Сначала выполните кластеризацию эмбеддингов. Кластер расширяет поиск кандидатов; каждое совпадение проходит проверку структуры/геометрии. Шум -1 не объединяется.")
+    dc.addWidget(parent.similarity_clip)
+    score_row = QHBoxLayout()
+    score_row.addWidget(QLabel("Минимальное совпадение структуры:"))
+    parent.similarity_score = QDoubleSpinBox()
+    parent.similarity_score.setRange(90, 100)
+    parent.similarity_score.setValue(97)
+    parent.similarity_score.setSingleStep(.5)
+    parent.similarity_score.setSuffix(" %")
+    parent.similarity_score.setToolTip("Корреляция рангов интенсивности, не вероятность. Больше — строже. Локальные участки и геометрия проверяются дополнительно.")
+    score_row.addWidget(parent.similarity_score)
+    dc.addLayout(score_row)
+    def changed(*_):
+        expanded = parent.similarity_mode.currentData() == 'transformed'
+        for widget in (parent.similarity_arbitrary, parent.similarity_clip, parent.similarity_score):
+            widget.setEnabled(expanded)
+        parent.duplicate_parameters_changed()
+    for widget in (parent.similarity_arbitrary, parent.similarity_clip):
+        widget.toggled.connect(changed)
+    parent.similarity_score.valueChanged.connect(changed)
+    parent.similarity_mode.currentIndexChanged.connect(changed)
     threshold_row = QHBoxLayout()
     threshold_row.addWidget(QLabel("Похожесть pHash: максимальное расстояние битов"))
     parent.phash_threshold = QSpinBox()
@@ -61,8 +93,9 @@ def build_duplicates(parent):
     _make_page(
         parent.toolbox,
         "3. Дубликаты и утечка",
-        "Точные повторы — одинаковые байты (MD5). Похожие — pHash с расстоянием "
-        "не выше выбранного порога: меньше означает строже. Утечка — группа "
+        "По умолчанию: MD5, ранговая нормализация яркости/логарифма, повороты 90° и "
+        "SIFT для произвольного угла. Визуальные кластеры дают кандидатов, "
+        "структура/геометрия подтверждают копии. Исходники не изменяются. Утечка — группа "
         "в нескольких split. Строка выделяет файлы слева; двойной клик открывает "
         "просмотр группы. Область выбирается в разделе «Начать и проверить».",
         dup_content,

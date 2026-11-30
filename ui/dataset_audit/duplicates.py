@@ -14,6 +14,18 @@ from utils_new.import_export.images import read_image, read_index_mask
 
 
 class DatasetDuplicatesController:
+    def similarity_cluster_candidates(self):
+        if not self.similarity_clip.isChecked() or self.similarity_mode.currentData() != 'transformed':
+            return []
+        data = self._last_cluster_data
+        if not data:
+            raise ValueError('Сначала выполните CLIP-кластеризацию или выключите добавление кандидатов из CLIP.')
+        groups = {}
+        for path, cluster in zip(data['paths'], data['clusters']):
+            if cluster >= 0:
+                groups.setdefault(cluster, []).append(path)
+        return [group for group in groups.values() if len(group) > 1]
+
     def run_duplicate_analysis(self):
         self.scans.start("duplicates")
 
@@ -23,14 +35,7 @@ class DatasetDuplicatesController:
         leak_report = dups.get("leak", {"groups": [], "leaked_count": 0})
         leaked = leak_report.get("leaked_count", 0)
 
-        self._last_dup = {
-            "phash_available": dups.get("phash_available", True),
-            "errors": dups.get("errors", []),
-            "exact": exact,
-            "near": near,
-            "leak": leak_report,
-            "cancelled": dups.get("cancelled", False),
-        }
+        self._last_dup = dict(dups)  # Keep algorithm/options/evidence in JSON reports.
 
         self._audit_log(
             f"Дубликаты: exact={len(exact)} групп, "
@@ -43,8 +48,19 @@ class DatasetDuplicatesController:
         self._highlight_duplicates_in_file_list(dups, leak_report)
 
         self._rebuild_dup_table()
+        for row, group in enumerate(self._dup_groups_by_row):
+            paths = set(group.get('paths', [])) if isinstance(group, dict) else set(group)
+            evidence = [f"{os.path.basename(item['first'])} ↔ {os.path.basename(item['second'])}: "
+                        f"{item['method']}, угол {item['rotation']}°, структура {item['score']:.3f}"
+                        for item in dups.get('matches', []) if item['first'] in paths or item['second'] in paths]
+            if evidence:
+                for col in range(self.dup_table.columnCount()):
+                    cell = self.dup_table.item(row, col)
+                    if cell:
+                        cell.setToolTip((cell.toolTip() or '') + '\n' + '\n'.join(evidence[:20]))
 
-        lines = [f"Точных групп: {len(exact)}, почти-групп: {len(near)}."]
+
+        lines = [f"Точных групп: {len(exact)}, похожих групп: {len(near)}."]
         if leaked:
             lines.append(f"🚨 Утечка в {leaked} группах — проверьте сплиты!")
         else:
@@ -53,6 +69,11 @@ class DatasetDuplicatesController:
             lines.append(
                 "Поиск похожих снимков недоступен: не установлен ImageHash. Проверены точные повторы и YAML split."
             )
+        options = dups.get('options', {})
+        if options.get('mode') == 'transformed':
+            lines.append('Проверены преобразованные копии: интенсивность/логарифм и повороты. ' +
+                         f"Подтверждающих связей: {len(dups.get('matches', []))}; проверок пар: {dups.get('candidate_pairs', 0)}.")
+        lines.extend(dups.get('warnings', []))
         if dups.get("errors"):
             lines.append(f"Не проверено файлов: {len(dups['errors'])}.")
         if exact or near:
@@ -124,7 +145,9 @@ class DatasetDuplicatesController:
                 elif p in near_paths:
                     it.setBackground(QColor(255, 235, 200))
                     it.setToolTip(
-                        (it.toolTip() or "") + "\n🟠 Похожее изображение (pHash ≤ 8)"
+                        (it.toolTip() or "") + ("\n🟠 Преобразованная копия: структура/геометрия"
+                        if dups.get('options', {}).get('mode') == 'transformed' else
+                        f"\n🟠 Похожее изображение (pHash ≤ {dups.get('options', {}).get('phash_threshold', 8)})")
                     )
         finally:
             self.file_list.blockSignals(False)

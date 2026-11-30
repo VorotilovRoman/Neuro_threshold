@@ -93,7 +93,7 @@ def build_report(data, sections, *, cancelled=lambda: False, progress=lambda *ar
         value = data.get('full_checks', {}).get(name, data.get(name))
         status = 'excluded' if not sections.get(name, False) else 'completed' if value else 'not_run'
         if status == 'completed' and isinstance(value, dict) and (
-                value.get('error') or value.get('cancelled') or value.get('errors') or
+                value.get('error') or value.get('cancelled') or value.get('errors') or value.get('warnings') or
                 (name == 'dup' and not value.get('phash_available', True))):
             status = 'partial'
         checks[name] = {'status': status,
@@ -119,6 +119,8 @@ def summarize(report):
     leak = dup.get('leak') or {}
     add('P0', 'Утечка связанных снимков между выборками', leak.get('leaked_count', 0),
         'Перераспределить группы дубликатов целиком; не смешивать их между train/val/test.')
+    if dup.get('warnings'):
+        add('P2', 'Ограничения поиска похожих снимков', len(dup['warnings']), '; '.join(dup['warnings']))
     groups = dup.get('exact', []) + dup.get('near', [])
     add('P1', 'Группы одинаковых/похожих снимков', len(groups),
         'Проверить кандидатов; при разделении держать каждую группу в одной выборке.')

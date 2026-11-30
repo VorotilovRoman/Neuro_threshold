@@ -70,7 +70,13 @@ class DuplicateDetector:
             return None
 
     @staticmethod
-    def find_duplicates(pairs, phash_threshold=8, progress_cb=None, cancel_check=None):
+    def find_duplicates(pairs, phash_threshold=8, progress_cb=None, cancel_check=None,
+                        *, mode='classic', structure_threshold=.97, arbitrary_rotation=True,
+                        candidate_groups=(), log_cb=None):
+        if mode not in ('classic', 'transformed'):
+            raise ValueError('Unknown duplicate detection mode')
+        if not 0 <= phash_threshold <= 64:
+            raise ValueError('pHash threshold must be in [0, 64]')
         unique = {}
         for pair in pairs:
             unique.setdefault(os.path.normcase(os.path.realpath(pair[0])), str(pair[0]))
@@ -81,6 +87,8 @@ class DuplicateDetector:
         file_hash = {}
         errors = []
         cancelled = False
+        if log_cb:
+            log_cb('Проверка точных совпадений MD5…')
         for i, path in enumerate(paths):
             if _check_cancel(cancel_check):
                 cancelled = True
@@ -91,11 +99,43 @@ class DuplicateDetector:
             else:
                 md5_map[digest].append(path)
                 file_hash[path] = digest
-            value = DuplicateDetector._phash(path)
-            if value is not None:
-                hashes[path] = value
-            _safe_progress(progress_cb, i, total)
+            if mode == 'classic':
+                value = DuplicateDetector._phash(path)
+                if value is not None:
+                    hashes[path] = value
+            if mode == 'transformed':
+                if progress_cb and (i % 25 == 0 or i == total-1):
+                    progress_cb(i+1, total*3)
+            else:
+                _safe_progress(progress_cb, i, total)
         exact = [group for group in md5_map.values() if len(group) > 1]
+        if mode == 'transformed':
+            from utils_new.dataset_audit.similarity import find_transformed
+            if cancelled:
+                return dict(exact=exact, near=[], cancelled=True, errors=errors)
+            # Exact file copies share a representative: avoid repeated decoding,
+            # SIFT extraction and quadratic work on a large identical family.
+            representatives = [group[0] for group in md5_map.values()]
+            alias_representative = {os.path.normcase(os.path.realpath(path)): group[0]
+                                    for group in md5_map.values() for path in group}
+            candidate_groups = [[alias_representative.get(os.path.normcase(os.path.realpath(path)), str(path))
+                                 for path in group] for group in candidate_groups]
+            try:
+                transformed = find_transformed(
+                    representatives, radius=phash_threshold, threshold=structure_threshold,
+                    arbitrary=arbitrary_rotation, candidate_groups=candidate_groups,
+                    cancelled=lambda: _check_cancel(cancel_check),
+                    progress=(lambda done, count: progress_cb(total + round(2*total*done/max(1,count)), 3*total))
+                             if progress_cb else (lambda *args: None), log=log_cb or (lambda *args: None))
+            except InterruptedError:
+                return dict(exact=exact, near=[], cancelled=True, errors=errors)
+            aliases = {group[0]: group for group in md5_map.values()}
+            transformed['near'] = [[alias for path in group for alias in aliases[path]]
+                                   for group in transformed['near']]
+            transformed['errors'] = list(dict.fromkeys(errors + transformed['errors']))
+            transformed.update(exact=exact, cancelled=False, phash_available=True,
+                               phash_checked=transformed['checked'])
+            return transformed
         parent = {path: path for path in hashes}
 
         def root(path):
@@ -125,7 +165,8 @@ class DuplicateDetector:
             for group in groups.values()
             if len(group) > 1 and len({file_hash.get(path, path) for path in group}) > 1
         ]
-        return dict(exact=exact, near=near, cancelled=cancelled, errors=errors, phash_available=IMAGEHASH_AVAILABLE, phash_checked=len(hashes))
+        return dict(exact=exact, near=near, cancelled=cancelled, errors=errors, phash_available=IMAGEHASH_AVAILABLE, phash_checked=len(hashes),
+                    options={'mode': 'classic', 'phash_threshold': phash_threshold})
 
 
 class LeakageChecker:

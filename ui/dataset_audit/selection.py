@@ -464,7 +464,8 @@ class DatasetSelectionController:
             for row in self._last_dup.get("leak", {}).get("groups", [])
             if len(row["paths"]) == 1 and row["leak"]
         ]
-        for kind, groups in (("MD5", exact), ("pHash", near), ("YAML", overlaps)):
+        near_kind = 'Копии' if self._last_dup.get('options', {}).get('mode') == 'transformed' else 'pHash'
+        for kind, groups in (("MD5", exact), (near_kind, near), ("YAML", overlaps)):
             for g_idx, group in enumerate(groups, 1):
                 if not group:
                     continue

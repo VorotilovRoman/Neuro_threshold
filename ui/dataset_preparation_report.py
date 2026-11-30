@@ -159,6 +159,9 @@ class PreparationReportController:
         valid = bool(b['matched']) and not b['stale']
         self.apply_button.setEnabled(valid)
         self.use_groups.setEnabled(valid and bool(b.get('groups')))
+        # A successfully bound report protects known families by default.
+        # Users can still explicitly disable this visible export option.
+        self.use_groups.setChecked(valid and bool(b.get('groups')))
         self.status.setText(f"Совпало: {len(b['matched'])}; изменено/с ошибками: {len(b['stale'])}; "
                             f"нет в отчёте: {len(b['unknown'])}. " +
                             ('Неизвестные снимки сохраняются; рекомендации применяются явно.' if valid else

@@ -31,6 +31,8 @@ class DatasetEmbeddingController:
         self.btn_run_cluster.setEnabled(False)
         self.btn_stop_cluster.setEnabled(True)
         self.cluster_summary_label.setText("Извлечение эмбеддингов…")
+        if self.similarity_clip.isChecked():
+            self.duplicate_parameters_changed()
         self.cluster_ax.clear()
         self.cluster_ax.text(0.5, 0.5, "Обработка…", ha="center", va="center")
         self.cluster_canvas.draw()

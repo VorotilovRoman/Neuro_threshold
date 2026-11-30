@@ -1075,6 +1075,7 @@ class DatasetGeneratorCoreNew:
                                      'multiplier': self.aug_multiplier if self.has_augmentations else 1,
                                      'operations': self.augmentations},
                     'audit_report': {'created_at': self.audit_report.get('created_at'),
+                                     'similarity_options': ((self.audit_report.get('checks', {}).get('dup', {}).get('result') or {}).get('options', {})),
                                      'binding': self._report_binding} if self.audit_report else None,
                     'warnings': self._warnings,
                     'random_seed': self.random_seed,

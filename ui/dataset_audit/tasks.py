@@ -67,6 +67,10 @@ class ScanController(QObject):
             options = dict(
                 quality=owner.quality_options(),
                 phash_threshold=owner.phash_threshold.value(),
+                similarity_mode=owner.similarity_mode.currentData(),
+                structure_threshold=owner.similarity_score.value()/100,
+                arbitrary_rotation=owner.similarity_arbitrary.isChecked(),
+                similarity_candidate_groups=owner.similarity_cluster_candidates(),
                 splits=dict(owner._analysis_splits),
                 dataset_type=owner.dataset_type,
                 input_format=owner.input_format,
@@ -75,6 +79,7 @@ class ScanController(QObject):
             self.worker = ScanWorker(kind, pairs, options)
             self.worker.revision = owner._dataset_revision
             self.kind = kind
+            self.worker.log_signal.connect(owner.log)
             self.worker.progress.connect(self._progress)
             self.worker.finished_signal.connect(self._finished)
             self._busy(True)

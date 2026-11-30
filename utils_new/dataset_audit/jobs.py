@@ -512,9 +512,15 @@ class ReportJob:
                         f"- **Точные (MD5):** {dp['exact_count']} групп ({dp['exact_images']} изображений)"
                     )
                     L.append(
-                        f"- **Почти (pHash):** {dp['near_count']} групп ({dp['near_images']} изображений)"
+                        f"- **Похожие/преобразованные:** {dp['near_count']} групп ({dp['near_images']} изображений)"
                     )
                     L.append(f"- **Утечка:** {dp['leaked_count']} групп")
+                    L.append(f"- **Параметры поиска:** {dp.get('options', {'mode': 'classic'})}")
+                    for warning in dp.get('warnings', []):
+                        L.append(f"- **Ограничение:** {warning}")
+                    for match in dp.get('matches', []):
+                        L.append(f"- `{Path(match['first']).name}` ↔ `{Path(match['second']).name}`: "
+                                 f"{match['method']}, угол {match['rotation']}°, структура {match['score']:.3f}")
                     if dp.get("leaked_groups"):
                         L.append("\n**Утёкшие группы:**\n")
                         for rg in dp["leaked_groups"]:

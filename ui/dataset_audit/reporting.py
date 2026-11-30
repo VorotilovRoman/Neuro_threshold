@@ -271,6 +271,9 @@ class DatasetReportController:
                 "exact_images": sum(len(g) for g in d["exact"]),
                 "near_count": len(d["near"]),
                 "near_images": sum(len(g) for g in d["near"]),
+                "options": d.get("options", {"mode": "classic"}),
+                "matches": d.get("matches", [])[:30],
+                "warnings": d.get("warnings", []),
                 "leaked_count": d["leak"]["leaked_count"],
                 "leaked_groups": [
                     f"{rg['splits']}: "
