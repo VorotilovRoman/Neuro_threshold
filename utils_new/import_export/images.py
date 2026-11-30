@@ -289,3 +289,32 @@ def sidecar_matches(folder, relative, cache, *, recursive=True, basename_fallbac
             names.setdefault(name.rsplit('/', 1)[-1], []).extend(paths)
         cache[basename_key] = names
     return cache[basename_key].get(normalized.rsplit('/', 1)[-1], [])
+
+
+def read_thumbnail(path, max_side=1024):
+    """Bounded uint8 BGR thumbnail, preserving native depth until after resize.
+
+    Decode one source at a time under the existing byte/pixel limits. Scientific
+    large-image handling uses open_pillow_image, never Pillow's global defaults.
+    """
+    from utils_new.images.processing import normalize_to_uint8, resize_to_max_side
+    if type(max_side) is not int or max_side < 1:
+        raise ValueError('max_side must be a positive integer')
+    with _decode_lock:
+        _check_decode_size(path)
+        image = read_image_with_fallback(path)
+        if image is None or image.ndim not in (2, 3) or not image.size:
+            raise OSError(f'Не удалось прочитать снимок: {path}')
+        image = resize_to_max_side(image, max_side)
+    if not np.isfinite(image).all():
+        raise ValueError(f'Снимок содержит некорректные значения: {path}')
+    image = normalize_to_uint8(image)
+    if image.ndim == 2:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    if image.shape[2] == 1:
+        return cv2.cvtColor(image[:, :, 0], cv2.COLOR_GRAY2BGR)
+    if image.shape[2] == 4:
+        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    if image.shape[2] != 3:
+        raise ValueError('Неподдерживаемое число каналов')
+    return image

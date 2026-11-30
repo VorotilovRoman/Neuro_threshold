@@ -327,6 +327,7 @@ class DatasetReportController:
                 "n_clusters": c["n_clusters"],
                 "noise": c["noise"],
                 "sizes": sizes,
+                "errors": c.get("errors", []), "requested": c.get("requested", c["count"]),
             }
         else:
             data["cluster"] = None

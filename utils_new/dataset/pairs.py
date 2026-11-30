@@ -137,6 +137,23 @@ def build_pair_display(
     }
 
 
+def summarize_inspection(pairs, rows, dataset_type, validation_cache):
+    """Build source counters from cached rows; also used after dataset edits."""
+    from collections import Counter
+    classes = set(c for row in rows if row['is_valid'] for c in row.get('classes', []))
+    valid = sum(row['is_valid'] for row in rows)
+    labelled = sum(row['annotation_found'] for row in rows)
+    return dict(pairs=pairs, rows=rows, valid=valid, classes=sorted(classes),
+        colors=dict(Counter(row['color_type'] for row in rows)),
+        bits=dict(Counter(row['bit_type'] for row in rows)),
+        types=dict(Counter(row['ann_type'] for row in rows if row.get('ann_type'))),
+        validation_cache=validation_cache,
+        summary=dict(images=len(rows), checked=len(rows), labelled=labelled, unlabelled=len(rows)-labelled,
+                     errors=len(rows)-valid, with_objects=sum(r['is_valid'] and r['annotation_found'] and r['ann_type'] != 'empty' for r in rows),
+                     background=sum(r['is_valid'] and r['annotation_found'] and r['ann_type'] == 'empty' for r in rows),
+                     classes=len(classes-{0} if dataset_type == 1 else classes)))
+
+
 class PairInspectionJob:
     """File-by-file validation/statistics snapshot; never retain decoded images."""
 
@@ -152,11 +169,8 @@ class PairInspectionJob:
         self.cancelled = True
 
     def run(self):
-        from collections import Counter
-
         validator = PairValidator(self.dataset_type, self.input_format)
-        rows, classes = [], set()
-        colors, bits, types = Counter(), Counter(), Counter()
+        rows = []
         for index, pair in enumerate(self.pairs):
             if self.cancelled:
                 return {"cancelled": True}
@@ -175,30 +189,7 @@ class PairInspectionJob:
             rows.append(info)
             info['annotation_found'] = bool(self.dataset_type != 2 and len(pair) > 1
                                             and pair[1] is not None and os.path.isfile(pair[1]))
-            colors[info["color_type"]] += 1
-            bits[info["bit_type"]] += 1
-            if info.get("ann_type"):
-                types[info["ann_type"]] += 1
-            if info["is_valid"]:
-                classes.update(details.get("classes", []))
             self.progress(index + 1, len(self.pairs))
         if self.cancelled:
             return {"cancelled": True}
-        valid = sum(row['is_valid'] for row in rows)
-        labelled = sum(row['annotation_found'] for row in rows)
-        summary = dict(images=len(self.pairs), checked=len(rows), labelled=labelled,
-                       unlabelled=len(rows) - labelled, errors=len(rows) - valid,
-                       with_objects=sum(row['is_valid'] and row['annotation_found'] and row['ann_type'] != 'empty' for row in rows),
-                       background=sum(row['is_valid'] and row['annotation_found'] and row['ann_type'] == 'empty' for row in rows),
-                       classes=len(classes - {0} if self.dataset_type == 1 else classes))
-        return dict(
-            rows=rows,
-            classes=sorted(classes),
-            colors=dict(colors),
-            bits=dict(bits),
-            types=dict(types),
-            validation_cache=validator._cache,
-            pairs=self.pairs,
-            valid=valid,
-            summary=summary,
-        )
+        return summarize_inspection(self.pairs, rows, self.dataset_type, validator._cache)

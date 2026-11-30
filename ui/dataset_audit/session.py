@@ -56,6 +56,7 @@ class DatasetSessionController:
             "_last_cluster_data",
             "_last_validation",
             "_last_filter_stats",
+            "_filter_result_cache",
         ):
             setattr(self, name, None)
         for name in (

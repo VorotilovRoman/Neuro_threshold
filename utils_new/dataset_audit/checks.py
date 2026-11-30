@@ -219,18 +219,23 @@ class ObjectDistributionHeatmap:
         total_objects = 0
         errors = []
         cancelled = False
+        per_image = {}
         for index, pair in enumerate(pairs):
             if _check_cancel(cancel_check):
                 cancelled = True
                 break
             try:
                 _, objects = read_objects(pair, dataset_type, input_format)
+                bins = []
                 for obj in objects:
                     x, y = obj.center
                     gx = min(grid_size - 1, max(0, int(x * grid_size)))
                     gy = min(grid_size - 1, max(0, int(y * grid_size)))
+                    bins.append((gy, gx))
+                per_image[str(pair[0])] = bins
+                for gy, gx in bins:
                     heatmap[gy, gx] += 1
-                    total_objects += 1
+                total_objects += len(bins)
             except (OSError, ValueError, TypeError, cv2.error) as exc:
                 errors.append(f"{pair[0]}: {exc}")
             finally:
@@ -241,4 +246,5 @@ class ObjectDistributionHeatmap:
             grid_size=grid_size,
             cancelled=cancelled,
             errors=errors,
+            per_image=per_image,
         )

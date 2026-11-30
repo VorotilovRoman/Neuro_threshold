@@ -83,45 +83,52 @@ class QualityJob:
                 row["issues"].append("Не читается")
             rows.append(row)
             self.progress(index + 1, len(self.pairs))
-        valid = [row for row in rows if not row["error"]]
-        resolution = None
-        brightness = None
-        if valid:
-            widths = [r["width"] for r in valid]
-            heights = [r["height"] for r in valid]
-            means = [r["brightness"] for r in valid]
-            resolution = dict(
-                widths=widths,
-                heights=heights,
-                aspects=[w / h for w, h in zip(widths, heights)],
-                median_w=float(np.median(widths)),
-                median_h=float(np.median(heights)),
-                recommended_imgsz=min(
-                    1280,
-                    max(
-                        32,
-                        32 * math.ceil(max(np.median(widths), np.median(heights)) / 32),
-                    ),
+        return summarize_quality(rows, self.options)
+
+
+def summarize_quality(rows, options):
+    """Aggregate cached measurements without decoding sources again."""
+    if isinstance(options, dict):
+        options = QualityOptions(**options)
+    valid = [row for row in rows if not row["error"]]
+    resolution = None
+    brightness = None
+    if valid:
+        widths = [r["width"] for r in valid]
+        heights = [r["height"] for r in valid]
+        means = [r["brightness"] for r in valid]
+        resolution = dict(
+            widths=widths,
+            heights=heights,
+            aspects=[w / h for w, h in zip(widths, heights)],
+            median_w=float(np.median(widths)),
+            median_h=float(np.median(heights)),
+            recommended_imgsz=min(
+                1280,
+                max(
+                    32,
+                    32 * math.ceil(max(np.median(widths), np.median(heights)) / 32),
                 ),
-            )
-            brightness = dict(
-                means=means,
-                dark_count=sum(v < self.options.dark for v in means),
-                bright_count=sum(v > self.options.bright for v in means),
-                mean_brightness=float(np.mean(means)),
-            )
-        return dict(
-            cancelled=False,
-            rows=rows,
-            resolution=resolution,
-            brightness=brightness,
-            checked=len(valid),
-            unreadable=len(rows) - len(valid),
-            candidates=sum(bool(row["issues"]) for row in rows),
-            thresholds=dict(
-                dark=self.options.dark,
-                bright=self.options.bright,
-                min_contrast=self.options.min_contrast,
-                min_sharpness=self.options.min_sharpness,
             ),
         )
+        brightness = dict(
+            means=means,
+            dark_count=sum(v < options.dark for v in means),
+            bright_count=sum(v > options.bright for v in means),
+            mean_brightness=float(np.mean(means)),
+        )
+    return dict(
+        cancelled=False,
+        rows=rows,
+        resolution=resolution,
+        brightness=brightness,
+        checked=len(valid),
+        unreadable=len(rows) - len(valid),
+        candidates=sum(bool(row["issues"]) for row in rows),
+        thresholds=dict(
+            dark=options.dark,
+            bright=options.bright,
+            min_contrast=options.min_contrast,
+            min_sharpness=options.min_sharpness,
+        ),
+    )

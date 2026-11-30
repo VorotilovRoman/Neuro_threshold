@@ -287,52 +287,57 @@ class EmbeddingClusterJob:
         torch = require_torch()
         from PIL import Image as _Img
 
+        from utils_new.import_export.images import read_thumbnail
+        from utils_new.dataset_audit.matching import clip_image_features
+        import cv2
+        errors = []
+
         def flush_batch(batch_paths):
-            if not batch_paths:
+            tensors, valid_paths = [], []
+            for path in batch_paths:
+                if self._cancel:
+                    return
+                try:
+                    thumbnail = read_thumbnail(path, max_side=1024)
+                    with _Img.fromarray(cv2.cvtColor(thumbnail, cv2.COLOR_BGR2RGB)) as image:
+                        value = (preprocess(image) if _CLIP_BACKEND == 'open_clip' else
+                                 processor(images=image, return_tensors='pt')['pixel_values'][0])
+                    if not torch.is_tensor(value) or value.ndim != 3 or not torch.isfinite(value).all():
+                        raise ValueError('CLIP preprocess не вернул конечный тензор C×H×W')
+                    tensors.append(value)
+                    valid_paths.append(path)
+                except Exception as exc:
+                    message = f'{path}: {exc}'
+                    errors.append(message)
+                    self.log('[Cluster] Пропущен снимок: '+message)
+            if not tensors or self._cancel:
                 return
             try:
-                if _CLIP_BACKEND == "open_clip":
-                    imgs = []
-                    for p in batch_paths:
-                        with _Img.open(p) as im:
-                            imgs.append(preprocess(im.convert("RGB")))
-                    batch = torch.stack(imgs).to(self.device)
-                    with torch.no_grad():
-                        feats = model.encode_image(batch)
-                        feats = feats / feats.norm(dim=-1, keepdim=True)
-                    embeddings.extend(feats.cpu().numpy())
-                else:
-                    imgs = []
-                    for p in batch_paths:
-                        with _Img.open(p) as im:
-                            imgs.append(
-                                processor(
-                                    images=im.convert("RGB"), return_tensors="pt"
-                                )["pixel_values"][0]
-                            )
-                    batch = torch.stack(imgs).to(self.device)
-                    with torch.no_grad():
-                        feats = model.get_image_features(pixel_values=batch)
-                        feats = feats / feats.norm(dim=-1, keepdim=True)
-                    embeddings.extend(feats.cpu().numpy())
-                paths.extend(batch_paths)
-            except Exception as e:
-                self.log(f"[Cluster] ошибка батча: {e}")
+                batch = torch.stack(tensors).to(self.device)
+                with torch.inference_mode():
+                    output = model.encode_image(batch) if _CLIP_BACKEND == 'open_clip' else model.get_image_features(pixel_values=batch)
+                    feats = clip_image_features(output)
+                if feats.shape[0] != len(valid_paths):
+                    raise ValueError('Число CLIP-эмбеддингов не совпадает с числом снимков')
+                embeddings.extend(feats.detach().cpu().numpy())
+                paths.extend(valid_paths)
+            except Exception as exc:
+                errors.extend(f'{path}: {exc}' for path in valid_paths)
+                self.log(f'[Cluster] Ошибка инференса батча ({len(valid_paths)} снимков): {exc}')
 
         for i, pair in enumerate(self.pairs):
             if self._cancel:
-                self.log("[Cluster] отменено")
+                self.log('[Cluster] отменено')
                 break
-            if os.path.exists(pair[0]):
-                batch_imgs.append(pair[0])
-            if len(batch_imgs) >= self.batch_size or i == total - 1:
+            batch_imgs.append(pair[0])
+            if len(batch_imgs) >= self.batch_size or i == total-1:
                 flush_batch(batch_imgs)
                 batch_imgs = []
             _safe_progress(self.progress, i, total, step=10)
         if self._cancel:
             return {"error": None, "cancelled": True, "clusters": []}
         if not embeddings:
-            return {"error": "Не удалось извлечь ни одного эмбеддинга.", "clusters": []}
+            return {"error": "Не удалось извлечь ни одного эмбеддинга. Подробности — в логе.", "clusters": [], "errors": errors}
         emb = np.array(embeddings)
         if self._cancel:
             return {
@@ -365,6 +370,7 @@ class EmbeddingClusterJob:
             "paths": paths,
             "embeddings_2d": emb_2d.tolist(),
             "clusters": clusters,
+            "errors": errors, "requested": total, "requested_paths": [pair[0] for pair in self.pairs], "device": self.device,
         }
 
 

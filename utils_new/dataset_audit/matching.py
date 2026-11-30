@@ -62,3 +62,31 @@ def project_embeddings(values, prefer_umap=False, log=lambda text: None):
         n_components=min(2, len(values), values.shape[1]), random_state=42
     ).fit_transform(values)
     return np.pad(projected, ((0, 0), (0, 2 - projected.shape[1])))
+
+
+def clip_image_features(output):
+    """Support both Tensor CLIP APIs and projected ModelOutput (Transformers 5).
+
+    get_image_features already applies visual_projection to pooler_output;
+    projecting it a second time would silently corrupt the embedding space.
+    """
+    from runtime_torch import require_torch
+    torch = require_torch()
+    if torch.is_tensor(output):
+        value = output
+    else:
+        value = None
+        for name in ('image_embeds', 'pooler_output', 'image_features'):
+            candidate = output.get(name) if isinstance(output, dict) else getattr(output, name, None)
+            if torch.is_tensor(candidate):
+                value = candidate
+                break
+        if value is None and isinstance(output, (tuple, list)):
+            value = next((item for item in output if torch.is_tensor(item) and item.ndim == 2), None)
+    if value is None or value.ndim != 2 or min(value.shape) < 1:
+        raise ValueError('CLIP не вернул матрицу эмбеддингов B×D')
+    value = value.float()
+    norms = value.norm(dim=-1, keepdim=True)
+    if not torch.isfinite(value).all() or not torch.isfinite(norms).all() or (norms <= 1e-12).any():
+        raise ValueError('CLIP вернул некорректный или нулевой эмбеддинг')
+    return value / norms

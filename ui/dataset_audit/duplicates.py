@@ -73,6 +73,8 @@ class DatasetDuplicatesController:
         if options.get('mode') == 'transformed':
             lines.append('Проверены преобразованные копии: интенсивность/логарифм и повороты. ' +
                          f"Подтверждающих связей: {len(dups.get('matches', []))}; проверок пар: {dups.get('candidate_pairs', 0)}.")
+        if dups.get('updated_after_deletion'):
+            lines.append('Группы обновлены после удаления по сохранённому анализу, без повторного MD5/SIFT.')
         lines.extend(dups.get('warnings', []))
         if dups.get("errors"):
             lines.append(f"Не проверено файлов: {len(dups['errors'])}.")
@@ -227,6 +229,12 @@ class DatasetDuplicatesController:
         pair = (img_path, lbl_path) if lbl_path else (img_path,)
         if self._delete_pair_files(pair):
             card_widget.setVisible(False)
+            container = card_widget.parentWidget()
+            header = getattr(container, '_duplicate_header', None)
+            if header is not None:
+                remaining = sum(not card.isHidden() for card in container.findChildren(QWidget, 'pair_card', Qt.FindDirectChildrenOnly))
+                header.setText(f"Осталось пар в открытой группе: <b>{remaining}</b>. Остальные снимки не перезагружались.")
+                container.window().setWindowTitle(f"Группа дубликатов #{container._duplicate_group_num} — осталось пар: {remaining}")
 
     def _open_dup_group_validation(self, pairs, group_num):
         """Одно окно с прокруткой, показывающее все пары группы
@@ -359,6 +367,7 @@ class DatasetDuplicatesController:
             return
 
         dlg = QDialog(self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
         dlg.setWindowTitle(f"Группа дубликатов #{group_num} — {len(rendered)} пар")
         dlg.resize(1400, 900)
         v = QVBoxLayout(dlg)
@@ -376,6 +385,8 @@ class DatasetDuplicatesController:
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         container = QWidget()
+        container._duplicate_header = header
+        container._duplicate_group_num = group_num
         lay = QVBoxLayout(container)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(14)

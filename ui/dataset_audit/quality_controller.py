@@ -128,10 +128,12 @@ class DatasetQualityController:
         applied = self._filters_applied
         stats = self._last_filter_stats
         filter_settings = getattr(self, "_applied_filter_settings", None)
+        filter_cache = getattr(self, "_filter_result_cache", None)
         self._invalidate_analysis_results()
         self._filters_applied = applied
         self._last_filter_stats = stats
         self._applied_filter_settings = filter_settings
+        self._filter_result_cache = filter_cache
         self.refresh_workspace_summary()
 
     def refresh_workspace_summary(self):

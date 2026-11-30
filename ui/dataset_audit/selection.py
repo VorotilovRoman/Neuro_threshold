@@ -87,13 +87,14 @@ class DatasetSelectionController:
             self.input_format, included_class_ids, total_classes, params, include_empty,
             label='Фильтрация и расчёт статистики…', finished=self._filters_finished)
 
-    def _filters_finished(self, result):
+    def _filters_finished(self, result, *, cached=False, render=True):
         if self._closing:
             return
         self.progress_bar.setVisible(False)
         if result.get('cancelled'):
             return
         self._filters_applied = True
+        self._filter_result_cache = result if not result.get("error") else None
         self._pair_class_cache = result.get('dominant_classes', {})
         self.btn_export_filtered.setEnabled(bool(result.get('filtered_pairs')))
         if result["error"]:
@@ -121,7 +122,7 @@ class DatasetSelectionController:
             "classes_with_objects": len(result["class_counts"]),
         }
         self._audit_log(
-            f"Фильтрация: {len(self.pairs)} → "
+            f"{'Кеш статистики' if cached else 'Фильтрация'}: {len(self.pairs)} → "
             f"{len(self.filtered_pairs)} пар, "
             f"объектов={result['total_objects']}, "
             f"пустых={empty_imgs}, "
@@ -139,15 +140,16 @@ class DatasetSelectionController:
         label += self._build_extra_info()
         self.pair_count_label.setText(label)
 
-        self._render_metrics(
-            result["class_counts"],
-            result["total_objects"],
-            result["object_areas"],
-            result["class_areas"],
-            object_areas_pct=result.get("object_areas_pct", []),
-        )
-        self._update_imbalance_table(result["class_counts"])
-        self._update_class_legend(result["class_counts"])
+        if render:
+            self._render_metrics(
+                result["class_counts"],
+                result["total_objects"],
+                result["object_areas"],
+                result["class_areas"],
+                object_areas_pct=result.get("object_areas_pct", []),
+            )
+            self._update_imbalance_table(result["class_counts"])
+            self._update_class_legend(result["class_counts"])
         self._restyle_and_sort_file_list()
         self.refresh_workspace_summary()
 
@@ -290,6 +292,7 @@ class DatasetSelectionController:
         act_show = menu.addAction("📂 Показать в проводнике")
         menu.addSeparator()
         act_delete = menu.addAction("🗑 Удалить файлы (изображение + разметка)")
+        act_delete.setEnabled(self._dataset_ready())
 
         global_pos = self.file_list.viewport().mapToGlobal(pos)
         chosen = menu.exec_(global_pos)
@@ -335,20 +338,22 @@ class DatasetSelectionController:
             pair[1] if isinstance(pair, (tuple, list)) and len(pair) > 1 else None
         )
 
-        if not img_path:
+        if not img_path or not self._dataset_ready():
             return False
 
         paths_to_delete = []
         if os.path.exists(img_path):
             paths_to_delete.append(img_path)
-        if lbl_path and os.path.exists(lbl_path):
+        normalize = lambda path: os.path.normcase(os.path.abspath(path))
+        removed_images = {p[0] for p in self.pairs if normalize(p[0]) == normalize(img_path)} | {img_path}
+        shared_label = bool(lbl_path and any(p[0] not in removed_images and len(p) > 1 and p[1]
+                            and normalize(p[1]) == normalize(lbl_path) for p in self.pairs))
+        if lbl_path and not shared_label and os.path.exists(lbl_path):
             paths_to_delete.append(lbl_path)
 
         if not paths_to_delete:
-            QMessageBox.warning(
-                self, "Нечего удалять", "Файлы уже удалены или не существуют."
-            )
-            return False
+            self._prune_deleted_images(removed_images, render_metrics=refresh_metrics)
+            return True
 
         files_list = "\n".join(paths_to_delete)
         reply = QMessageBox.question(
@@ -362,17 +367,17 @@ class DatasetSelectionController:
             return False
 
         errors = []
-        deleted_any = False
         for p in paths_to_delete:
+            if p != img_path and os.path.exists(img_path):
+                break  # Never delete labels while the source image could not be removed.
             try:
                 os.remove(p)
-                deleted_any = True
                 self._audit_log(f"Удалён: {p}", tag="FS", level="OK")
             except Exception as e:
                 errors.append(f"{p}: {e}")
                 self._audit_log(f"Ошибка удаления {p}: {e}", tag="FS", level="ERROR")
 
-        if not deleted_any:
+        if os.path.exists(img_path):
             QMessageBox.warning(
                 self,
                 "Ошибка удаления",
@@ -380,70 +385,107 @@ class DatasetSelectionController:
             )
             return False
 
-        # Инвалидируем кэш яркости для удалённых файлов,
-        # чтобы они не участвовали в следующих фильтрациях.
-        try:
-            clear_brightness_cache()
-        except Exception:
-            pass
-
-        # Удаляем из состояния
-        self.pairs = [p for p in self.pairs if p[0] != img_path]
-        self.filtered_pairs = [p for p in self.filtered_pairs if p[0] != img_path]
-        self._pair_class_cache.pop((img_path, lbl_path), None)
-
-        # Удаляем из списка пар
-        for i in range(self.file_list.count() - 1, -1, -1):
-            it = self.file_list.item(i)
-            if it is None:
-                continue
-            p = it.data(Qt.UserRole + 1)
-            if p and p[0] == img_path:
-                self.file_list.takeItem(i)
-
-        # Обновляем сохранённые результаты дубликатов
-        self._on_pair_deleted_from_state(img_path)
-
-        if refresh_metrics:
-            try:
-                self.apply_filters_and_update_metrics()
-            except Exception as e:
-                self._audit_log(
-                    f"Ошибка обновления метрик: {e}", tag="ANALYSIS", level="WARN"
-                )
+        if shared_label:
+            self._audit_log(f"Общая разметка сохранена: {lbl_path}", tag="FS")
+        self._prune_deleted_images(removed_images, render_metrics=refresh_metrics)
 
         if errors:
             QMessageBox.warning(self, "Частичные ошибки", "\n".join(errors))
         return True
 
     def _on_pair_deleted_from_state(self, img_path):
-        """Убирает путь из сохранённых результатов анализа дубликатов."""
-        if not self._last_dup:
-            return
-        for key in ("exact", "near"):
-            groups = self._last_dup.get(key, [])
-            new_groups = []
-            for g in groups:
-                new_g = [p for p in g if p != img_path]
-                if len(new_g) > 1:
-                    new_groups.append(new_g)
-            self._last_dup[key] = new_groups
-        try:
-            from utils_new.dataset_audit.checks import LeakageChecker
+        # Compatibility for internal callers that already removed a source row.
+        self._prune_deleted_images({img_path})
 
-            self._last_dup["leak"] = LeakageChecker.check(
-                self._last_dup["exact"] + self._last_dup["near"],
-                self.pairs,
-                self._analysis_splits,
-            )
-        except Exception:
-            pass
-        try:
-            self._rebuild_dup_table()
-        except Exception as e:
-            self._audit_log(
-                f"Ошибка перестройки таблицы дубликатов: {e}", tag="DUP", level="WARN"
-            )
+    def _prune_deleted_images(self, removed, *, render_metrics=True):
+        from utils_new.dataset_audit.incremental import (
+            duplicates_without_images, filter_without_images, heatmap_without_images,
+            inspection_without_images, quality_without_images,
+        )
+        selected_row = self.dup_table.currentRow()
+        selected_group = (set(self._dup_groups_by_row[selected_row])-set(removed)
+                          if 0 <= selected_row < len(self._dup_groups_by_row) else set())
+        self._dataset_revision += 1
+        self.scans.invalidate()
+        if hasattr(self, '_dataset_tasks'):
+            self._dataset_tasks.invalidate('filters')
+        self.progress_bar.hide()
+        for name in ('_audit_thread', '_cluster_thread', '_report_thread', '_val_thread'):
+            worker = getattr(self, name, None)
+            if worker is not None:
+                worker.close()
+        for name in ('btn_run_audit', 'btn_run_cluster', 'btn_generate_report', 'btn_run_validation'):
+            getattr(self, name).setEnabled(True)
+        for name in ('btn_stop_audit', 'btn_stop_cluster', 'btn_stop_validation'):
+            getattr(self, name).setEnabled(False)
+        self.pairs = [pair for pair in self.pairs if pair[0] not in removed]
+        self.filtered_pairs = [pair for pair in self.filtered_pairs if pair[0] not in removed]
+        self._analysis_splits = {p: splits for p, splits in self._analysis_splits.items() if p not in removed}
+        clear_brightness_cache(removed)
+        self._pair_display_cache = {p: info for p, info in getattr(self, '_pair_display_cache', {}).items() if p[0] not in removed}
+        self._pair_class_cache = {p: cls for p, cls in self._pair_class_cache.items() if p[0] not in removed}
+        self.validator._cache = {k: v for k, v in self.validator._cache.items() if k[2] not in removed}
+        self.validator.details = {k: v for k, v in self.validator.details.items() if k[0] not in removed}
+        inspection = inspection_without_images(getattr(self, '_inspection_result', None), removed, self.dataset_type)
+        if inspection is not None:
+            self._inspection_result = inspection
+            self.color_type_stats, self.bit_type_stats = inspection['colors'], inspection['bits']
+            self.annotation_types_stats = inspection['types']
+            self._update_color_stats_label()
+        self.file_list.blockSignals(True)
+        for index in range(self.file_list.count()-1, -1, -1):
+            pair = self.file_list.item(index).data(Qt.UserRole+1)
+            if pair and pair[0] in removed:
+                self.file_list.takeItem(index)
+        self.file_list.blockSignals(False)
+        invalid = [row['name'] for row in self._pair_display_cache.values() if row.get('is_valid') is False]
+        self.validation_warning_label.setVisible(bool(invalid))
+        self.validation_warning_label.setText(f"Ошибки в {len(invalid)} парах: {', '.join(invalid[:12])}" if invalid else '')
+        snapshot = filter_without_images(getattr(self, '_filter_result_cache', None), removed)
+        if snapshot is not None:
+            self._filters_finished(snapshot, cached=True, render=render_metrics)
+        else:
+            self._filters_applied = False
+            self._last_filter_stats = None
+            self.btn_export_filtered.setEnabled(False)
+            self.pair_count_label.setText(f"Всего пар: {len(self.pairs)}; фильтры требуют применения")
+            self._render_metrics({}, 0, [], {})
+        if self._last_quality is not None:
+            self.present_quality(quality_without_images(self._last_quality, removed))
+        if self._last_heatmap is not None:
+            heatmap = heatmap_without_images(self._last_heatmap, removed)
+            if heatmap is not None:
+                self.present_heatmap(heatmap)
+            else:
+                self._last_heatmap = None
+                self.heatmap_summary_label.setText('Набор изменён; тепловую карту можно пересчитать вручную.')
+        cluster = self._last_cluster_data
+        if cluster:
+            keep = [i for i, path in enumerate(cluster['paths']) if path not in removed]
+            self._on_cluster_finished(dict(error=None, paths=[cluster['paths'][i] for i in keep],
+                embeddings_2d=[cluster['embeddings_2d'][i] for i in keep],
+                clusters=[cluster['clusters'][i] for i in keep],
+                errors=[error for error in cluster.get('errors', []) if not any(error.startswith(p+':') for p in removed)],
+                device=cluster.get('device', self._device),
+                requested_paths=[p for p in cluster.get('requested_paths', cluster['paths']) if p not in removed],
+                requested=len([p for p in cluster.get('requested_paths', cluster['paths']) if p not in removed])), invalidate_duplicates=False)
+            self.cluster_summary_label.setText(self.cluster_summary_label.text()+' Проекция остальных снимков сохранена.')
+        if self._last_dup is not None:
+            self.present_duplicates(duplicates_without_images(self._last_dup, removed, self.pairs, self._analysis_splits))
+            if selected_row >= 0 and self._dup_groups_by_row:
+                matches = [len(set(group) & selected_group) for group in self._dup_groups_by_row]
+                row = matches.index(max(matches)) if max(matches) else min(selected_row, len(matches)-1)
+                self.dup_table.selectRow(row)
+        self._last_audit_meta = self._last_validation = None
+        self._last_audit_results, self._last_audit_all_results, self._last_audit_display = [], [], []
+        self.audit_table.setRowCount(0)
+        self.val_table.setRowCount(0)
+        self.audit_summary_label.setText('Набор изменён; проверку моделью можно повторить вручную.')
+        self.val_summary_label.setText('Набор изменён; валидацию можно повторить вручную.')
+        self.report_summary.setPlainText('Снимок удалён. Сохраните новый отчёт из обновлённых результатов.')
+        self.analysis_status.setText('Удаление учтено в кеше. Полный анализ и поиск копий не перезапускались.')
+        self.refresh_workspace_summary()
+        self._audit_log(f'Обновлено из кеша после удаления {len(removed)} снимков; MD5/SIFT и фильтры не перезапускались.', tag='ANALYSIS')
 
     def _rebuild_dup_table(self):
         """Перестраивает dup_table из self._last_dup."""

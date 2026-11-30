@@ -31,8 +31,6 @@ class DatasetEmbeddingController:
         self.btn_run_cluster.setEnabled(False)
         self.btn_stop_cluster.setEnabled(True)
         self.cluster_summary_label.setText("Извлечение эмбеддингов…")
-        if self.similarity_clip.isChecked():
-            self.duplicate_parameters_changed()
         self.cluster_ax.clear()
         self.cluster_ax.text(0.5, 0.5, "Обработка…", ha="center", va="center")
         self.cluster_canvas.draw()
@@ -64,7 +62,7 @@ class DatasetEmbeddingController:
             return
         self.cluster_summary_label.setText(f"⏳ CLIP: {c}/{t}…")
 
-    def _on_cluster_finished(self, result):
+    def _on_cluster_finished(self, result, *, invalidate_duplicates=True):
         if stale(self, result):
             return
         from matplotlib import pyplot as plt
@@ -92,13 +90,19 @@ class DatasetEmbeddingController:
             "n_clusters": len(set(clusters.tolist()) - {-1}),
             "noise": int((clusters == -1).sum()),
             "sizes": dict(Counter(clusters.tolist())),
+            "errors": result.get("errors", []), "requested": result.get("requested", len(paths)),
         }
         self._last_cluster_data = {
             "embeddings_2d": emb_2d.tolist(),
             "paths": paths,
             "clusters": clusters.tolist(),
+            "errors": result.get("errors", []), "requested": result.get("requested", len(paths)),
+            "requested_paths": result.get('requested_paths', paths),
+            "device": result.get('device', self._device),
         }
 
+        if invalidate_duplicates and self.similarity_clip.isChecked():
+            self.duplicate_parameters_changed()
         self.cluster_ax.clear()
         unique = sorted(set(clusters.tolist()))
         cmap = plt.get_cmap("tab20")
@@ -128,8 +132,10 @@ class DatasetEmbeddingController:
             f"Изображений: {len(paths)}. Кластеров: {n_clusters}. "
             f"Шум: {n_noise}. Клик по точке — открыть пару. "
             f"Панель инструментов — зум/pan/сохранение. "
-            f"Device: {self._device}."
+            f"Device: {result.get('device', self._device)}."
         )
+        if result.get('errors'):
+            self.cluster_summary_label.setText(self.cluster_summary_label.text()+f" Пропущено/ошибок: {len(result['errors'])}. Подробности — в логе.")
         self._audit_log(
             f"Кластеризация готова: images={len(paths)}, "
             f"clusters={n_clusters}, noise={n_noise}",

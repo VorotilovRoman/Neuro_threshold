@@ -62,9 +62,13 @@ def get_image_brightness(path):
     return mean
 
 
-def clear_brightness_cache():
+def clear_brightness_cache(paths=None):
     """Сброс кэша яркости (например, после удаления файлов)."""
-    _brightness_cache.clear()
+    if paths is None:
+        _brightness_cache.clear()
+    else:
+        for path in paths:
+            _brightness_cache.pop(os.path.realpath(path), None)
 
 
 def _safe_progress(progress_cb, i, total, step=25):
@@ -178,6 +182,7 @@ class DatasetAnalyzer:
             errors=[],
             cancelled=False,
             dominant_classes={},
+            pair_metrics={},
         )
         if not pairs:
             return result
@@ -208,11 +213,13 @@ class DatasetAnalyzer:
             if _check_cancel(cancel_check):
                 result["cancelled"] = True
                 break
+            entry = dict(included=False, empty=False, unlabelled=False, objects=[], dominant=None, error=None)
             try:
                 (w, h), objects = self.read_objects(pair)
                 from collections import Counter
                 counts = Counter(obj.class_id for obj in objects)
-                result["dominant_classes"][tuple(pair)] = counts.most_common(1)[0][0] if counts else None
+                entry['dominant'] = counts.most_common(1)[0][0] if counts else None
+                result["dominant_classes"][tuple(pair)] = entry['dominant']
                 if (
                     not within(w, params.min_w, params.max_w)
                     or not within(h, params.min_h, params.max_h)
@@ -234,6 +241,7 @@ class DatasetAnalyzer:
                 if self.dataset_type != 2 and (len(pair) < 2 or pair[1] is None):
                     if params.min_objs == 0:
                         result['filtered_pairs'].append(pair)
+                        entry.update(included=True, unlabelled=True)
                         result['unlabelled_images'] += 1
                     continue
                 selected = [
@@ -262,6 +270,8 @@ class DatasetAnalyzer:
                 ):
                     continue
                 result["filtered_pairs"].append(pair)
+                entry.update(included=True, empty=empty and self.dataset_type != 2,
+                             objects=[(obj.class_id, obj.area_px, obj.area_px/(w*h)*100) for obj in valid])
                 if empty and self.dataset_type != 2:
                     result["empty_images"] += 1
                 for obj in valid:
@@ -272,8 +282,10 @@ class DatasetAnalyzer:
                     result["object_areas"].append(obj.area_px)
                     result["object_areas_pct"].append(obj.area_px / (w * h) * 100)
             except (OSError, ValueError, TypeError, cv2.error) as exc:
-                result["errors"].append(f"{pair[0]}: {exc}")
+                entry['error'] = f"{pair[0]}: {exc}"
+                result["errors"].append(entry['error'])
             finally:
+                result['pair_metrics'][tuple(pair)] = entry
                 if progress_cb:
                     progress_cb(i + 1, len(pairs))
         return result
