@@ -23,6 +23,7 @@ from utils_new.dataset_audit.analysis import (
     FilterParams,
     clear_brightness_cache,
 )
+from concurrent.futures import CancelledError
 
 get_class_color = settings.get_dataset_class_color
 
@@ -555,6 +556,7 @@ class DatasetSelectionController:
         out_dir = QFileDialog.getExistingDirectory(self, "Папка для датасета")
         if not out_dir:
             return
+        progress = None
         try:
             class_names = (
                 audit_presentation.get_class_names_included
@@ -575,9 +577,13 @@ class DatasetSelectionController:
 
             self.progress_bar.setVisible(True)
             self.progress_bar.setRange(0, len(self.filtered_pairs))
+            from ui.operation_progress import ToolbarProgress
+            progress = ToolbarProgress('Экспорт выбранных снимков', 'Остановить', 0,
+                                       len(self.filtered_pairs), self, process_events=True)
 
             def on_progress(c, t):
                 self.progress_bar.setValue(c)
+                progress.setValue(c)
                 if c % 50 == 0:
                     QApplication.processEvents()
 
@@ -587,7 +593,7 @@ class DatasetSelectionController:
                 class_names,
                 progress_cb=on_progress,
                 log_cb=self.log,
-                cancel_check=lambda: self._closing,
+                cancel_check=lambda: self._closing or progress.wasCanceled(),
                 included_class_ids=included_class_ids,
                 split_by_image=self._analysis_splits,
                 dataset_type=self.dataset_type,
@@ -607,8 +613,13 @@ class DatasetSelectionController:
                 "Успех",
                 f"Датасет создан: {out_dir}\nСнимков: {len(self.filtered_pairs)}",
             )
+        except CancelledError:
+            self.log('Экспорт отменён. Незавершённый датасет не опубликован.')
         except Exception as e:
             self.progress_bar.setVisible(False)
             self._audit_exception("Ошибка экспорта", e, tag="EXPORT")
             if not self._closing:
                 QMessageBox.critical(self, "Ошибка экспорта", str(e))
+        finally:
+            if progress is not None:
+                progress.close()

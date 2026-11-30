@@ -100,6 +100,8 @@ def setup_deep_learning_training_ui(parent):
         controls.setProperty('headerMounted', True)
         controls.add_log_toggle(parent.log_widget)
         controls.collect_file_actions(widget, context=widget, include_views=False)
+    from ui.operation_progress import share_progress
+    share_progress(parent, [parent.file_controls.widget(i) for i in range(parent.file_controls.count())])
     parent.tab_widget.currentChanged.connect(parent.file_controls.setCurrentIndex)
     main_layout.insertWidget(0, parent.file_controls)
     splitter.addWidget(right_widget)

@@ -171,6 +171,8 @@ class AnnotationReviewWidget(QWidget):
         )
         self._worker.finished_signal.connect(self._receive)
         self._worker.progress.connect(self._progress)
+        from ui.operation_progress import track_task
+        track_task(self, self._worker, 'Проверка перекрытий аннотаций', priority=-1)
         self._worker.start()
 
     def _progress(self, done, total):

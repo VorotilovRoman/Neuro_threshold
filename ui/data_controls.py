@@ -5,7 +5,7 @@ model inference or filesystem writes happen while configuring this component.
 """
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer, QSignalBlocker
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox)
+                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QSpacerItem)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
 
 TOOLBAR_STYLE = """
@@ -146,6 +146,95 @@ class DataControlsWidget(DatasetSourceWidget):
         for button in self.buttons.values():
             self._manage_button(button, "input")
         self._manage_button(self.overflow, "input")
+        from ui.operation_progress import OperationProgress, OperationProgressView
+        self.operations = OperationProgress(self)
+        self.progress_sources = QWidget(self)
+        self.progress_sources.hide()
+        self.progress_view = OperationProgressView(self)
+        self.progress_row = QWidget(self)
+        self.progress_row_layout = QHBoxLayout(self.progress_row)
+        self.progress_row_layout.setContentsMargins(0, 0, 0, 0)
+        self.progress_row_layout.addStretch()
+        self.progress_row_layout.addStretch()
+        self.progress_row.hide()
+        self._layout.insertWidget(1, self.progress_row)
+        self._progress_layout_pending = False
+        self._progress_gap = QSpacerItem(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
+        self.header_layout.insertSpacerItem(self.header_layout.indexOf(self.file_menu_button), self._progress_gap)
+        self.progress_view.bind(self.operations)
+        self.operations.changed.connect(self._schedule_progress_layout)
+
+    def use_progress(self, hub):
+        """Task/family headers share running operations when the user switches pages."""
+        self.operations.changed.disconnect(self._schedule_progress_layout)
+        self.operations = hub
+        self.progress_view.bind(hub)
+        hub.changed.connect(self._schedule_progress_layout)
+
+    def _schedule_progress_layout(self):
+        if not self._disposed and not self._progress_layout_pending:
+            self._progress_layout_pending = True
+            QTimer.singleShot(0, self._position_progress)
+
+    def _set_progress_gap(self, expanding):
+        self._progress_gap.changeSize(0, 0, QSizePolicy.Expanding if expanding else QSizePolicy.Fixed, QSizePolicy.Minimum)
+        for index in range(self.header_layout.count()):
+            if self.header_layout.itemAt(index).spacerItem() is self._progress_gap:
+                self.header_layout.setStretch(index, int(expanding))
+                break
+
+    def _position_progress(self):
+        self._progress_layout_pending = False
+        if self._disposed:
+            return
+        view = self.progress_view
+        if not self.operations.operations:
+            view.hide()
+            self.progress_row.hide()
+            self._bar.setMaximumWidth(16777215)
+            self._set_progress_gap(False)
+            self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
+            self.header_layout.invalidate()
+            return
+        width = min(360, max(180, self.width() - 8))
+        anchor = getattr(self, 'progress_anchor', self)
+        center = self.mapFromGlobal(anchor.mapToGlobal(anchor.rect().center())).x()
+        left = max(0, min(self.width() - width, center - width // 2))
+        visible_right = [self.header_layout.itemAt(i).widget()
+                         for i in range(self.header_layout.indexOf(self._bar) + 1, self.header_layout.count())]
+        visible_right = [w for w in visible_right if w is not None and not w.isHidden()]
+        boundary = self.width() - sum(max(w.sizeHint().width(), w.minimumSizeHint().width(), w.minimumWidth()) + 4
+                                     for w in visible_right)
+        source_min = sum(w.sizeHint().width() for w in self._controls if not w.isHidden()) + self.overflow.sizeHint().width() + 12
+        inline = boundary >= left + width + 4 and (self._bar.isHidden() or left >= source_min + 4)
+        view.setFixedWidth(width)
+        if inline:
+            self._set_progress_gap(True)
+            self._bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 0)
+            self.progress_row_layout.removeWidget(view)
+            if view.parentWidget() is not self:
+                view.setParent(self)
+            self.progress_row.hide()
+            if not self._bar.isHidden():
+                self._bar.setMaximumWidth(max(0, left - 4))
+            view.move(left, max(0, self.header_layout.geometry().center().y() - view.height() // 2))
+            view.show()
+            view.raise_()
+        else:
+            self._set_progress_gap(False)
+            self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
+            self._bar.setMaximumWidth(16777215)
+            if view.parentWidget() is not self.progress_row:
+                self.progress_row_layout.insertWidget(1, view)
+            self.progress_row_layout.setStretch(0, max(1, left))
+            self.progress_row_layout.setStretch(2, max(1, self.width() - width - left))
+            self.progress_row.show()
+            view.show()
+        self.header_layout.invalidate()
+        self.header_layout.activate()
 
     def _manage_button(self, button, role):
         tag_file_action(button, role)
@@ -157,6 +246,8 @@ class DataControlsWidget(DatasetSourceWidget):
         super().resizeEvent(event)
         if hasattr(self, '_sync_pending'):
             self._schedule_sync()
+        if hasattr(self, 'progress_view'):
+            self._schedule_progress_layout()
 
     def eventFilter(self, watched, event):
         if (watched is getattr(self, '_bar', None) and event.type() == QEvent.Resize
@@ -248,6 +339,12 @@ class DataControlsWidget(DatasetSourceWidget):
 
     def collect_file_actions(self, scope, *, context=None, include_views=True):
         """Expose declared file actions in the top bar; preserve their handlers."""
+        from ui.operation_progress import relocate_progress
+        stops = [getattr(scope, name, None) for name in (
+            'stop_btn', 'stop_button', 'stop', 'cancel', 'cancel_btn', 'btn_stop_processing', 'btn_stop_basic', 'btn_stop_quality',
+            'btn_stop_duplicates', 'btn_stop_heatmap', 'btn_stop_audit', 'btn_stop_cluster',
+            'btn_stop_validation', 'btn_stop_evaluation')]
+        relocate_progress(scope, self, [button for button in stops if isinstance(button, QPushButton)])
         for button in scope.findChildren(QWidget):
             role = button.property('fileActionRole')
             if role not in ('input', 'output') or button.property('topFileActionBound'):
@@ -645,6 +742,7 @@ class DataControlsSwitcher(QWidget):
 
     def add_controls(self, task, controls):
         controls.setProperty("headerMounted", True)
+        controls.progress_anchor = self
         self.stack.addWidget(controls)
         self.selector.addItem(dict(TASKS)[task], task)
 

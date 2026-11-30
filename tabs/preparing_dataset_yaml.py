@@ -927,6 +927,9 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         self.generator_thread.log_signal.connect(self.log)
         self.generator_thread.progress_signal.connect(self.update_progress)
         self.generator_thread.finished_signal.connect(self.on_generation_finished)
+        from ui.operation_progress import track_task
+        self.progress_bar.setRange(0, 0)
+        track_task(self, self.generator_thread, 'Создание датасета', bar=self.progress_bar, cancel=self.generator_thread.cancel)
         self.generator_thread.start()
 
     def _set_generate_button_active(self, active):
@@ -948,6 +951,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
             self.cancel_btn.setEnabled(False)
 
     def update_progress(self, current, total):
+        self.progress_bar.setRange(0, 100 if total else 0)
         if total > 0:
             percent = int(current / total * 100)
             self.progress_bar.setValue(percent)

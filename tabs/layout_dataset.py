@@ -11,6 +11,7 @@ from runtime_torch import prepare_windows_torch
 prepare_windows_torch()
 
 import os
+from concurrent.futures import CancelledError
 import sys
 import traceback
 from pathlib import Path
@@ -21,7 +22,7 @@ from ui.workspace_ui import set_panel_visible
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog, QSpinBox, QVBoxLayout
+from PyQt5.QtWidgets import QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QSpinBox, QVBoxLayout
 
 from ui import dataset_source as source_dialogs
 from ui.image_view import numpy_to_qpixmap, set_fill_color_button_preview
@@ -1050,7 +1051,8 @@ class Labeler(QMainWindow):
         if not path:
             return
         try:
-            self.auto_model = YOLO(path)
+            from ui.operation_progress import run_background_sync
+            self.auto_model = run_background_sync(self, lambda cancel: YOLO(path), 'Загрузка YOLO для авторазметки')
             from ui.DL_predict_settings import apply_yolo_export_metadata
             apply_yolo_export_metadata(self.auto_model.neuro_metadata, self.auto_conf_spin, self.auto_iou_spin, self.auto_imgsz_spin)
             self.auto_model_edit.setText(path)
@@ -1066,6 +1068,9 @@ class Labeler(QMainWindow):
 
             if not self.image_paths:
                 self.log("[Auto-label] Изображения ещё не загружены.")
+        except CancelledError:
+            self.log("[Auto-label] Загрузка модели отменена.")
+            return
         except Exception as e:
             self.auto_model = None
             self.auto_model_edit.clear()
@@ -1403,7 +1408,8 @@ class Labeler(QMainWindow):
         if reply != QMessageBox.Yes:
             return
 
-        progress = QProgressDialog("Авторазметка...", "Отмена", 0, total, self)
+        from ui.operation_progress import ToolbarProgress
+        progress = ToolbarProgress("Авторазметка YOLO", "Отмена", 0, total, self, process_events=True)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
         progress.setValue(0)

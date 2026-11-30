@@ -546,6 +546,9 @@ class TaskAnnotationWidget(QWidget):
     def run_job(self, label, compute, accept):
         self.cancel_job()
         worker = BackgroundTask(compute)
+        from ui.operation_progress import track_task
+        track_task(self, worker, label, bar=self.bar,
+                   cancel=lambda: self.cancel_job() if self.job is worker else worker.cancel())
         self.job = worker
         self.setEnabled(True)
         self.cancel.setEnabled(True)
@@ -1565,6 +1568,8 @@ class AnnotationTaskModes(QWidget):
         self.controls.add_controls("objects", owner.nav_widget)
         self.controls.add_controls("pose", self.pose.nav)
         self.controls.add_controls("classify", self.classify.nav)
+        from ui.operation_progress import share_progress
+        share_progress(owner, [owner.nav_widget, self.pose.nav, self.classify.nav])
         self.controls.current_changed.connect(self.stack.setCurrentIndex)
         owner.nav_widget.collect_file_actions(geometry)
         owner.setCentralWidget(self)

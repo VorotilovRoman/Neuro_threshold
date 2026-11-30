@@ -33,6 +33,9 @@ class EvaluationController(QObject):
         self.cancel = Event()
         revision = self.owner._evaluation_revision
         cancel = self.cancel
+        from ui.operation_progress import progress_hub
+        self._hub = progress_hub(self.owner)
+        self._token = self._hub.begin('Загрузка отчётов' if task == 'load' else 'Сравнение методов с эталоном', self.stop)
         last = 0.0
 
         def progress(done, total, name):
@@ -84,10 +87,12 @@ class EvaluationController(QObject):
 
     def _progress(self, task, done, total, name, revision):
         if not self.closed and revision == self.owner._evaluation_revision:
+            self._hub.update(self._token, done, total, name)
             self.owner._on_job_progress(task, done, total, name)
 
     def _finished(self, task, result, error, revision):
         self.busy = False
+        self._hub.finish(self._token)
         self.task = None
         if self.closed:
             return
@@ -100,5 +105,7 @@ class EvaluationController(QObject):
 
     def close(self):
         self.closed = True
+        if hasattr(self, '_token'):
+            self._hub.finish(self._token)
         self.cancel.set()
         self.executor.shutdown(wait=False, cancel_futures=True)

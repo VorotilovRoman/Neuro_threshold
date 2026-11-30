@@ -235,6 +235,9 @@ class ModelExportWidget(QWidget):
         self.progress.setRange(0, 0)
         self.status.setText("Проверка и загрузка модели…" if self.operation == 'inspect' else "Экспорт и проверка модели…")
         self._controls()
+        from ui.operation_progress import track_task
+        track_task(self, process, 'Проверка модели' if self.operation == 'inspect' else 'Экспорт модели',
+                   bar=self.progress, cancel=lambda: self.cancel() if self.process is process else None)
         process.start(sys.executable, ['-m', 'utils_new.import_export.model_export',
                                       '--request', str(directory / 'request.json'),
                                       '--result', str(directory / 'result.json')])

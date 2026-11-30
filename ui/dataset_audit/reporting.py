@@ -2,6 +2,8 @@
 
 import os
 import shutil
+from concurrent.futures import CancelledError
+from PyQt5.QtCore import Qt
 
 import numpy as np
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
@@ -12,12 +14,26 @@ from ui.dataset_audit.lifecycle import stale
 
 class DatasetReportController:
     def _save_figures_for_report(self, assets_dir, sections=None, report_dir=None):
+        from ui.operation_progress import ToolbarProgress
+        progress = ToolbarProgress('Подготовка файлов отчёта', 'Остановить', 0, 0,
+                                   self, process_events=True)
+        progress.setWindowModality(Qt.WindowModal)
+        try:
+            return self._save_report_assets(assets_dir, sections, report_dir, progress)
+        finally:
+            progress.close()
+
+    def _save_report_assets(self, assets_dir, sections, report_dir, progress):
         sections = sections or {}
         rel = {}
         base_abs = os.path.abspath(assets_dir)
         parent_dir = os.path.abspath(report_dir) if report_dir else os.path.dirname(base_abs)
 
         def _save_fig(fig, name):
+            progress.setLabelText('Подготовка отчёта: ' + name)
+            progress.setValue(0)
+            if progress.wasCanceled():
+                raise CancelledError()
             try:
                 path = os.path.join(base_abs, name)
                 fig.savefig(path, dpi=110, bbox_inches="tight")
@@ -29,6 +45,10 @@ class DatasetReportController:
                 return None
 
         def _copy_file(src, name, key):
+            progress.setLabelText('Подготовка отчёта: ' + name)
+            progress.setValue(0)
+            if progress.wasCanceled():
+                raise CancelledError()
             try:
                 dst = os.path.join(base_abs, name)
                 shutil.copy2(src, dst)
@@ -132,7 +152,13 @@ class DatasetReportController:
         }
 
         self._audit_log(f"Сохранение картинок в {assets_dir}", tag="REPORT")
-        images = self._save_figures_for_report(assets_dir, sections, os.path.dirname(os.path.abspath(save_path)))
+        try:
+            images = self._save_figures_for_report(assets_dir, sections, os.path.dirname(os.path.abspath(save_path)))
+        except CancelledError:
+            shutil.rmtree(assets_dir, ignore_errors=True)
+            self._pending_report_assets = None
+            self._audit_log('Создание отчёта отменено; прежние файлы сохранены.', tag='REPORT')
+            return
         self._audit_log(f"Файлы для отчёта: {sorted(images.keys())}", tag="REPORT")
 
         data = self._collect_report_data()

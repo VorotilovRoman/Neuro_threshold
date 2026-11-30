@@ -233,6 +233,7 @@ class YoloTrainWindow(QMainWindow):
                     try:
                         percent, epoch, total = map(int, parts[1:4])
                         bar = self.yolo_train_widget.progress_bar
+                        bar.setRange(0, 100)
                         bar.setValue(percent)
                         bar.setFormat(
                             f"Обучение YOLO: {percent}% ({epoch}/{total} эпох)"
@@ -805,6 +806,12 @@ class YoloTrainWindow(QMainWindow):
         self._worker_artifacts[kind] = (temporary, stop)
         self._training_decoders[kind] = LineDecoder()
         self._training_stop_requested.discard(kind)
+        from ui.operation_progress import track_task
+        process_attr, widget_name, label = self._training_parts(kind)
+        bar = getattr(self, widget_name).progress_bar
+        bar.setRange(0, 0)
+        track_task(self, process, 'Обучение ' + label, bar=bar,
+                   cancel=lambda: self._request_training_stop(kind) if getattr(self, process_attr, None) is process else None)
         process.start(
             sys.executable, worker_arguments(kind, params_file=config, stop_file=stop)
         )

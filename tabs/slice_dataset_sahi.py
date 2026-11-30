@@ -21,10 +21,12 @@ import traceback
 from copy import deepcopy
 from pathlib import Path
 from contextlib import redirect_stdout
+from concurrent.futures import CancelledError
+from ui.segmentation.jobs import BackgroundTask
 
 from ui.workspace_ui import set_panel_visible
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QShortcut
 
@@ -67,7 +69,7 @@ def yolo_labels_to_coco_annotations(label_path, img_w, img_h,
 # Нарезка
 # ==================================================================
 def slice_dataset(coco_json_path, image_dir, output_dir,
-                  slice_size=640, overlap=0.2, min_area_ratio=0.3):
+                  slice_size=640, overlap=0.2, min_area_ratio=0.3, *, cancel=None, progress=None):
     if not SAHI_AVAILABLE:
         raise RuntimeError("SAHI не установлен. pip install sahi")
 
@@ -76,27 +78,57 @@ def slice_dataset(coco_json_path, image_dir, output_dir,
     print(f"   тайл: {slice_size}×{slice_size}, "
           f"overlap={overlap:.0%}, min_area_ratio={min_area_ratio}")
 
-    try:
-        coco_dict, output_coco_path = slice_coco(
-            coco_annotation_file_path=coco_json_path,
-            image_dir=image_dir or '',
-            output_coco_annotation_file_name="sliced_coco.json",
-            output_dir=output_dir,
-            slice_height=slice_size,
-            slice_width=slice_size,
-            overlap_height_ratio=overlap,
-            overlap_width_ratio=overlap,
-            min_area_ratio=min_area_ratio,
-            ignore_negative_samples=False,
-            verbose=False,
-        )
-    except TypeError:
-        coco_dict, output_coco_path = slice_coco(
-            coco_json_path, image_dir or '', "sliced_coco.json", output_dir,
-            slice_height=slice_size, slice_width=slice_size,
-            overlap_height_ratio=overlap, overlap_width_ratio=overlap,
-            min_area_ratio=min_area_ratio, verbose=False,
-        )
+    if cancel is not None:
+        from sahi.slicing import slice_image
+        from sahi.utils.coco import Coco, create_coco_dict
+        from shapely.errors import TopologicalError
+        with open(coco_json_path, encoding='utf-8-sig') as stream:
+            source = json.load(stream)
+        images = Coco.from_coco_dict_or_path(source).images
+        slices = []
+        for index, image in enumerate(images):
+            if cancel():
+                raise CancelledError('Нарезка отменена.')
+            try:
+                result = slice_image(
+                    image=os.path.join(image_dir or '', image.file_name),
+                    coco_annotation_list=image.annotations,
+                    output_file_name=f'{Path(image.file_name).stem}_{index}',
+                    output_dir=output_dir, slice_height=slice_size, slice_width=slice_size,
+                    overlap_height_ratio=overlap, overlap_width_ratio=overlap,
+                    min_area_ratio=min_area_ratio, verbose=False)
+                slices.extend(result.coco_images)
+            except TopologicalError:
+                print(f'Некорректная геометрия, снимок пропущен: {image.file_name}')
+            if cancel():
+                raise CancelledError('Нарезка отменена.')
+            if progress:
+                progress(index + 1, len(images))
+        coco_dict = create_coco_dict(slices, source['categories'], ignore_negative_samples=False)
+        output_coco_path = os.path.join(output_dir, 'sliced_coco.json_coco.json')
+        write_json_atomic(output_coco_path, coco_dict)
+    else:
+        try:
+            coco_dict, output_coco_path = slice_coco(
+                coco_annotation_file_path=coco_json_path,
+                image_dir=image_dir or '',
+                output_coco_annotation_file_name="sliced_coco.json",
+                output_dir=output_dir,
+                slice_height=slice_size,
+                slice_width=slice_size,
+                overlap_height_ratio=overlap,
+                overlap_width_ratio=overlap,
+                min_area_ratio=min_area_ratio,
+                ignore_negative_samples=False,
+                verbose=False,
+            )
+        except TypeError:
+            coco_dict, output_coco_path = slice_coco(
+                coco_json_path, image_dir or '', "sliced_coco.json", output_dir,
+                slice_height=slice_size, slice_width=slice_size,
+                overlap_height_ratio=overlap, overlap_width_ratio=overlap,
+                min_area_ratio=min_area_ratio, verbose=False,
+            )
 
     with open(coco_json_path, encoding='utf-8-sig') as stream:
         source_images = json.load(stream)['images']
@@ -294,7 +326,7 @@ def visualize_samples(coco_json_path, output_dir, n=3):
 # ==================================================================
 # Worker
 # ==================================================================
-class SliceWorker(QThread):
+class SliceWorker(BackgroundTask):
     log_signal = pyqtSignal(str)
     progress_signal = pyqtSignal(int, str)
     finished_signal = pyqtSignal(bool, str)
@@ -306,13 +338,20 @@ class SliceWorker(QThread):
     def run(self):
         try:
             self._pipeline()
-            self.finished_signal.emit(True, "Готово")
+            self.publish(self.finished_signal, True, "Готово")
+        except CancelledError:
+            self.publish(self.finished_signal, False, "Операция отменена")
         except Exception as e:
             self.log_signal.emit(f"❌ Ошибка: {e}")
             self.log_signal.emit(traceback.format_exc())
-            self.finished_signal.emit(False, str(e))
+            self.publish(self.finished_signal, False, str(e))
+
+    def _check_cancel(self):
+        if self.cancelled:
+            raise CancelledError()
 
     def _pipeline(self):
+        self._check_cancel()
         destination = Path(self.params['out']).resolve()
         if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
             raise FileExistsError('Для экспорта SAHI выберите пустую папку')
@@ -324,6 +363,7 @@ class SliceWorker(QThread):
             self.params = dict(original, out=str(stage))
             try:
                 self._pipeline_staged()
+                self._check_cancel()
                 if destination.exists():
                     destination.rmdir()
                 os.replace(stage, destination)
@@ -365,20 +405,25 @@ class SliceWorker(QThread):
                 slice_size=p['slice_size'],
                 overlap=p['overlap'],
                 min_area_ratio=p['min_area_ratio'],
+                cancel=lambda: self.cancelled,
+                progress=lambda done, total: self.progress_signal.emit(
+                    round(100 * done / total), f'Нарезка снимков: {done}/{total}'),
             )
+            self._check_cancel()
             if not coco_dict.get('images'):
                 raise RuntimeError("После нарезки не осталось изображений.")
 
             if p['keep_negative'] < 1.0:
-                self.progress_signal.emit(30, "Субдискретизация фона...")
+                self.progress_signal.emit(-1, "Субдискретизация фона...")
                 coco_dict = subsample_negative_tiles(
                     coco_dict=coco_dict, image_dir=p['out'],
                     keep_ratio=p['keep_negative'], seed=p['seed'])
 
+            self._check_cancel()
             if not coco_dict.get('images'):
                 raise ValueError('После отбора фоновых тайлов датасет пуст')
 
-            self.progress_signal.emit(50, "Разделение и перемещение...")
+            self.progress_signal.emit(-1, "Разделение и перемещение...")
             final_dict, final_json = split_and_move(
                 coco_dict=coco_dict, output_dir=p['out'],
                 train_ratio=p['split'], seed=p['seed'],
@@ -396,7 +441,8 @@ class SliceWorker(QThread):
                         self.log_signal.emit(f"⚠️ {e}")
 
             if p['format'] in ('yolo', 'both'):
-                self.progress_signal.emit(70, "Конвертация в YOLO...")
+                self._check_cancel()
+                self.progress_signal.emit(-1, "Конвертация в YOLO...")
                 cats = sorted(final_dict.get('categories', []),
                               key=lambda c: c['id'])
                 class_names = [c.get('name', str(c['id'])) for c in cats]
@@ -430,7 +476,8 @@ class SliceWorker(QThread):
                     channels=p['channels'])
 
             if p['visualize'] > 0:
-                self.progress_signal.emit(85, "Визуализация...")
+                self._check_cancel()
+                self.progress_signal.emit(-1, "Визуализация...")
                 visualize_samples(final_json, p['out'], n=p['visualize'])
 
         self.progress_signal.emit(100, "Готово")
@@ -522,6 +569,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.update_generate_button_state()
 
     def closeEvent(self, event):
+        if self.worker is not None:
+            self.worker.close()
         if self._temp_coco_path and os.path.exists(self._temp_coco_path):
             try:
                 os.remove(self._temp_coco_path)
@@ -532,6 +581,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
     def _show_indeterminate(self, msg):
         try:
             self.progress_bar.setRange(0, 0)
+            self.progress_bar.setFormat(msg + (" · %p%" if percent >= 0 else ""))
             self.status_label.setText(msg)
         except Exception:
             pass
@@ -728,6 +778,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             self.worker.log_signal.connect(self._on_log)
             self.worker.progress_signal.connect(self._on_progress)
             self.worker.finished_signal.connect(self._on_finished)
+            from ui.operation_progress import track_task
+            track_task(self, self.worker, "Нарезка SAHI", bar=self.progress_bar, cancel=self.worker.cancel)
             self.worker.start()
             self.update_generate_button_state()
         dataset_tasks(self).start('sahi-source', CocoPairsJob, list(self.pairs), names, self.input_format,
@@ -746,11 +798,17 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             else:
                 self.progress_bar.setRange(0, 100)
                 self.progress_bar.setValue(percent)
+            self.progress_bar.setFormat(msg + (" · %p%" if percent >= 0 else ""))
             self.status_label.setText(msg)
         except Exception:
             pass
 
     def _on_finished(self, ok, msg):
+        if self.worker is not None and self.worker.cancelled:
+            self.progress_bar.setRange(0, 100)
+            self.update_generate_button_state()
+            self.status_label.setText("Нарезка отменена. Датасет не опубликован.")
+            return
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if ok else 0)
         self.update_generate_button_state()

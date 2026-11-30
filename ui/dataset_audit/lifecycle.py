@@ -37,6 +37,9 @@ def serialized_scan(function):
             getattr(owner, name, None)
             for name in ("btn_stop_quality", "btn_stop_duplicates", "btn_stop_heatmap")
         }
+        stops.update(widget for widget in controls if any(
+            ancestor.objectName() == 'operationProgress'
+            for ancestor in _ancestors(widget)))
         previous = [
             (widget, widget.isEnabled()) for widget in controls if widget not in stops
         ]
@@ -69,6 +72,12 @@ def serialized_scan(function):
                 QTimer.singleShot(0, owner.window().close)
 
     return run
+
+
+def _ancestors(widget):
+    while widget is not None:
+        yield widget
+        widget = widget.parentWidget()
 
 
 def stale(owner, result=None):

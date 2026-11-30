@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QPixmap
-from PyQt5.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ui.dataset_audit.page_helpers import TrainingImageLabel
 from utils_new.dataset_audit.objects import load_pair_annotations
@@ -257,7 +257,8 @@ class DatasetDuplicatesController:
 
         self._audit_log(f"[DUP] Открытие окна группы #{group_num} ({n} пар)", tag="DUP")
 
-        prog = QProgressDialog(f"Подготовка {n} изображений…", "Отмена", 0, n, self)
+        from ui.operation_progress import ToolbarProgress
+        prog = ToolbarProgress(f"Просмотр группы: {n} снимков", "Отмена", 0, n, self, process_events=True)
         prog.setWindowTitle("Группа дубликатов")
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(300)
@@ -358,6 +359,7 @@ class DatasetDuplicatesController:
                 rendered.append((idx, img_path, lbl_path, None, f"кодирование: {e}"))
 
         prog.setValue(n)
+        prog.close()
 
         if not rendered:
             if cancelled:

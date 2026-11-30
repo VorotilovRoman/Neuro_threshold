@@ -170,6 +170,7 @@ class SamPanel(QWidget):
         self.progress.setVisible(False)
         layout.addWidget(self.progress)
         self.cancel = QPushButton("Отменить вычисление")
+        self.cancel.setProperty('operationStop', True)
         self.cancel.setEnabled(False)
         self.cancel.setVisible(False)
         layout.addWidget(self.cancel)

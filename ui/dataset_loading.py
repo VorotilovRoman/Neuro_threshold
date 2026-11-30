@@ -70,11 +70,16 @@ class DatasetTasks(QObject):
         bar.setFormat(f"0/{count} (%p%)" if count else "%p%")
         cancel.setEnabled(True)
         cancel.setText("Отменить")
-        row.show()
-        self.owner.statusBar().show()
+        row.hide()
+        from ui.operation_progress import track_task, conceal_source
+        if not conceal_source(bar, self.owner):
+            row.show()
+            self.owner.statusBar().show()
         worker.progress.connect(self._progress)
         worker.log_signal.connect(self._log)
         worker.finished_signal.connect(self._finished)
+        track_task(self.owner, worker, label, bar=bar, cancel=worker.cancel,
+                   priority=0 if key in ('frame', 'inspect', 'filters', 'validation') else 5)
         worker.start()
         return worker
 
@@ -133,6 +138,8 @@ class DatasetTasks(QObject):
             ):
                 cancel.setText("Повторить")
                 cancel.setEnabled(True)
+                row.show()
+                self.owner.statusBar().show()
             self.settled.emit(key)
 
     def cancel(self, key):

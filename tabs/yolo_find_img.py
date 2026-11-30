@@ -428,6 +428,8 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
 
         worker.result_ready.connect(accept)
         worker.failed.connect(failed)
+        from ui.operation_progress import track_task
+        track_task(self, worker, "Чтение классов YOLO", priority=2)
         worker.start()
 
     def on_model_path_changed(self, model_path):
@@ -585,6 +587,9 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
         self.scan_thread.file_done.connect(self.on_file_done)
         self.scan_thread.results_ready.connect(self.on_scan_finished)
         self._set_scan_controls(True)
+        self.progress_bar.setRange(0, 0)
+        from ui.operation_progress import track_task
+        track_task(self, self.scan_thread, "Поиск снимков YOLO", bar=self.progress_bar, cancel=self.scan_thread.cancel)
         self.scan_thread.start()
 
     def stop_scan(self):
@@ -606,6 +611,7 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
         if not self._accept_scan():
             return
         percent = int(current / total * 100) if total > 0 else 0
+        self.progress_bar.setRange(0, 100 if total else 0)
         self.progress_bar.setValue(percent)
         self.progress_bar.setFormat(f"Сканирование: {percent}% ({current}/{total})")
 
@@ -670,6 +676,8 @@ class FindImagesWindow(QMainWindow, setup_yolo_find_img_ui):
         worker.result_ready.connect(accept)
         worker.failed.connect(failed)
         worker.settled.connect(settled)
+        from ui.operation_progress import track_task
+        track_task(self, worker, "Миниатюры снимков", priority=-1)
         worker.start(self._thumb_executor)
 
     def on_scan_finished(self, result_files):

@@ -9,13 +9,13 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 from utils_new.autoreseach_utils.search_space import combination_count
 from utils_new.autoreseach_utils.search import run_search
+from ui.operation_progress import ToolbarProgress
 
 
 class AutoResearchPanel(QWidget):
@@ -83,9 +83,13 @@ class SearchController(QObject):
             return
         self.busy = True
         self.cancel = Event()
+        self._controls_enabled = owner.controls_panel.isEnabled()
+        owner.controls_panel.setEnabled(False)
+        self._data_enabled = owner.nav_widget._data_enabled
+        owner.nav_widget.set_data_enabled(False)
         self._pending = owner.update_timer.isActive()
         owner.update_timer.stop()
-        self.dialog = QProgressDialog("Автоподбор…", "Отмена", 0, 1000, owner)
+        self.dialog = ToolbarProgress("Автоподбор…", "Отмена", 0, 1000, owner)
         self.dialog.setWindowModality(Qt.WindowModal)
         self.dialog.setAutoClose(False)
         self.dialog.setAutoReset(False)
@@ -128,7 +132,8 @@ class SearchController(QObject):
     def _progress(self, done, total, name):
         if self.closed or not self.busy:
             return
-        self.dialog.setValue(round(done * 1000 / total))
+        self.dialog.setRange(0, 1000 if total else 0)
+        self.dialog.setValue(round(done * 1000 / total) if total else 0)
         self.dialog.setLabelText(f"{name}: {done}/{total}")
 
     def _finished(self, result, error):
@@ -138,6 +143,8 @@ class SearchController(QObject):
         self.dialog.close()
         self.dialog.deleteLater()
         self.dialog = None
+        self.owner.controls_panel.setEnabled(self._controls_enabled)
+        self.owner.nav_widget.set_data_enabled(self._data_enabled)
         if error:
             QMessageBox.critical(self.owner, "Автоподбор", str(error))
         else:
@@ -153,4 +160,6 @@ class SearchController(QObject):
     def close(self):
         self.closed = True
         self.cancel.set()
+        if self.dialog is not None:
+            self.dialog.close()
         self.executor.shutdown(wait=False, cancel_futures=True)

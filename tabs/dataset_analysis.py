@@ -179,6 +179,10 @@ class DatasetAnalysisWindow(
 
     def _start_audit_worker(self, worker):
         worker.revision = self._dataset_revision
+        from ui.operation_progress import track_task
+        labels = {'LossInspectionWorker': 'Аудит моделью', 'EmbeddingClusterWorker': 'Кластеризация снимков',
+                  'ReportWorker': 'Создание отчёта', 'YoloValidationWorker': 'Валидация YOLO'}
+        track_task(self, worker, labels.get(type(worker).__name__, 'Анализ датасета'))
         worker.start()
 
     def shutdown_audit(self):

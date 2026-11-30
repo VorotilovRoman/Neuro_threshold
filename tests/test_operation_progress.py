@@ -1,0 +1,251 @@
+"""The common toolbar must show real operations and stop only the selected job."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS') == '1', 'opt-in Qt')
+class OperationProgressGUI(unittest.TestCase):
+    def gui(self, body):
+        header = '''
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
+from PyQt5.QtCore import QCoreApplication,QElapsedTimer,QEvent,QProcess,QTimer,Qt
+from PyQt5.QtWidgets import QApplication,QAbstractButton,QMainWindow,QMessageBox,QProgressBar,QPushButton,QVBoxLayout,QWidget
+from PyQt5.QtTest import QTest
+from ui.data_controls import DataControlsWidget
+from ui.operation_progress import progress_hub,track_task,ToolbarProgress
+from ui.segmentation.jobs import BackgroundTask
+app=QApplication([])
+def wait(predicate):
+ timer=QElapsedTimer();timer.start()
+ while not predicate() and timer.elapsed()<12000:QTest.qWait(10)
+ assert predicate(),'timed out'
+def close(widget):
+ widget.close();widget.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+'''
+        result = subprocess.run([sys.executable, '-c', header + body], cwd=ROOT,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_parallel_selection_busy_percentage_and_late_completion(self):
+        self.gui('''
+root=QWidget();layout=QVBoxLayout(root);controls=DataControlsWidget();layout.addWidget(controls)
+root.resize(1600,80);root.show();app.processEvents();hub=controls.operations;stops=[]
+background=hub.begin('Фоновая проверка',lambda:stops.append('background'),priority=-1)
+foreground=hub.begin('Анализ датасета',lambda:stops.append('foreground'))
+hub.update(foreground,3,8);QTest.qWait(30);view=controls.progress_view
+assert view.isVisible() and view.bar.maximum()==1000 and view.bar.value()==375
+assert '38%' in view.caption.text() and view.chooser.isVisible()
+assert view.stop_button.x()>view.bar.x()+view.bar.width()
+view.stop_button.click();assert stops==['foreground'] and not view.stop_button.isEnabled()
+assert foreground in hub.operations and background in hub.operations
+hub.select(background);QTest.qWait(20)
+assert view.bar.maximum()==0 and view.bar.minimum()==0 and view.stop_button.isEnabled()
+view.stop_button.click();assert stops==['foreground','background']
+hub.finish(foreground);hub.finish(background)
+new=hub.begin('Новая операция',lambda:None);hub.finish(foreground);app.processEvents()
+assert hub.current==new and view.isVisible() and view.bar.maximum()==0
+hub.finish(new);QTest.qWait(20);assert view.isHidden() and controls.progress_row.isHidden()
+close(root)
+''')
+
+    def test_every_tab_centres_progress_without_covering_file_actions_or_duplicate_bars(self):
+        self.gui('''
+from main import ImagePlayer
+from main_ui import ALL_TABS
+from ui.operation_progress import relocate_progress
+window=ImagePlayer(ALL_TABS);window.resize(1600,1000);window.show();app.processEvents()
+seen=0
+for width in (1280,1600,1920):
+ window.resize(width,1000);app.processEvents()
+ for index,owner in enumerate(window._tab_widgets):
+  window.tab_widget.setCurrentIndex(index);app.processEvents()
+  controls=owner.findChildren(DataControlsWidget)
+  for toolbar in controls:
+   if not toolbar.isVisible():continue
+   QTest.qWait(10);idle_height=toolbar.height()
+   hub=toolbar.operations;token=hub.begin('Проверка качества',lambda:None);hub.update(token,1,4)
+   QTest.qWait(30);view=toolbar.progress_view
+   assert view.isVisible() and view.stop_button.isEnabled()
+   anchor=getattr(toolbar,'progress_anchor',toolbar)
+   assert abs(view.mapToGlobal(view.rect().center()).x()-anchor.mapToGlobal(anchor.rect().center()).x())<=1
+   assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight()))
+   assert all(bar.objectName()=='activeOperationProgress' for bar in owner.findChildren(QProgressBar) if bar.isVisible())
+   for button in toolbar.findChildren(QAbstractButton):
+    if button.isVisible() and button.property('fileActionRole'):
+     a=button.geometry();a.moveTopLeft(button.mapTo(toolbar,button.rect().topLeft()))
+     b=view.geometry();b.moveTopLeft(view.mapTo(toolbar,view.rect().topLeft()))
+     assert not a.intersects(b),(type(owner).__name__,button.text())
+   hub.finish(token);QTest.qWait(20)
+   assert view.isHidden() and toolbar.height()<=idle_height+1,(type(owner).__name__,idle_height,toolbar.height())
+   seen+=1
+  if hasattr(owner,'task_modes'):
+   for task in range(3):
+    owner.task_modes.selector.setCurrentIndex(task);app.processEvents()
+    toolbar=owner.task_modes.controls.stack.currentWidget();token=toolbar.operations.begin('Чтение снимка',lambda:None)
+    QTest.qWait(20);assert toolbar.progress_view.isVisible() and toolbar.progress_view.bar.isVisible()
+    toolbar.operations.finish(token)
+assert seen>=48,seen
+# Training-family headers show the same active job even after switching families.
+training=next(o for o in window._tab_widgets if hasattr(o,'file_controls'))
+window.tab_widget.setCurrentWidget(training);hub=training._operation_hub
+token=hub.begin('Обучение YOLO',lambda:None)
+for family in range(training.file_controls.count()):
+ training.tab_widget.setCurrentIndex(family);QTest.qWait(30)
+ assert training.file_controls.currentWidget().operations is hub
+ assert training.file_controls.currentWidget().progress_view.isVisible()
+ assert training.file_controls.currentWidget().progress_view.bar.isVisible()
+hub.finish(token);close(window)
+''')
+
+    def test_real_workers_keep_other_jobs_alive_and_shutdown_ignores_late_signals(self):
+        self.gui('''
+root=QMainWindow();controls=DataControlsWidget();root.setCentralWidget(controls);root.show()
+started=Event();release=Event();accepted=[]
+def compute(cancel):
+ started.set();release.wait(5)
+ return 'stale' if cancel.is_set() else 'accepted'
+worker=BackgroundTask(compute);worker.result_ready.connect(accepted.append)
+first=track_task(controls,worker,'Долгая загрузка');worker.start();wait(started.is_set)
+second=controls.operations.begin('Независимая проверка',lambda:None)
+controls.operations.select(first);controls.progress_view.stop_button.click()
+assert controls.operations.operations[first]['stopping'] and worker.cancelled
+assert first in controls.operations.operations and second in controls.operations.operations
+release.set();wait(lambda:first not in controls.operations.operations)
+assert not accepted and controls.operations.current==second
+controls.operations.finish(second)
+# A detached task suppresses its domain signals, but the toolbar must settle too.
+started.clear();release.clear();worker2=BackgroundTask(compute)
+token=track_task(controls,worker2,'Отсоединённая загрузка');worker2.start();wait(started.is_set)
+worker2.close();release.set();wait(lambda:token not in controls.operations.operations)
+close(root)
+''')
+
+    def test_failed_process_start_clears_animation_and_allows_retry(self):
+        self.gui('''
+root=QMainWindow();controls=DataControlsWidget();root.setCentralWidget(controls);root.show()
+for _ in range(2):
+ process=QProcess(root);track_task(controls,process,'Экспорт модели',cancel=process.kill)
+ process.start('/path/that/does/not/exist/neuro-worker')
+ wait(lambda:not controls.operations.operations)
+ assert controls.progress_view.isHidden()
+close(root)
+''')
+
+    def test_synchronous_guard_keeps_central_stop_and_restores_controls(self):
+        self.gui('''
+root=QMainWindow();controls=DataControlsWidget();root.setCentralWidget(controls);root.resize(1600,100);root.show()
+root.dataset_source=controls
+progress=ToolbarProgress('Экспорт', 'Остановить',0,10,root,process_events=True)
+progress.setWindowModality(Qt.WindowModal);progress.setValue(2)
+assert not controls.button('images').isEnabled() and controls.progress_view.stop_button.isEnabled()
+controls.progress_view.stop_button.click();assert progress.wasCanceled()
+progress.close();QTest.qWait(20)
+assert controls.button('images').isEnabled() and not controls.operations.operations
+progress2=ToolbarProgress('Чтение', 'Остановить',0,0,root,process_events=True)
+root.close();assert root.isVisible() and progress2.wasCanceled()
+progress2.close();QTest.qWait(30);assert not root.isVisible()
+close(root)
+''')
+
+    def test_stopping_segmentation_does_not_immediately_restart_it(self):
+        self.gui('''
+from tabs.interactive_methods import InteractiveMethodsWindow
+w=InteractiveMethodsWindow();w.show();started=Event();release=Event();accepted=[]
+def compute(cancel):started.set();release.wait(5);return 1
+with patch.object(w,'schedule_update') as reschedule:
+ assert w.jobs.start('Интерактивная сегментация',compute,accepted.append)
+ wait(started.is_set);w.nav_widget.progress_view.stop_button.click();release.set()
+ wait(lambda:not w.jobs.busy)
+ assert not accepted and not reschedule.called and not w.nav_widget.operations.operations
+close(w)
+''')
+
+    def test_training_protocol_switches_from_animation_to_percentage_and_stops_cooperatively(self):
+        self.gui('''
+import sys
+from tabs.deep_learning_training import YoloTrainWindow
+window=YoloTrainWindow();window.show();hub=window._operation_hub
+process=QProcess(window);window.train_process=process
+process.readyReadStandardOutput.connect(window._on_yolo_output)
+process.finished.connect(lambda *_:window._cleanup_worker('yolo'))
+def args(kind,params_file,stop_file):
+ code="import time;from pathlib import Path;print('PROGRESS:50:1:2',flush=True);p=Path("+repr(str(stop_file))+");\\nwhile not p.exists():time.sleep(.01)"
+ return ['-u','-c',code]
+with patch('tabs.deep_learning_training.worker_arguments',side_effect=args):
+ window._start_worker('yolo',process,{})
+ wait(lambda:window.yolo_train_widget.progress_bar.value()==50)
+ QTest.qWait(120);assert hub.operations[hub.current]['total']==100
+ assert window.file_controls.currentWidget().progress_view.bar.value()==500
+ window.tab_widget.setCurrentIndex(4);QTest.qWait(30)
+ view=window.file_controls.currentWidget().progress_view
+ assert view.isVisible() and '50%' in view.caption.text()
+ view.stop_button.click();wait(lambda:process.state()==QProcess.NotRunning)
+ wait(lambda:not hub.operations)
+window.train_process=None;close(window)
+''')
+
+    def test_native_loading_keeps_heartbeat_and_discards_cancelled_result(self):
+        self.gui('''
+from concurrent.futures import CancelledError
+from threading import get_ident
+from ui.operation_progress import run_background_sync
+root=QMainWindow();root.dataset_source=DataControlsWidget();root.setCentralWidget(root.dataset_source);root.show()
+ticks=[];threads=[];timer=QTimer();timer.timeout.connect(lambda:ticks.append(1));timer.start(5)
+def compute(cancel):threads.append(get_ident());cancel.wait(2);return object()
+QTimer.singleShot(60,lambda:root.dataset_source.progress_view.stop_button.click())
+try:run_background_sync(root,compute,'Загрузка весов')
+except CancelledError:pass
+else:raise AssertionError('cancelled native result must not be applied')
+assert len(ticks)>=3 and threads[0]!=get_ident() and not root.dataset_source.operations.operations
+assert root.dataset_source.button('images').isEnabled()
+# Inherited disabled states must not turn into permanently disabled children.
+container=QWidget(root);button=QPushButton(container);container.setEnabled(False)
+assert not button.testAttribute(Qt.WA_ForceDisabled)
+assert run_background_sync(root,lambda cancel:42,'Проверка')==42
+container.setEnabled(True);assert button.isEnabled()
+timer.stop();close(root)
+''')
+
+    def test_cancelling_obsolete_dataset_job_cannot_stop_its_replacement(self):
+        self.gui('''
+from ui.dataset_loading import dataset_tasks
+root=QMainWindow();root.dataset_source=DataControlsWidget();root.setCentralWidget(root.dataset_source);root.log=lambda text:None;root.show()
+entered={'old':Event(),'new':Event()};release=Event();cancelled=[];results=[]
+class Job:
+ def __init__(self,name):self.name=name;self.cancelled=False
+ def cancel(self):self.cancelled=True;cancelled.append(self.name)
+ def run(self):entered[self.name].set();release.wait(5);return {'name':self.name}
+tasks=dataset_tasks(root)
+tasks.start('load',Job,'old',label='Старый источник',finished=results.append);wait(entered['old'].is_set)
+tasks.start('load',Job,'new',label='Новый источник',finished=results.append);wait(entered['new'].is_set)
+hub=root.dataset_source.operations
+old=next(key for key,value in hub.operations.items() if value['label']=='Старый источник')
+hub.select(old);root.dataset_source.progress_view.stop_button.click()
+assert 'new' not in cancelled and tasks.jobs['load'][0].job.cancelled is False
+release.set();wait(lambda:not tasks.busy());wait(lambda:not hub.operations)
+assert [value['name'] for value in results]==['new']
+tasks.close();close(root)
+''')
+
+    def test_cancelled_domain_worker_settles_without_a_success_signal(self):
+        self.gui('''
+from PyQt5.QtCore import pyqtSignal
+root=QMainWindow();controls=DataControlsWidget();root.setCentralWidget(controls);root.show()
+started=Event()
+class Worker(BackgroundTask):
+ finished_signal=pyqtSignal(bool,str)
+ def run(self):started.set();self.cancel_event.wait(5)
+worker=Worker();token=track_task(controls,worker,'Инференс')
+worker.start();wait(started.is_set);controls.progress_view.stop_button.click()
+wait(lambda:token not in controls.operations.operations)
+assert worker.cancelled and not worker.closed and not worker.isRunning()
+close(root)
+''')

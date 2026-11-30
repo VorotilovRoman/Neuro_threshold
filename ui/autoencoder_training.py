@@ -332,6 +332,8 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         def failed(text):
             if self._source_job is job:self.source_info.setText('Ошибка источника: '+text)
         job.failed.connect(failed)
+        from ui.operation_progress import track_task
+        track_task(self, job, 'Проверка источников AE/VAE' if job is self._source_job else 'Чтение checkpoint AE/VAE')
         job.start()
 
     def _choose_checkpoint(self, resume):
@@ -394,6 +396,8 @@ class AutoencoderTrainWidget(BaseTrainWidget):
             self._checkpoint_error=text;self.checkpoint_info.setText('Ошибка весов: '+text)
         job.result_ready.connect(accepted);job.failed.connect(failed)
         job.settled.connect(lambda:self._checkpoint_settled(job))
+        from ui.operation_progress import track_task
+        track_task(self, job, 'Проверка источников AE/VAE' if job is self._source_job else 'Чтение checkpoint AE/VAE')
         job.start()
 
     def _checkpoint_settled(self, job):

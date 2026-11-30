@@ -25,6 +25,8 @@ class TaskController(QObject):
         )
         self._cancel = Event()
         self._request = None
+        self._progress_token = None
+        self._user_cancelled = False
         self.completed.connect(self._deliver, Qt.QueuedConnection)
 
     def key(self, frame_sensitive=True, dataset_sensitive=True):
@@ -49,6 +51,7 @@ class TaskController(QObject):
         if self.closed or self.busy:
             return False
         self.busy = True
+        self._user_cancelled = False
         self.owner._reported_error = None
         self._serial += 1
         serial = self._serial
@@ -68,6 +71,10 @@ class TaskController(QObject):
         progress = getattr(self.owner, "progress_bar", None)
         if progress is not None:
             progress.setRange(0, 0)
+        from ui.operation_progress import progress_hub
+        self._progress_hub = progress_hub(self.owner)
+        self._progress_token = self._progress_hub.begin(context,
+            lambda: self.stop() if self._serial == serial else cancel.set(), bar=progress)
 
         def run():
             if cancel.is_set():
@@ -95,6 +102,8 @@ class TaskController(QObject):
             return
         epoch, key, frame_sensitive, dataset_sensitive, accept, context = self._request
         self.busy = False
+        progress_token = self._progress_token
+        self._progress_token = None
         self._request = None
         self.owner.controls_panel.setEnabled(self._controls_enabled)
         progress = getattr(self.owner, "progress_bar", None)
@@ -114,7 +123,8 @@ class TaskController(QObject):
                         if self.owner.image_paths
                         else ResultStatus.NO_IMAGE,
                     )
-                self.owner.schedule_update()
+                if not self._user_cancelled:
+                    self.owner.schedule_update()
             elif error is not None:
                 errors.report(self.owner, context, error)
             else:
@@ -122,6 +132,7 @@ class TaskController(QObject):
         except Exception as exc:
             errors.report(self.owner, context, exc)
         finally:
+            self._progress_hub.finish(progress_token)
             self.settled.emit()
 
     def invalidate(self, *, data_only=False):
@@ -130,10 +141,18 @@ class TaskController(QObject):
         self._epoch += 1
         self._cancel.set()
 
+    def stop(self):
+        self._user_cancelled = True
+        self.owner.update_timer.stop()
+        self.invalidate()
+
     def close(self):
         if self.closed:
             return
         self.closed = True
+        if self._progress_token is not None:
+            self._progress_hub.finish(self._progress_token)
+            self._progress_token = None
         self.invalidate()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -228,6 +247,7 @@ class BackgroundTask(QObject):
         self.closed = True
         self.cancel()
         if self._future is not None:
-            self._future.cancel()
+            if self._future.cancel():
+                self._running = False
         if self._executor is not None and self._owns_executor:
             self._executor.shutdown(wait=False, cancel_futures=True)

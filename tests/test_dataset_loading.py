@@ -214,7 +214,9 @@ with TemporaryDirectory() as temporary,patch.object(pairs,'build_pair_display',s
  owner._apply_loaded_pairs([pair],0,'auto',class_names_from_yaml={0:'object'})
  until(started.is_set)
  assert owner.file_list.count()==1 and owner.btn_folder.isEnabled()
- assert not owner._dataset_ready() and owner._dataset_tasks.rows['inspect'][0].isVisible()
+ assert not owner._dataset_ready() and owner.dataset_source.operations.operations
+ assert owner.dataset_source.progress_view.isVisible()
+ assert not owner._dataset_tasks.rows['inspect'][0].isVisible()
  QTest.qWait(100);assert len(ticks)>=3
  assert threads[0]!=get_ident()
  owner._dataset_tasks.cancel('inspect');release.set();wait_dataset(owner)

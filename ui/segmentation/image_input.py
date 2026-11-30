@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QProgressDialog
+from ui.operation_progress import ToolbarProgress
 
 from ui import dataset_source as source_dialogs
 from ui.image_conversion import numpy_to_qpixmap
@@ -75,8 +75,8 @@ def load_images_universal(
     paths = image_paths(source)
     progress = None
     if progress_callback is None and parent is not None:
-        progress = QProgressDialog(
-            "Загрузка изображений...", "Отмена", 0, len(paths), parent
+        progress = ToolbarProgress(
+            "Загрузка изображений...", "Отмена", 0, len(paths), parent, process_events=True
         )
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)

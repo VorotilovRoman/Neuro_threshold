@@ -253,6 +253,9 @@ class SamController:
         job.result_ready.connect(result, Qt.QueuedConnection)
         job.failed.connect(failed, Qt.QueuedConnection)
         job.settled.connect(settled, Qt.QueuedConnection)
+        from ui.operation_progress import track_task
+        track_task(self.owner, job, status, bar=self.panel.progress,
+                   cancel=lambda: self.cancel() if self.job is job else job.cancel())
         job.start()
 
     def load(self):

@@ -57,6 +57,8 @@ from ui import dataset_source as source_dialogs
 from utils_new.images.error_map import render_ae_error_map
 from ui.image_conversion import numpy_to_qpixmap
 from ui.segmentation.jobs import BackgroundTask
+from ui.operation_progress import run_background_sync
+from concurrent.futures import CancelledError
 from ui.segmentation.preset_bindings import PresetManager
 from ui.settings_service import settings
 from ui_tabs.yolo_test_aeb_ui import setup_yolo_ae_vae_ui
@@ -553,12 +555,15 @@ class YoloInspectWindow(QMainWindow):
             configure_ultralytics()
             from utils_new.import_export.model_load import load_yolo as YOLO
 
-            self.model = YOLO(path)
+            self.model = run_background_sync(self, lambda cancel: YOLO(path), 'Загрузка YOLO')
             from ui.DL_predict_settings import apply_yolo_export_metadata
             apply_yolo_export_metadata(self.model.neuro_metadata, self.conf_spin, self.iou_spin, self.imgsz_spin)
             self.model_edit.setText(path)
             self.log(f"[YOLO] {path}")
             self.log(f"[YOLO классы] {dict(self.model.names)}")
+        except CancelledError:
+            self.log("[YOLO] Загрузка отменена.")
+            return False
         except Exception as e:
             QMessageBox.critical(self, "Ошибка", f"Не удалось загрузить модель:\n{e}")
             return False
@@ -1065,7 +1070,7 @@ class YoloInspectWindow(QMainWindow):
 
             from utils_new.import_export.autoencoder import load_autoencoder
 
-            loaded = load_autoencoder(path, device="cpu")
+            loaded = run_background_sync(self, lambda cancel: load_autoencoder(path, device='cpu'), 'Загрузка AE/VAE')
             model, cfg, arch = loaded.model, loaded.config, loaded.arch
             calibration = loaded.calibration
             threshold_value = calibration["pixel_threshold"] if calibration else None
@@ -1073,7 +1078,9 @@ class YoloInspectWindow(QMainWindow):
             requested_device = str(device)
 
             try:
-                model.to(device)
+                run_background_sync(self, lambda cancel: model.to(device), 'Размещение AE/VAE на ' + str(device))
+            except CancelledError:
+                raise
             except Exception as e:
                 self.log(
                     f"[AE/VAE] Не удалось перевести на {device}: {e}. Использую CPU."
@@ -1147,6 +1154,9 @@ class YoloInspectWindow(QMainWindow):
                     f"[AE/VAE] ckpt threshold={self._ae_ckpt_threshold:.6f} "
                     f"@ p{self._ae_ckpt_percentile}"
                 )
+        except CancelledError:
+            self.log("[AE/VAE] Загрузка отменена.")
+            return False
         except Exception as e:
             QMessageBox.critical(self, "Ошибка", f"Не удалось загрузить AE/VAE:\n{e}")
             return False
@@ -1427,6 +1437,8 @@ class YoloInspectWindow(QMainWindow):
 
         worker.result_ready.connect(deliver)
         worker.failed.connect(failed)
+        from ui.operation_progress import track_task
+        track_task(self, worker, context, cancel=worker.cancel)
         worker.start(self._executor)
 
     def stop_processing(self):

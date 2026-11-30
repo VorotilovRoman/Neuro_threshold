@@ -382,6 +382,11 @@ class YoloDemoWindow(QMainWindow):
         self.infer_thread.result_signal.connect(self.display_yolo_result)
         self.infer_thread.result_signal.connect(self.on_yolo_result_for_ensemble)
         self.infer_thread.finished_signal.connect(self.on_inference_finished)
+        self.infer_progress.setRange(0, 0)
+        from ui.operation_progress import track_task
+        worker = self.infer_thread
+        track_task(self, worker, 'Инференс YOLO', bar=self.infer_progress,
+                   cancel=lambda: self._cancel_progress_worker('infer_thread', worker))
         self.infer_thread.start(self._executor)
         print_flush("=== _run_yolo_internal END ===")
 
@@ -506,6 +511,11 @@ class YoloDemoWindow(QMainWindow):
         self.ensemble_thread.progress_signal.connect(self.update_progress)
         self.ensemble_thread.result_signal.connect(self.on_ensemble_result)
         self.ensemble_thread.finished_signal.connect(self.on_ensemble_finished)
+        self.infer_progress.setRange(0, 0)
+        from ui.operation_progress import track_task
+        worker = self.ensemble_thread
+        track_task(self, worker, 'Ансамбль методов', bar=self.infer_progress,
+                   cancel=lambda: self._cancel_progress_worker('ensemble_thread', worker))
         self.ensemble_thread.start(self._executor)
 
     def on_yolo_result_for_ensemble(self, img_with_boxes, yolo_lines):
@@ -1052,6 +1062,7 @@ class YoloDemoWindow(QMainWindow):
         return img
 
     def update_progress(self, percent):
+        self.infer_progress.setRange(0, 100)
         self.infer_progress.setValue(percent)
 
     def update_total_weight(self):
@@ -1089,6 +1100,21 @@ class YoloDemoWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.infer_progress.setFormat("Отменено")
         self.log("Остановка запрошена. Поздний результат не применяется.")
+
+    def _cancel_progress_worker(self, attribute, worker):
+        worker.close()
+        if getattr(self, attribute, None) is not worker:
+            return
+        setattr(self, attribute, None)
+        if attribute == 'infer_thread':
+            self.yolo_inference_running = False
+        self.ensemble_mode = False
+        busy = any(task is not None and task.isRunning()
+                   for task in (self.infer_thread, self.ensemble_thread))
+        self.run_yolo_btn.setEnabled(not busy)
+        self.run_ensemble_btn.setEnabled(not busy)
+        self.stop_btn.setEnabled(busy)
+        self.log('Остановка выбранной операции запрошена. Поздний результат не применяется.')
 
     def on_ensemble_method_changed(self, method_text):
         is_wbf = "WBF" in method_text

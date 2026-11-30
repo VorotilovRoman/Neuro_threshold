@@ -82,6 +82,11 @@ class ScanController(QObject):
             self.worker.log_signal.connect(owner.log)
             self.worker.progress.connect(self._progress)
             self.worker.finished_signal.connect(self._finished)
+            from ui.operation_progress import track_task
+            track_task(owner, self.worker, {
+                'basic': 'Базовая проверка датасета', 'quality': 'Качество снимков',
+                'duplicates': 'Поиск повторов и утечек', 'heatmap': 'Геометрия объектов'
+            }[kind], cancel=self.worker.cancel)
             self._busy(True)
             owner.analysis_status.setText(
                 "Проверка выполняется. Можно продолжать просмотр; смена данных отменит результат."
