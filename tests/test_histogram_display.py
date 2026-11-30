@@ -42,6 +42,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import numpy as np
 from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QCoreApplication,QEvent
 from tabs.threshold_methods import ThresholdWindow
 from utils_new.import_export.images import write_image
 app=QApplication([])
@@ -68,7 +69,7 @@ with TemporaryDirectory() as directory:
   if not changes:assert 'не изменит' in c.range_label.text()
   c.auto_minmax.click();app.processEvents();assert pixels(window.original_view)==old
   window.clear_images();app.processEvents();assert c.input_range is None
-  window.close();app.processEvents()
+  window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete);app.processEvents()
 """
         run=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=60)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

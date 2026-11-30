@@ -126,7 +126,8 @@ model=tag_file_action(QPushButton('Загрузить модель'), 'input');b
 save=tag_file_action(QPushButton('Сохранить конфигурацию'), 'output');body_layout.addWidget(save)
 calls=[];model.clicked.connect(lambda:calls.append('model'));save.clicked.connect(lambda:calls.append('save'))
 controls.setProperty('headerMounted',True);controls.collect_file_actions(root)
-root.show();app.processEvents()
+# Pixel-color assertions need the input button visible, outside overflow.
+root.resize(1200,400);root.show();app.processEvents()
 assert model.isHidden() and save.isHidden() and controls.file_menu_button.isVisible()
 controls._refresh_file_menu();controls.file_menu_button.menu().actions()[0].trigger()
 controls._refresh_output_menu();controls.output_menu_button.menu().actions()[0].trigger()

@@ -131,6 +131,8 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         if hasattr(self, "btn_convert_8bit_png"):
             self.btn_convert_8bit_png.clicked.connect(self.convert_to_8bit_png)
 
+        from ui.dataset_preparation_report import PreparationReportController
+        self.report_adviser = PreparationReportController(self)
         self.update_multiplier_slider_state()
 
         # Первичная синхронизация UI — после того, как все атрибуты
@@ -191,15 +193,25 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
             )
         return mask_classes_from_rows(rows)
 
+    def update_included_classes(self):
+        super().update_included_classes()
+        if hasattr(self, 'report_adviser'):
+            self.report_adviser.refresh_classes()
+            self.update_split_counts()
+
     def _after_load_hook(self):
         """После загрузки синхронизировать фон и состояние кнопок."""
         self._exclude_mask_background_class()
+        if hasattr(self, 'report_adviser'):
+            self.report_adviser.refresh()
         self.update_generate_button_state()
         self.update_split_counts()
 
     def _after_type_change_hook(self, new_type):
         """После смены dataset_type — обновить состояние кнопок."""
         self._exclude_mask_background_class()
+        if hasattr(self, 'report_adviser'):
+            self.report_adviser.refresh()
         self.update_generate_button_state()
         self.update_split_counts()
 
@@ -576,6 +588,8 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
                 label.setText('—')
             self.total_count_with_multiplier.setText('Прогноз: ожидается проверка снимков')
             return
+        if hasattr(self, 'report_adviser') and self.report_adviser.update_forecast():
+            return
         total_pairs = len(self._generation_selection()[0])
         if total_pairs == 0:
             self.train_count_label.setText("0")
@@ -839,6 +853,12 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
             f"Min annotation area: {min_ann_area_px} px² "
             f"({'off' if min_ann_area_px <= 0 else 'on'})"
         )
+        try:
+            adviser_options = self.report_adviser.generation_options(
+                mask_class_remap if input_type == 1 else class_mapping)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Параметры подготовки", str(exc))
+            return
         self._set_generate_button_active(True)
         self.cancel_btn.setEnabled(True)
 
@@ -893,6 +913,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
             out_coco=out_coco,
             mask_pixel_offset_in=self.mask_pixel_offset_in,
             min_ann_area_px=min_ann_area_px,
+            **adviser_options,
             split_by_source=self.group_augmentations_by_source.isChecked(),
             existing_output_policy=self.existing_output_policy.currentData(),
             yolo_channels=self._get_selected_channels(),

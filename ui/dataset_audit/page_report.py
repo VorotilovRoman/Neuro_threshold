@@ -1,6 +1,6 @@
 """Dataset analysis UI page construction."""
 
-from PyQt5.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QCheckBox, QLabel, QPushButton, QTextBrowser, QVBoxLayout, QWidget
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -13,7 +13,7 @@ def build_report(parent):
     rc.setContentsMargins(0, 0, 0, 0)
 
     parent.report_info_label = QLabel(
-        "Собирает все результаты текущей сессии в один Markdown-файл "
+        "Сводка проблем P0/P1/P2 и рекомендации. Markdown для чтения и JSON для подготовки датасета "
         "(в фоновом потоке — UI не блокируется).\n"
         "Рядом с .md создаётся папка <name>_assets/ с PNG "
         "(areas, classes, quality, heatmap, cluster) и, если загружены "
@@ -43,7 +43,10 @@ def build_report(parent):
         cb.setChecked(True)
         rc.addWidget(cb)
 
-    rc.addStretch()
+    parent.report_summary = QTextBrowser()
+    parent.report_summary.setMinimumHeight(180)
+    parent.report_summary.setPlainText("После сохранения здесь появятся сводка P0/P1/P2 и рекомендации для подготовки датасета.")
+    rc.addWidget(parent.report_summary, 1)
     from ui.dataset_source import tag_file_action
     parent.btn_generate_report = tag_file_action(QPushButton("💾 Сгенерировать .md отчёт"), "output")
     parent.btn_generate_report.setStyleSheet(

@@ -11,10 +11,11 @@ from ui.dataset_audit.lifecycle import stale
 
 
 class DatasetReportController:
-    def _save_figures_for_report(self, assets_dir):
+    def _save_figures_for_report(self, assets_dir, sections=None, report_dir=None):
+        sections = sections or {}
         rel = {}
         base_abs = os.path.abspath(assets_dir)
-        parent_dir = os.path.dirname(base_abs)
+        parent_dir = os.path.abspath(report_dir) if report_dir else os.path.dirname(base_abs)
 
         def _save_fig(fig, name):
             try:
@@ -50,23 +51,23 @@ class DatasetReportController:
             if p:
                 rel["classes"] = p
 
-        if self._last_quality:
+        if self._last_quality and sections.get("quality", True):
             p = _save_fig(self.quality_figure, "quality.png")
             if p:
                 rel["quality"] = p
 
-        if self._last_heatmap:
+        if self._last_heatmap and sections.get("heatmap", True):
             p = _save_fig(self.heatmap_figure, "heatmap.png")
             if p:
                 rel["heatmap"] = p
 
-        if self._last_cluster_data:
+        if self._last_cluster_data and sections.get("cluster", True):
             p = _save_fig(self.cluster_figure, "cluster.png")
             if p:
                 rel["cluster"] = p
 
         tr = self._last_training_results
-        if tr and not tr.get("error"):
+        if tr and not tr.get("error") and sections.get("training_results", True):
             for src_name, key in (
                 ("results.png", "training_results_png"),
                 ("labels.jpg", "training_labels"),
@@ -105,9 +106,13 @@ class DatasetReportController:
         )
         if not save_path:
             return
+        if not save_path.lower().endswith(".md"):
+            save_path += ".md"
 
         base, _ext = os.path.splitext(save_path)
-        assets_dir = f"{base}_assets"
+        from uuid import uuid4
+        assets_dir = os.path.join(f"{base}_assets", uuid4().hex[:12])
+        self._pending_report_assets = assets_dir
         try:
             os.makedirs(assets_dir, exist_ok=True)
         except Exception as e:
@@ -115,13 +120,6 @@ class DatasetReportController:
                 self, "Ошибка", f"Не удалось создать папку для картинок:\n{e}"
             )
             return
-
-        self._audit_log(f"Сохранение картинок в {assets_dir}", tag="REPORT")
-        images = self._save_figures_for_report(assets_dir)
-        self._audit_log(f"Файлы для отчёта: {sorted(images.keys())}", tag="REPORT")
-
-        data = self._collect_report_data()
-        data["images"] = images
 
         sections = {
             "quality": self.chk_report_include_quality.isChecked(),
@@ -133,6 +131,13 @@ class DatasetReportController:
             "training_results": self.chk_report_include_training_results.isChecked(),
         }
 
+        self._audit_log(f"Сохранение картинок в {assets_dir}", tag="REPORT")
+        images = self._save_figures_for_report(assets_dir, sections, os.path.dirname(os.path.abspath(save_path)))
+        self._audit_log(f"Файлы для отчёта: {sorted(images.keys())}", tag="REPORT")
+
+        data = self._collect_report_data()
+        data["images"] = images
+
         self.btn_generate_report.setEnabled(False)
         self.btn_generate_report.setText("Генерация…")
 
@@ -143,6 +148,10 @@ class DatasetReportController:
         self._start_audit_worker(self._report_thread)
 
     def _on_report_finished(self, result):
+        assets = getattr(self, '_pending_report_assets', None)
+        if assets and (stale(self, result) or result.get('error') or result.get('cancelled')):
+            shutil.rmtree(assets, ignore_errors=True)
+        self._pending_report_assets = None
         if stale(self, result):
             return
         self.btn_generate_report.setEnabled(True)
@@ -152,11 +161,16 @@ class DatasetReportController:
             self._audit_log(f"Ошибка отчёта: {err}", tag="REPORT", level="ERROR")
             QMessageBox.critical(self, "Ошибка", err)
             return
+        if result.get("cancelled"):
+            self._audit_log("Отчёт отменён; прежние файлы сохранены.", tag="REPORT")
+            return
+        if result.get("summary_markdown") and hasattr(self, "report_summary"):
+            self.report_summary.setMarkdown(result["summary_markdown"])
         path = result["path"]
         self._last_report_dir = os.path.dirname(path)
         self.btn_open_report_folder.setEnabled(True)
         self._audit_log(f"Отчёт сохранён: {path}", tag="REPORT", level="OK")
-        QMessageBox.information(self, "Готово", f"Отчёт сохранён:\n{path}")
+        QMessageBox.information(self, "Готово", f"Отчёт сохранён:\n{path}\nJSON для подготовки: {os.path.splitext(path)[0]}.json")
 
     def _filter_settings(self):
         all_ids = sorted(
@@ -317,5 +331,21 @@ class DatasetReportController:
         data["training_results"] = (
             dict(self._last_training_results) if self._last_training_results else None
         )
+
+        data["dataset_context"] = {
+            "pairs": list(self.pairs), "analysis_pairs": list(self._get_analysis_pairs()),
+            "dataset_type": self.dataset_type, "input_format": self.input_format,
+            "class_names": audit_presentation.get_class_names_by_orig_id(self.class_table),
+            "filters": dict(data["filter_params"]),
+        }
+        data["full_checks"] = {
+            "quality": self._last_quality, "dup": self._last_dup,
+            "heatmap": self._last_heatmap,
+            "audit": {"meta": self._last_audit_meta,
+                      "rows": getattr(self, "_last_audit_all_results", [])}
+                     if self._last_audit_meta else None,
+            "validation": self._last_validation, "cluster": data["cluster"],
+            "training_results": self._last_training_results,
+        }
 
         return data

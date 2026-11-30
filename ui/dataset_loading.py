@@ -33,12 +33,13 @@ class DatasetTasks(QObject):
     def busy(self, key=None):
         return bool(self.jobs) if key is None else key in self.jobs
 
-    def start(self, key, job_type, *args, label, finished):
+    def start(self, key, job_type, *args, label, finished, deliver_errors=False):
         if self.closed:
             return
         self.invalidate(key)
-        self.requests[key] = (job_type, args, label, finished)
+        self.requests[key] = (job_type, args, label, finished, deliver_errors)
         worker = AuditWorker(job=job_type(*args))
+        worker.deliver_errors = deliver_errors
         last_progress = [0.0]
 
         def progress(done, total):
@@ -112,8 +113,12 @@ class DatasetTasks(QObject):
             if result.get("error"):
                 title.setText("Ошибка: " + result["error"])
                 self.owner.log(title.text())
+                if worker.deliver_errors:
+                    callback(result)
             elif result.get("cancelled"):
                 title.setText("Операция отменена")
+                if worker.deliver_errors:
+                    callback(result)
             else:
                 callback(result)
                 # Callback may start the next task under the same key.
@@ -132,8 +137,8 @@ class DatasetTasks(QObject):
 
     def cancel(self, key):
         if key not in self.jobs and key in self.requests and not self.closed:
-            job_type, args, label, finished = self.requests[key]
-            self.start(key, job_type, *args, label=label, finished=finished)
+            job_type, args, label, finished, deliver_errors = self.requests[key]
+            self.start(key, job_type, *args, label=label, finished=finished, deliver_errors=deliver_errors)
         elif key in self.jobs:
             self.jobs[key][0].cancel()
             _, title, _, cancel = self.rows[key]

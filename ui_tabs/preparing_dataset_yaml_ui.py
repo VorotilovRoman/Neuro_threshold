@@ -81,7 +81,7 @@ def setup_preparing_dataset_yaml_ui(parent):
     # ВЕРХНЯЯ ПАНЕЛЬ
     # ============================================================
     parent.dataset_source = DataControlsWidget(
-        ("folder", "labels", "yolo_yaml", "add_yolo_yaml", "coco", "add_coco", "unet_yaml"),
+        ("folder", "labels", "yolo_yaml", "add_yolo_yaml", "coco", "add_coco", "unet_yaml", "audit_report"),
         types=(0, 1, 2),
         formats=True,
         profile="dataset",
@@ -311,6 +311,8 @@ def setup_preparing_dataset_yaml_ui(parent):
     grid.addLayout(_wrap_row(parent.random_rotate, parent.random_rotate_angle), 3, 0)
     grid.addLayout(_wrap_row(parent.shear, parent.shear_angle), 3, 1)
     group_layout.addLayout(grid)
+    from ui.dataset_preparation_report import build_augmentation_scope
+    build_augmentation_scope(parent, group_layout)
     parent.aug_mask_note = QLabel(
         "Для входных индексных масок используются только Flip и 90° (без потери классов)."
     )
@@ -407,6 +409,11 @@ def setup_preparing_dataset_yaml_ui(parent):
         "Предотвращает утечку аугментированных копий между Train/Validation/Test."
     )
     group_layout.addWidget(parent.group_augmentations_by_source)
+    parent.split_strategy = QComboBox()
+    parent.split_strategy.addItem("Случайно", "random")
+    parent.split_strategy.addItem("По наличию классов (стратификация)", "stratified")
+    parent.split_strategy.setToolTip("Доли относятся к исходникам; редкие классы по возможности представлены в каждой выборке. Невозможное покрытие будет отмечено в логе.")
+    group_layout.addWidget(parent.split_strategy)
     page_layout.addWidget(group)
     page_layout.addStretch()
     parent.preparation_tabs.addTab(page, "Разделение")

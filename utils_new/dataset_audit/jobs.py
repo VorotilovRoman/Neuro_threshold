@@ -392,6 +392,11 @@ class ReportJob:
             L.append(
                 f"**Сгенерирован:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             )
+            interchange = None
+            if d.get("dataset_context"):
+                from utils_new.dataset_audit.report import build_report, summary_markdown
+                interchange = build_report(d, s, cancelled=lambda: self._cancel, progress=self.progress)
+                L.append(summary_markdown(interchange))
             gi = d.get("general", {})
             L.append("## 1. Общая информация\n")
             for k, v in gi.items():
@@ -716,8 +721,15 @@ class ReportJob:
             L.append("_Отчёт сформирован автоматически вкладкой «Анализ датасета»._\n")
             if self._cancel:
                 return {"error": None, "cancelled": True, "path": None}
-            write_text_atomic(self.save_path, "\n".join(L))
-            return {"error": None, "path": self.save_path}
+            if interchange is not None:
+                from utils_new.dataset_audit.report import save_report_bundle
+                save_report_bundle(self.save_path, "\n".join(L), interchange)
+            else:
+                write_text_atomic(self.save_path, "\n".join(L))
+            return {"error": None, "path": self.save_path,
+                    "summary_markdown": summary_markdown(interchange) if interchange else None}
+        except InterruptedError:
+            return {"error": None, "cancelled": True, "path": None}
         except Exception as e:
             return {"error": str(e), "path": None}
 

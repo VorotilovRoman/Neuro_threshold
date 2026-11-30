@@ -79,6 +79,8 @@ class DatasetGeneratorCoreNew:
                  obb_policy='promote_to_segment', hole_policy='error',
                  mixed_output_policy='normalize_segment', strict_complete=False,
                  existing_output_policy='error', yolo_channels=3,
+                 split_strategy='random', source_groups=(), audit_report=None,
+                 augmentation_class_ids=None, augmentation_splits=None,
                  log_cb: Callable[[str], None] | None = None,
                  progress_cb: Callable[[int, int], None] | None = None):
         self.images_folder = images_folder
@@ -124,6 +126,15 @@ class DatasetGeneratorCoreNew:
         self.strict_complete = bool(strict_complete)
         self.existing_output_policy = existing_output_policy
         self.yolo_channels = yolo_channels
+        self.split_strategy = split_strategy
+        self.source_groups = list(source_groups)
+        self.audit_report = audit_report
+        self.augmentation_class_ids = (None if augmentation_class_ids is None
+                                       else {int(c) for c in augmentation_class_ids})
+        self.augmentation_splits = (None if augmentation_splits is None else set(augmentation_splits))
+        self._source_plan = None
+        self._source_classes = {}
+        self._report_binding = None
         self._log_cb = log_cb or (lambda _message: None)
         self._progress_cb = progress_cb or (lambda _cur, _total: None)
         self._is_cancelled = False
@@ -149,6 +160,16 @@ class DatasetGeneratorCoreNew:
             raise _Cancelled('Генерация отменена пользователем')
 
     def _validate_config(self):
+        if self.split_strategy not in ('random', 'stratified'):
+            raise ValueError('Unknown split strategy')
+        if self.augmentation_splits is not None and (not self.augmentation_splits or
+                not self.augmentation_splits <= {'train', 'val', 'test'}):
+            raise ValueError('Invalid augmentation splits')
+        if self.augmentation_class_ids is not None and not self.augmentation_class_ids:
+            raise ValueError('Выберите хотя бы один класс для аугментации')
+        if not self.split_by_source and (self.split_strategy != 'random' or self.source_groups or
+                self.audit_report or self.augmentation_splits is not None):
+            raise ValueError('Для стратификации, отчёта и выбора выборок аугментации включите группировку по исходнику')
         if type(self.yolo_channels) is not int or self.yolo_channels not in (1, 3):
             raise ValueError('YOLO channels must be 1 or 3')
         if self.input_type not in (INPUT_LABELS, INPUT_MASKS, INPUT_IMAGES):
@@ -445,6 +466,68 @@ class DatasetGeneratorCoreNew:
                                 mask_encoding=MaskEncoding(offset=self.out_masks_offset)),\
                (image_path, None, mask_path), not np.any(mapped)
 
+    def _plan_sources(self, pairs):
+        """Read only class presence/headers before split; no retained source pixels."""
+        from utils_new.dataset.preparation import plan_source_splits
+        from utils_new.dataset_audit.report import source_features, source_key, bind_report
+        groups = [[source_key(path) for path in group] for group in self.source_groups]
+        if self.audit_report:
+            adapted = [(p[0], p[2] if self.input_type == INPUT_MASKS and len(p) > 2 else (p[1] if len(p) > 1 else None))
+                       for p in pairs]
+            self._report_binding = bind_report(self.audit_report, adapted, self.input_type,
+                                               cancelled=lambda: self._is_cancelled, progress=self._progress_cb)
+            if self._report_binding['stale'] or not self._report_binding['matched']:
+                raise ValueError('Отчёт устарел или не соответствует исходникам. Повторите анализ.')
+            groups.extend(self._report_binding['groups'])
+            self.log(f"[report] matched={len(self._report_binding['matched'])}, "
+                     f"unknown={len(self._report_binding['unknown'])}; неизвестные снимки сохранены")
+        records = []
+        for i, pair in enumerate(pairs):
+            self._check_cancelled()
+            key = source_key(pair[0])
+            aux = pair[2] if self.input_type == INPUT_MASKS and len(pair) > 2 else (pair[1] if len(pair) > 1 else None)
+            try:
+                features = source_features((pair[0], aux), self.input_type, self.input_format)
+                mapping = self._dense_map(self.mask_class_remap if self.input_type == INPUT_MASKS else self.class_mapping)
+                if not mapping and self.input_type == INPUT_LABELS:
+                    mapping = {c: c for c in self.class_names}
+                classes = {int(mapping[c]) for c in features['classes'] if c in mapping}
+            except Exception as exc:
+                classes = set()
+                self.log(f'[split metadata] {pair[0]}: {exc}; проверка генератора решит возможность экспорта')
+            self._source_classes[key] = classes
+            records.append({'source': key, 'classes': classes})
+            self._progress_cb(i + 1, len(pairs))
+        needs_plan = (self.split_strategy != 'random' or bool(groups) or
+                      self.augmentation_splits is not None)
+        if not needs_plan:
+            return
+        pinned = {}
+        for name, collection in (self._previous_manifest or {}).get('splits', {}).items():
+            for row in collection:
+                key = source_key(row['source'])
+                if key in pinned and pinned[key] != name:
+                    raise ValueError('Existing export has source leakage between splits')
+                pinned[key] = name
+        self._source_plan = plan_source_splits(
+            records, (self.train_pct, self.val_pct, self.test_pct), seed=self.random_seed,
+            strategy=self.split_strategy, groups=groups, pinned=pinned,
+            cancelled=lambda: self._is_cancelled)
+        self._warnings.extend(self._source_plan['warnings'])
+        for warning in self._source_plan['warnings']:
+            self.log('[split] ' + warning)
+        self.log('[split sources] ' + str(self._source_plan['counts']))
+
+    def _augmentation_eligible(self, source):
+        if not self.has_augmentations:
+            return False
+        if self.augmentation_class_ids is not None and not (
+                self._source_classes.get(source, set()) & self.augmentation_class_ids):
+            return False
+        if self.augmentation_splits is not None and self._source_plan is not None:
+            return self._source_plan['assignments'][source] in self.augmentation_splits
+        return True
+
     def _generate_pair(self, pair, stage, generated, target_count):
         self._check_cancelled()
         sample, source, originally_empty = self._prepare_sample(pair)
@@ -457,10 +540,11 @@ class DatasetGeneratorCoreNew:
         extension = Path(image_path).suffix.lower()
         if extension not in ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp'):
             extension = '.png'
-        source_key = str(Path(image_path).resolve())
+        source_key = os.path.normcase(str(Path(image_path).resolve()))
         prior_hashes = set()
-        attempts = 1 if not self.has_augmentations else self.aug_multiplier
-        replace_original = bool(self.has_augmentations and self.aug_multiplier == 1)
+        eligible = self._augmentation_eligible(source_key)
+        attempts = self.aug_multiplier if eligible else 1
+        replace_original = bool(eligible and self.aug_multiplier == 1)
         # Cached only for 1x: compare FINAL resized output, not a random-plan flag.
         unchanged_variant = ((sample if self.target_size is None or self.resize_mode == 'keep'
                               else self._resize(sample)) if replace_original else None)
@@ -662,6 +746,11 @@ class DatasetGeneratorCoreNew:
                  f'{count} annotations converted without changing contours')
 
     def _assign_splits(self, records):
+        if self._source_plan is not None:
+            out = {'train': [], 'val': [], 'test': []}
+            for record in records:
+                out[self._source_plan['assignments'][record.source_key]].append(record)
+            return out
         self._rng.shuffle(records)
         if not self.split_by_source:
             n_train, n_val, _ = allocate_split_counts(len(records), (self.train_pct, self.val_pct, self.test_pct))
@@ -692,7 +781,7 @@ class DatasetGeneratorCoreNew:
             old_splits = {}
             for split, rows in self._previous_manifest['splits'].items():
                 for row in rows:
-                    source = row.get('source')
+                    source = os.path.normcase(str(Path(row['source']).resolve()))
                     if source in old_splits and old_splits[source] != split:
                         raise ValueError('Existing export has source leakage between splits')
                     old_splits[source] = split
@@ -918,7 +1007,11 @@ class DatasetGeneratorCoreNew:
             destination = Path(self.output_folder)
             destination.mkdir(parents=True, exist_ok=True)
             self._existing_export(destination)
-            total = len(pairs)*(self.aug_multiplier if self.has_augmentations else 1)
+            if (self.split_strategy != 'random' or self.source_groups or self.audit_report or
+                    self.augmentation_class_ids is not None or self.augmentation_splits is not None):
+                self._plan_sources(pairs)
+            total = sum(self.aug_multiplier if self._augmentation_eligible(os.path.normcase(str(Path(p[0]).resolve())))
+                        else 1 for p in pairs)
             self.log('[DatasetGenerator_new] start, canonical pixel geometry V14')
             if self.has_augmentations and self.aug_multiplier == 1:
                 self.log('[augmentation] 1x: each source replaced by one augmented output, no extra copies')
@@ -975,6 +1068,15 @@ class DatasetGeneratorCoreNew:
                     'variants_created': len(records),
                     'variants_missing': missing,
                     'split_by_source': self.split_by_source,
+                    'split_strategy': self.split_strategy,
+                    'source_split_plan': self._source_plan,
+                    'augmentation': {'class_ids': sorted(self.augmentation_class_ids) if self.augmentation_class_ids is not None else None,
+                                     'splits': sorted(self.augmentation_splits) if self.augmentation_splits is not None else ['train', 'val', 'test'],
+                                     'multiplier': self.aug_multiplier if self.has_augmentations else 1,
+                                     'operations': self.augmentations},
+                    'audit_report': {'created_at': self.audit_report.get('created_at'),
+                                     'binding': self._report_binding} if self.audit_report else None,
+                    'warnings': self._warnings,
                     'random_seed': self.random_seed,
                     'output_policy': self.existing_output_policy,
                     'mixed_output_policy': self.mixed_output_policy,
@@ -989,7 +1091,8 @@ class DatasetGeneratorCoreNew:
                         for name, collection in splits.items()},
                 }
                 manifest['runs'] = [{key: manifest[key] for key in
-                    ('sources_total', 'variants_created', 'random_seed', 'split_by_source')}]
+                    ('sources_total', 'variants_created', 'random_seed', 'split_by_source',
+                     'split_strategy', 'augmentation', 'audit_report')}]
                 manifest = self._merge_metadata(stage, destination, manifest)
                 (stage/'generation_manifest.json').write_text(
                     json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')

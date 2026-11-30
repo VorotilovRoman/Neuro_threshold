@@ -102,3 +102,96 @@ def allocate_split_counts(total, fractions):
     for i in order[: int(total) - sum(counts)]:
         counts[i] += 1
     return tuple(counts)
+
+
+def plan_source_splits(records, fractions, *, seed=None, strategy='stratified', groups=(), pinned=None, cancelled=lambda: False):
+    """Deterministic multilabel greedy allocation of atomic source families.
+
+    Classes express presence per image, not object counts. Singleton classes
+    prefer train. Group integrity wins over exact proportions; warnings explain
+    infeasible coverage. ``pinned`` preserves existing export memberships.
+    """
+    import random
+    from collections import Counter
+
+    names = ('train', 'val', 'test')
+    if len(fractions) != 3:
+        raise ValueError('Expected train/val/test fractions')
+    targets = dict(zip(names, allocate_split_counts(len(records), fractions)))
+    if strategy not in ('random', 'stratified'):
+        raise ValueError('Unknown split strategy')
+    rows = {r['source']: set(r.get('classes', ())) for r in records}
+    if len(rows) != len(records):
+        raise ValueError('Повторные исходники в разделении')
+    parent = {}
+    def find(key):
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+    for group in groups:
+        if cancelled():
+            raise InterruptedError('Разделение отменено')
+        if not group:
+            continue
+        head = find(group[0])
+        for key in group[1:]:
+            parent[find(key)] = head
+    families = {}
+    for key in sorted(rows):
+        families.setdefault(find(key), []).append(key)
+    active = [n for n, fraction in zip(names, fractions) if fraction > 0]
+    rng = random.Random(seed)
+    units = list(families.values())
+    rng.shuffle(units)
+    frequency = Counter(c for unit in units for c in set().union(*(rows[k] for k in unit)))
+    if strategy == 'stratified':
+        units.sort(key=lambda unit: (min((frequency[c] for k in unit for c in rows[k]), default=float('inf')), -len(unit)))
+    wanted = {c: (['train'] if 'train' in active else []) +
+                 [n for n in sorted(active, key=lambda n: -fractions[names.index(n)]) if n != 'train']
+              for c in frequency}
+    wanted = {c: splits[:frequency[c]] for c, splits in wanted.items()}
+    totals = Counter(c for values in rows.values() for c in values)
+    counts, class_counts, assignments = Counter(), {n: Counter() for n in names}, {}
+    pinned = pinned or {}
+    pins_by_family = {}
+    for key, value in pinned.items():
+        pins_by_family.setdefault(find(key), set()).add(value)
+    # Place pinned groups first; conflicting historical memberships cannot be repaired by append.
+    units.sort(key=lambda unit: not bool(pins_by_family.get(find(unit[0]))))
+    for unit in units:
+        if cancelled():
+            raise InterruptedError('Разделение отменено')
+        cls = Counter(c for k in unit for c in rows[k])
+        # A missing old member may still connect this group to an old split.
+        pins = pins_by_family.get(find(unit[0]), set())
+        if len(pins) > 1:
+            raise ValueError('Группа дубликатов уже находится в разных выборках. Используйте новую папку экспорта.')
+        if pins and next(iter(pins)) not in active:
+            raise ValueError('Существующая выборка имеет нулевую долю; используйте новую папку экспорта.')
+        def score(name):
+            coverage = sum(1 / frequency[c] for c in cls
+                           if name in wanted[c] and not class_counts[name][c])
+            deficit = (targets[name] - counts[name]) / max(1, targets[name])
+            balance = sum((totals[c]*fractions[names.index(name)] - class_counts[name][c]) /
+                          max(1, totals[c]) for c in cls) / max(1, len(cls))
+            overflow = max(0, counts[name] + len(unit) - targets[name]) / max(1, len(rows))
+            return ((coverage if strategy == 'stratified' else 0),
+                    deficit + (balance if strategy == 'stratified' else 0) - overflow,
+                    -names.index(name))
+        split = next(iter(pins)) if pins else max(active, key=score)
+        for key in unit:
+            assignments[key] = split
+        counts[split] += len(unit)
+        class_counts[split].update(cls)
+    warnings = []
+    for c in sorted(frequency):
+        missing = [n for n in active if not class_counts[n][c]]
+        if missing:
+            warnings.append(f'Класс {c}: нет примеров в {", ".join(missing)}; независимых групп {frequency[c]}.')
+    if any(counts[n] != targets[n] for n in names):
+        warnings.append('Точные доли недостижимы с текущими группами/классами; приоритет — целостность групп и покрытие классов.')
+    return {'assignments': assignments, 'counts': {n: counts[n] for n in names},
+            'class_counts': {n: dict(class_counts[n]) for n in names},
+            'groups': len(units), 'warnings': warnings, 'strategy': strategy}

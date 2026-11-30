@@ -7,6 +7,8 @@ from PyQt5.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QLayout
 
 # Stable action keys; one caption/filter/meaning across every consumer.
 ACTIONS = {
+    'audit_report': ('Отчёт анализа…', 'Отчёт анализа датасета', 'Отчёт (*.json *.md)', False,
+                     'Загрузить JSON или Markdown с соседним JSON; проверить соответствие и применить выбранные рекомендации.'),
     'model_file': ('Веса…', 'Выберите локальную модель', 'Модели (*.pt *.pth *.onnx *.param *.gguf)', False,
                    'Локальная модель и метаданные; поддержка формата определяется выбранным backend.'),
     'classification_dataset': ('Датасет CLS…', 'Папка классификации', '', True, 'Корень train/val/test с папками классов либо неразделённые папки классов. Исходные снимки не перемещаются.'),
@@ -204,6 +206,7 @@ ORDER = (
     "coco",
     "add_coco",
     "unet_yaml",
+    "audit_report",
     "reports",
     "report_folder",
     "model_yolo",

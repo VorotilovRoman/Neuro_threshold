@@ -170,6 +170,8 @@ class PairInspectionJob:
                 validated=validated,
                 details=details,
             )
+            info["classes"] = list(details.get("classes", []))
+            info["source_key"] = os.path.normcase(os.path.realpath(pair[0]))
             rows.append(info)
             info['annotation_found'] = bool(self.dataset_type != 2 and len(pair) > 1
                                             and pair[1] is not None and os.path.isfile(pair[1]))
