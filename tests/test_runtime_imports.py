@@ -136,7 +136,21 @@ with tempfile.TemporaryDirectory() as directory:
         window.tab_widget.setCurrentIndex(index)
         app.processEvents()
         with patch.object(QFileDialog, 'getOpenFileNames', return_value=([str(image)], '')) as dialog:
-            QTest.mouseClick(editor.nav_widget._load_images_btn, Qt.LeftButton)
+            nav = editor.nav_widget
+            button = nav._load_images_btn
+            if button.isVisible():
+                QTest.mouseClick(button, Qt.LeftButton)
+            else:
+                opener = nav.file_menu_button if nav._source_menu_needed() else nav.overflow
+                menu = opener.menu()
+                caption = button.text()
+                assert opener.isVisible() and opener.isEnabled()
+                def select_image(menu=menu, caption=caption):
+                    action = next(value for value in menu.actions() if value.text() == caption)
+                    assert action.isEnabled()
+                    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+                QTimer.singleShot(0, select_image)
+                QTest.mouseClick(opener, Qt.LeftButton)
             wait_dataset(editor)
             dialog.assert_called_once()
         assert editor.image_paths == [str(image)]

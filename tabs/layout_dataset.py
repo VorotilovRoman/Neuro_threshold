@@ -462,17 +462,15 @@ class Labeler(QMainWindow):
         previous = getattr(self, '_loaded_resize_enabled', not enabled)
         if enabled == previous:
             return
-        if self.image_paths and self.dirty_annotation_indices():
-            answer = QMessageBox.question(
-                self, 'Изменение рабочего размера',
-                'Есть несохранённая разметка. Изменить рабочий размер?\n'
-                'Все аннотации останутся в памяти, включая несохранённые. Файлы не изменяются.',
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                blocked = self.nav_widget.blockSignals(True)
-                self.nav_widget.set_resize_checked(previous)
-                self.nav_widget.blockSignals(blocked)
+        if self.image_paths:
+            message = None
+            if self.dirty_annotation_indices():
+                message = ('Есть несохранённая разметка. Изменить рабочий размер?\n'
+                           'Все аннотации останутся в памяти, включая несохранённые. '
+                           'Отмена сохранит рабочий размер. Файлы не изменяются.')
+            if not self.nav_widget.confirm_resize_change(
+                self, enabled, previous=previous, message=message
+            ):
                 return
         if self.image_paths:
             self.reload_current_images()

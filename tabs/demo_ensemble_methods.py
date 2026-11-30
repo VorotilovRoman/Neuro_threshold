@@ -752,23 +752,8 @@ class YoloDemoWindow(QMainWindow):
     def on_resize_mode_changed(self, state):
         if not self.image_paths and not self.current_folder:
             return
-        reply = QMessageBox.question(
-            self,
-            "Resize Mode Changed",
-            "Resize mode changed. To apply, you need to reload images.\n"
-            "Do you want to reload images now?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
-        )
-        if reply == QMessageBox.Yes:
-            if self.current_folder:
-                self.load_folder()
-            elif self.image_paths:
-                self.load_images_from_paths(self.image_paths)
-            else:
-                self.log("Нечего перезагружать.")
-        else:
-            self.clear_images()
+        if self.nav_widget.confirm_resize_change(self, state):
+            self.load_images_from_paths(self.image_paths or self.current_folder)
 
     def clear_images(self):
         self._stop_ensemble()

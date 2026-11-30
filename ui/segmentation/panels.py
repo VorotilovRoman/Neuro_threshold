@@ -189,13 +189,8 @@ def finish_layout(owner):
     install_display_controls(owner, lambda: redraw_original(owner))
     owner.hist_container.hide()
     root.addWidget(owner.hist_container)
-    row = QHBoxLayout()
     owner.toggle_log_btn = owner.nav_widget.add_log_toggle()
-    owner.toggle_hist_btn = QPushButton("Показать гистограмму")
-    for button in (owner.toggle_hist_btn,):
-        button.setCheckable(True)
-        row.addWidget(button)
-    root.addLayout(row)
+    owner.toggle_hist_btn = owner.nav_widget.add_histogram_toggle(owner.hist_container)
     owner.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
     owner.log_text = owner.log_widget.text
     owner.log_widget.hide()
@@ -205,5 +200,3 @@ def finish_layout(owner):
     initialize(owner)
     owner.nav_widget.collect_file_actions(owner)
     owner.log_widget.bind_toggle(owner.toggle_log_btn)
-    from ui.workspace_ui import bind_panel_toggle
-    bind_panel_toggle(owner.toggle_hist_btn, owner.hist_container, 'гистограмму')

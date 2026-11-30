@@ -1,12 +1,13 @@
 """Task-oriented dataset analysis navigation and overview."""
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtWidgets import (
     QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListView,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -21,8 +22,23 @@ class AnalysisPages(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.navigation = QListWidget()
+        self.navigation.setObjectName('analysisNavigation')
         self.navigation.setWordWrap(True)
+        self.navigation.setResizeMode(QListView.Adjust)
+        self.navigation.setTextElideMode(Qt.ElideNone)
+        self.navigation.setMinimumWidth(176)
         self.navigation.setMaximumWidth(190)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.navigation.setSpacing(3)
+        self.navigation.setStyleSheet('''
+            QListWidget#analysisNavigation::item {
+                border: 1px solid palette(mid); border-radius: 3px;
+            }
+            QListWidget#analysisNavigation::item:selected {
+                background: palette(highlight); color: palette(highlighted-text);
+                border-color: palette(highlight);
+            }
+        ''')
         self.stack = QStackedWidget()
         layout.addWidget(self.navigation)
         layout.addWidget(self.stack, 1)
@@ -41,7 +57,9 @@ class AnalysisPages(QWidget):
         }
         self.stack.addWidget(widget)
         self.navigation.addItem(labels.get(title, title))
-        self.navigation.item(self.navigation.count() - 1).setToolTip(title)
+        item = self.navigation.item(self.navigation.count() - 1)
+        item.setToolTip(title)
+        item.setSizeHint(QSize(0, 2 * self.navigation.fontMetrics().lineSpacing() + 18))
         if self.navigation.currentRow() < 0:
             self.navigation.setCurrentRow(0)
         return self.stack.count() - 1

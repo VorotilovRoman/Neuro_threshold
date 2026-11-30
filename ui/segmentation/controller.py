@@ -1,7 +1,6 @@
 """Shared Qt bindings, staged refresh and deterministic resource cleanup."""
 
 from PyQt5.QtCore import QTimer
-from PyQt5.QtWidgets import QMessageBox
 
 from ui.segmentation import presentation
 from ui.segmentation.jobs import TaskController
@@ -68,20 +67,8 @@ def invalidate_prediction(owner, *, data_only=False):
 
 
 def resize_changed(owner, enabled):
-    if (
-        owner.image_paths
-        and QMessageBox.question(
-            owner,
-            "Изменение размера",
-            "Перезагрузить изображения с новым ограничением размера?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        == QMessageBox.Yes
-    ):
+    if owner.image_paths and owner.nav_widget.confirm_resize_change(owner, enabled):
         owner.reload_current_images()
-    elif owner.image_paths:
-        owner.clear_images()
 
 
 def close(owner):

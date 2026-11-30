@@ -51,7 +51,7 @@ with TemporaryDirectory() as directory:
  assert w.dirty_annotation_indices()==[0,1]
  snapshot=_annotation_signature(w.all_annotations);baseline=dict(w._annotation_baselines);targets=dict(w._save_label_map)
  cache=w._lazy_cache
- with patch.object(QMessageBox,'question',return_value=QMessageBox.No):w.nav_widget._resize_cb.click()
+ with patch.object(QMessageBox,'question',return_value=QMessageBox.Cancel):w.nav_widget._resize_cb.click()
  assert w._lazy_cache is cache and w.nav_widget.is_resize_enabled()
  assert _annotation_signature(w.all_annotations)==snapshot
  with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):w.nav_widget._resize_cb.click()

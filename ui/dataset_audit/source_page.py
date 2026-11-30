@@ -63,7 +63,7 @@ def build_source(parent):
     # ============================================================
     parent.main_v_splitter = QSplitter(Qt.Vertical)
     main_layout.addWidget(parent.main_v_splitter, 1)
-    h_splitter = QSplitter(Qt.Horizontal)
+    h_splitter = parent.main_h_splitter = QSplitter(Qt.Horizontal)
     parent.main_v_splitter.addWidget(h_splitter)
 
     # ============================================================
@@ -368,6 +368,6 @@ def build_source(parent):
     h_splitter.addWidget(parent.toolbox)
     h_splitter.setStretchFactor(0, 0)
     h_splitter.setStretchFactor(1, 1)
-    h_splitter.setSizes([460, 980])
+    h_splitter.setSizes([920, 520])
 
     # ============================================================

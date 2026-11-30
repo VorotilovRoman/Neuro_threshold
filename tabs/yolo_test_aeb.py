@@ -442,18 +442,8 @@ class YoloInspectWindow(QMainWindow):
         self.display_current_image()
 
     def on_resize_mode_changed(self, enabled):
-        if self.image_paths:
-            reply = QMessageBox.question(
-                self,
-                "Resize Mode Changed",
-                "Resize mode changed. Reload images?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes,
-            )
-            if reply == QMessageBox.Yes:
-                self._load_images(self.image_paths)
-            else:
-                self.clear_images()
+        if self.image_paths and self.nav_widget.confirm_resize_change(self, enabled):
+            self._load_images(self.image_paths)
 
     def clear_images(self):
         self._cancel_task("_yolo_task")

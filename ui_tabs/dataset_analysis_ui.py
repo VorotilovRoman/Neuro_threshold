@@ -27,4 +27,5 @@ def setup_dataset_analysis_ui(parent):
     from PyQt5.QtWidgets import QAbstractItemView
     from ui.workspace_ui import configure_item_view
     for view in parent.findChildren(QAbstractItemView):
-        configure_item_view(view)
+        if view is not parent.toolbox.navigation:
+            configure_item_view(view)

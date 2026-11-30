@@ -3,9 +3,9 @@
 Only UI lives here. Callers supply handlers; no dataset parsing, image reads,
 model inference or filesystem writes happen while configuring this component.
 """
-from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer
+from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer, QSignalBlocker
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy)
+                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
 
 TOOLBAR_STYLE = """
@@ -74,6 +74,7 @@ class DataControlsWidget(DatasetSourceWidget):
         self.output_buttons = {}
         self._output_readiness = {}
         self._pinned_outputs = set()
+        self._fold_pinned_outputs = False
         self.navigation_widget = None
         self._current = self._total = 0
         self._navigation_enabled = True
@@ -91,7 +92,7 @@ class DataControlsWidget(DatasetSourceWidget):
         self.header_layout.addWidget(self._bar, 1, Qt.AlignVCenter)
         self.file_menu_button = QToolButton(self)
         self.file_menu_button.setText("Файлы…")
-        self.file_menu_button.setToolTip("Загрузка моделей, весов, пресетов и дополнительных источников этой вкладки.")
+        self.file_menu_button.setToolTip("Загрузка моделей, весов и пресетов. В узкой панели здесь также доступны источники датасета.")
         self.file_menu_button.setPopupMode(QToolButton.InstantPopup)
         self.file_menu_button.setMenu(QMenu(self.file_menu_button))
         self.file_menu_button.menu().setToolTipsVisible(True)
@@ -129,6 +130,14 @@ class DataControlsWidget(DatasetSourceWidget):
             self.navigation_layout.insertWidget(self.navigation_layout.indexOf(self._resize_cb) + 1, self.log_checkbox)
         else:
             self.header_layout.addWidget(self.log_checkbox)
+        self.histogram_checkbox = QCheckBox('Показать гистограмму')
+        self.histogram_checkbox.setObjectName('showHistogram')
+        self.histogram_checkbox.setToolTip('Показать или скрыть гистограмму снимка.')
+        self.histogram_checkbox.hide()
+        if navigation:
+            self.navigation_layout.insertWidget(self.navigation_layout.indexOf(self.log_checkbox) + 1, self.histogram_checkbox)
+        else:
+            self.header_layout.addWidget(self.histogram_checkbox)
         if task is not None:
             self.configure_task(task)
         if not self.actions:
@@ -144,7 +153,15 @@ class DataControlsWidget(DatasetSourceWidget):
         button.setStyleSheet("")
         button.installEventFilter(self)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_sync_pending'):
+            self._schedule_sync()
+
     def eventFilter(self, watched, event):
+        if (watched is getattr(self, '_bar', None) and event.type() == QEvent.Resize
+                and hasattr(self, 'file_menu_button')):
+            self._schedule_sync()
         if event.type() == QEvent.Show and watched.property('topFileActionBound'):
             watched.hide()
         if watched in getattr(self, '_managed_buttons', ()) and event.type() == QEvent.StyleChange:
@@ -199,20 +216,33 @@ class DataControlsWidget(DatasetSourceWidget):
                 button.setEnabled(allowed)
         active = [item for item in self._bindings if self._binding_active(item)]
         inputs = [item for item in active if item['role'] == 'input']
-        self.file_menu_button.setVisible(bool(inputs))
-        self.file_menu_button.setEnabled(self._data_enabled and any(self._binding_enabled(item) for item in inputs))
+        source_menu = self._source_menu_needed()
+        self.file_menu_button.setVisible(bool(inputs) or source_menu)
+        self.file_menu_button.setEnabled(self._data_enabled and (
+            any(self._binding_enabled(item) for item in inputs)
+            or (source_menu and any(button.isEnabled() for button in self.buttons.values()))))
         ready = any(self._binding_loaded(item) for item in inputs)
         if self.file_menu_button.property('fileReady') != bool(ready):
             self.file_menu_button.setProperty('fileReady', bool(ready))
             self.file_menu_button.style().unpolish(self.file_menu_button)
             self.file_menu_button.style().polish(self.file_menu_button)
         bound_outputs = any(item['role'] == 'output' for item in active)
-        grouped = bound_outputs or len(set(self.output_buttons) - self._pinned_outputs) > 2
+        # Preserve all captions and disclosures in narrow annotation headers.
+        # Hidden save buttons keep their original callbacks in the output menu.
+        required = (self.navigation_widget.minimumSizeHint().width()
+                    + self.file_menu_button.sizeHint().width()
+                    + self.output_menu_button.sizeHint().width()
+                    + sum(self.output_buttons[key].sizeHint().width() + 4 for key in self._pinned_outputs)
+                    + 80) if self.navigation_widget is not None else 0
+        self._fold_pinned_outputs = bool(self._pinned_outputs and self.width() < required)
+        grouped = (self._fold_pinned_outputs or bound_outputs
+                   or len(set(self.output_buttons) - self._pinned_outputs) > 2)
         for key, button in self.output_buttons.items():
-            button.setVisible(not grouped or key in self._pinned_outputs)
+            button.setVisible(not grouped or (key in self._pinned_outputs and not self._fold_pinned_outputs))
         self.output_menu_button.setVisible(grouped)
         self.outputs_widget.setVisible(bool(self.output_buttons) or bound_outputs)
-        enabled = any(button.isEnabled() for key, button in self.output_buttons.items() if key not in self._pinned_outputs)
+        enabled = any(button.isEnabled() for key, button in self.output_buttons.items()
+                      if key not in self._pinned_outputs or self._fold_pinned_outputs)
         enabled = enabled or any(self._binding_enabled(item) for item in active if item['role'] == 'output')
         self.output_menu_button.setEnabled(enabled)
 
@@ -281,7 +311,26 @@ class DataControlsWidget(DatasetSourceWidget):
         self._sync_bindings()
         menu = self.file_menu_button.menu()
         menu.clear()
+        if self._source_menu_needed():
+            # A long navigation row can exhaust the source bar even before its
+            # overflow button fits. Keep its original actions reachable here.
+            menu.addSection('Загрузка датасета')
+            for button in self.buttons.values():
+                if button.menu() is not None:
+                    entry = menu.addMenu(button.text())
+                    entry.setEnabled(button.isEnabled())
+                    entry.addActions(button.menu().actions())
+                else:
+                    entry = menu.addAction(button.text())
+                    entry.setToolTip(button.toolTip())
+                    entry.setEnabled(button.isEnabled())
+                    entry.triggered.connect(button.click)
+            menu.addSeparator()
         self._populate_bindings(menu, 'input')
+
+    def _source_menu_needed(self):
+        return (bool(self.buttons) and not self._bar.isHidden()
+                and self._bar.width() < self._bar.minimumSizeHint().width())
 
     def _dispatch_source(self, action):
         if action == "yolo_yaml" and self.task == "classify":
@@ -373,7 +422,7 @@ class DataControlsWidget(DatasetSourceWidget):
         menu = self.output_menu_button.menu()
         menu.clear()
         for key, button in self.output_buttons.items():
-            if key in self._pinned_outputs:
+            if key in self._pinned_outputs and not self._fold_pinned_outputs:
                 continue
             if button.menu() is not None:
                 action = menu.addMenu(button.text())
@@ -418,6 +467,14 @@ class DataControlsWidget(DatasetSourceWidget):
             panel.bind_toggle(self.log_checkbox)
         return self.log_checkbox
 
+    def add_histogram_toggle(self, panel=None):
+        """One histogram disclosure immediately after the shared log checkbox."""
+        self.histogram_checkbox.show()
+        if panel is not None:
+            from ui.workspace_ui import bind_panel_toggle
+            bind_panel_toggle(self.histogram_checkbox, panel, 'гистограмму')
+        return self.histogram_checkbox
+
     def set_data_enabled(self, enabled):
         """Lock data actions during work while keeping log disclosure usable."""
         was_enabled = self._data_enabled
@@ -434,7 +491,7 @@ class DataControlsWidget(DatasetSourceWidget):
             widget.setEnabled(enabled)
         if self.navigation_widget is not None:
             for widget in self.navigation_widget.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
-                if widget is not self.log_checkbox:
+                if widget not in (self.log_checkbox, self.histogram_checkbox):
                     widget.setEnabled(enabled)
             self.set_current_index(self._current, self._total)
         self._schedule_sync()
@@ -449,7 +506,8 @@ class DataControlsWidget(DatasetSourceWidget):
         hint = super().minimumSizeHint()
         width = hint.width()
         for child in (getattr(self, "outputs_widget", None), getattr(self, "navigation_widget", None),
-                      getattr(self, "count_label", None), getattr(self, "log_checkbox", None)):
+                      getattr(self, "count_label", None), getattr(self, "log_checkbox", None),
+                      getattr(self, "histogram_checkbox", None)):
             if child is not None and child.parent() is self and not child.isHidden():
                 width += child.minimumSizeHint().width() + 4
         return QSize(width, hint.height())
@@ -529,6 +587,21 @@ class DataControlsWidget(DatasetSourceWidget):
     def is_resize_enabled(self):
         return self._resize_cb.isChecked()
 
+    def confirm_resize_change(self, owner, enabled, *, previous=None, message=None):
+        """Cancel restores the checkbox without dispatching another resize."""
+        previous = not bool(enabled) if previous is None else bool(previous)
+        answer = QMessageBox.question(
+            owner, 'Изменение рабочего размера',
+            message or ('Перезагрузить изображения с новым ограничением размера?\n'
+                        'Отмена сохранит снимки, результаты и разметку без изменений.'),
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        if answer == QMessageBox.Yes:
+            return True
+        with QSignalBlocker(self), QSignalBlocker(self._resize_cb):
+            self._resize_cb.setChecked(previous)
+        return False
+
     def set_current_index(self, idx, total):
         """
         Устанавливает текущий отображаемый индекс и общее количество изображений.
@@ -563,7 +636,7 @@ class DataControlsSwitcher(QWidget):
         layout.addWidget(QLabel("Задача:"))
         self.selector = QComboBox()
         self.selector.setMaximumWidth(280)
-        self.selector.setMinimumWidth(144)
+        self.selector.setMinimumWidth(112)
         self.selector.setToolTip("Задача разметки; полное название доступно в раскрытом списке.")
         layout.addWidget(self.selector)
         self.stack = QStackedWidget()

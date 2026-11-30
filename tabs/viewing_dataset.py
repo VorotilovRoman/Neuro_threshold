@@ -1037,54 +1037,20 @@ class ViewingDataset(QMainWindow):
     def on_resize_mode_changed(self, state):
         if not self.image_paths:
             return
-        reply = QMessageBox.question(
-            self,
-            "Resize Mode Changed",
-            "Resize mode changed. To apply, you need to reload images.\n"
-            "Do you want to reload images now?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
+        if not self.nav_widget.confirm_resize_change(self, state):
+            return
+        saved_targets = dict(self._save_label_map)
+        saved_kind = self._save_source_kind
+        self._load_images(
+            list(self.image_paths),
+            label_map=self._yaml_label_map if self._yaml_label_map else None,
+            mask_map=self._yaml_mask_map if self._yaml_mask_map else None,
+            label_folder=self._label_folder,
+            mask_folder=self.mask_folder,
+            mask_pixel_offset=self._mask_pixel_offset,
         )
-        if reply == QMessageBox.Yes:
-            saved_targets = dict(self._save_label_map)
-            saved_kind = self._save_source_kind
-            self._load_images(
-                list(self.image_paths),
-                label_map=self._yaml_label_map if self._yaml_label_map else None,
-                mask_map=self._yaml_mask_map if self._yaml_mask_map else None,
-                label_folder=self._label_folder,
-                mask_folder=self.mask_folder,
-                mask_pixel_offset=self._mask_pixel_offset,
-            )
-            self._save_label_map = saved_targets
-            self._save_source_kind = saved_kind
-        else:
-            if self._lazy_cache is not None:
-                self._lazy_cache.shutdown()
-                self._lazy_cache = None
-            self.image_paths = []
-            self.annotations = []
-            self.current_annotations = []
-            self.current_idx = 0
-            self.selected_index = -1
-            self._mask_cache = OrderedDict()
-            self._save_label_map = {}
-            self._save_source_kind = "images"
-            self.class_colors = {}
-            self._validation_per_image = {}
-            self.validation_status_label.setVisible(False)
-            self.validation_status_label.setText("")
-            self._source_image_index = None
-            self._source_image_for_crop = None
-            self.viewer.set_annotations([], 0, 0)
-            self.viewer.set_pixmap(numpy_to_qpixmap(None))
-            self.crop_view.set_annotations([], 0, 0)
-            self.crop_view.set_pixmap(numpy_to_qpixmap(None))
-            self.coord_list.clear()
-            self.nav_widget.set_current_index(0, 0)
-            self.update_navigation_state()
-            self.info_label.setText("No images")
-            self.log("Resize mode changed, images cleared. Please load images again.")
+        self._save_label_map = saved_targets
+        self._save_source_kind = saved_kind
 
     # ------------------------------------------------------------------
     # Работа со списком объектов

@@ -369,14 +369,8 @@ def setup_layout_dataset_ui(parent):
     # ============================================================
     # Кнопки управления логом и гистограммой
     # ============================================================
-    log_hist_layout = QHBoxLayout()
     parent.toggle_log_btn = parent.nav_widget.add_log_toggle()
-    parent.toggle_log_btn.setCheckable(True)
-    parent.toggle_hist_btn = QPushButton("Показать гистограмму")
-    parent.toggle_hist_btn.setCheckable(True)
-    log_hist_layout.addWidget(parent.toggle_hist_btn)
-    log_hist_layout.addStretch()
-    main_layout.addLayout(log_hist_layout)
+    parent.toggle_hist_btn = parent.nav_widget.add_histogram_toggle(parent.hist_container)
     parent.log_widget.bind_toggle(parent.toggle_log_btn)
     parent.delete_button.setToolTip("Удалить выбранную аннотацию из текущей разметки. Запись на диск выполняется отдельно кнопкой сохранения.")
     parent.delete_all_button.setToolTip("Удалить все аннотации текущего снимка. Исходный снимок не удаляется; изменения меток нужно сохранить.")
