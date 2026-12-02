@@ -14,6 +14,7 @@
       "test_utils_organization.UtilityContracts.test_all_utilities_have_domain_packages_and_no_qt_dependencies",
       "test_dependency_coverage.DependencyCoverageTests.test_all_external_imports_are_declared_in_base_or_optional_requirements",
       "test_obb_export.OBBGeometryContracts",
+      "test_sahi_preview.SahiPreviewButtonSmoke",
       "test_sahi_preview.SahiPreviewContracts.test_preview_needs_no_destination_reads_at_most_three_sources_and_writes_only_examples"
     ]
   },

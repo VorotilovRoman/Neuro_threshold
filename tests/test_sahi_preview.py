@@ -1,5 +1,6 @@
 """Before-export examples use actual slicing geometry and bounded temporary IO."""
 from concurrent.futures import CancelledError
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -94,6 +95,55 @@ class SahiPreviewContracts(unittest.TestCase):
                 self.assertEqual(len({i['source_file'] for i in result['coco']['images']}),1)
                 self.assertTrue(all(i['preview_status']=='excluded' for i in result['coco']['images']))
             finally:result['resource'].cleanup()
+
+
+@unittest.skipUnless(find_spec('PyQt5'), 'Qt is needed for the short preview-button check')
+class SahiPreviewButtonSmoke(unittest.TestCase):
+    def test_visible_button_opens_requested_tiles_before_full_generation(self):
+        code='''
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from PyQt5.QtWidgets import QApplication,QScrollArea
+from PyQt5.QtCore import QElapsedTimer,QPoint,Qt
+from PyQt5.QtTest import QTest
+from tabs.slice_dataset_sahi import SahiSlicerWindow,SliceWorker
+from test_sahi_preview import pairs
+app=QApplication([])
+def wait(predicate):
+ timer=QElapsedTimer();timer.start()
+ while not predicate() and timer.elapsed()<8000:QTest.qWait(10)
+ assert predicate()
+with TemporaryDirectory() as temporary:
+ root=Path(temporary);window=SahiSlicerWindow();window.resize(900,600);window.show()
+ window._apply_loaded_pairs(pairs(root,1),0,'auto',class_names_from_yaml={7:'part'})
+ wait(window._dataset_ready);wait(window.btn_preview.isEnabled)
+ assert window.output_folder is None and not window.btn_generate.isEnabled()
+ assert window.btn_preview.text()=='Показать предварительный результат'
+ assert window.preview_controls.parentWidget() is window.centralWidget()
+ for scroll in window.findChildren(QScrollArea):scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+ app.processEvents()
+ for widget in (window.btn_preview,window.visualize_spin):
+  position=widget.mapTo(window.centralWidget(),QPoint(0,0))
+  assert widget.isVisible() and window.centralWidget().rect().contains(position)
+  assert window.centralWidget().rect().contains(position+QPoint(widget.width()-1,widget.height()-1))
+ window.visualize_spin.setValue(0)
+ assert not window.btn_preview.isEnabled() and 'больше нуля' in window.btn_preview.toolTip()
+ window.visualize_spin.setValue(3);window.slice_size.setValue(64);window.overlap.setValue(.25)
+ with patch.object(SliceWorker,'start',side_effect=AssertionError('full generation must not start')):
+  window.btn_preview.click();wait(lambda:window.preview_dialog is not None);wait(lambda:not window._is_running())
+  dialog=window.preview_dialog;assert len(dialog.entries)==3
+  assert dialog.payload['parameters']['slice_size']==64 and dialog.payload['parameters']['overlap']==.25
+  folder=Path(dialog.payload['root']);assert folder.is_dir()
+  assert window.output_folder is None and window.worker is None and not (root/'export').exists()
+  assert dialog.view._current_pixmap is not None and not dialog.view._current_pixmap.isNull()
+  QTest.keyClick(dialog,Qt.Key_Escape);wait(lambda:window.preview_dialog is None)
+  assert not folder.exists()
+ window.close()
+'''
+        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,
+            env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
 @unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS')=='1','opt-in Qt')

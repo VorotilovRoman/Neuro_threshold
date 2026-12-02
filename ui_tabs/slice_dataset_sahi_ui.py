@@ -71,6 +71,30 @@ def setup_sahi_slicer_ui(parent):
 
     main_layout.addLayout(top_layout)
 
+    # Keep the before-generation action visible independently of settings scroll.
+    parent.preview_controls = QWidget()
+    preview_layout = QHBoxLayout(parent.preview_controls)
+    preview_layout.setContentsMargins(0, 0, 0, 0)
+    preview_layout.addWidget(QLabel("Тайлов для просмотра:"))
+    parent.visualize_spin = QSpinBox()
+    parent.visualize_spin.setRange(0, 50)
+    parent.visualize_spin.setValue(6)
+    parent.visualize_spin.setToolTip(
+        'Максимальное число тайлов в предварительном результате. '
+        'Также задаёт число PNG-примеров после генерации. 0 отключает примеры.'
+    )
+    preview_layout.addWidget(parent.visualize_spin)
+    parent.btn_preview = QPushButton('Показать предварительный результат')
+    parent.btn_preview.setStyleSheet(
+        'QPushButton { background: #1d4ed8; color: white; border: 1px solid #1e40af; '
+        'border-radius: 4px; padding: 5px 8px; font-weight: bold; } '
+        'QPushButton:disabled { background: #e5e7eb; color: #4b5563; border-color: #cbd5e1; }'
+    )
+    parent.btn_preview.clicked.connect(parent.on_preview)
+    preview_layout.addWidget(parent.btn_preview)
+    preview_layout.addStretch()
+    main_layout.addWidget(parent.preview_controls)
+
     # ============================================================
     # MAIN HORIZONTAL SPLITTER
     # ============================================================
@@ -289,24 +313,11 @@ def setup_sahi_slicer_ui(parent):
     parent.seed_spin.setValue(42)
     par_form.addRow("Seed:", parent.seed_spin)
 
-    parent.visualize_spin = QSpinBox()
-    parent.visualize_spin.setRange(0, 50)
-    parent.visualize_spin.setValue(6)
-    par_form.addRow("Примеров для просмотра:", parent.visualize_spin)
-    parent.visualize_spin.setToolTip('Число примеров предпросмотра до генерации; также число PNG после генерации. 0 отключает примеры.')
-    parent.btn_preview=QPushButton('Предпросмотр нарезки — без генерации датасета')
-    parent.btn_preview.clicked.connect(parent.on_preview)
-    par_form.addRow(parent.btn_preview)
-    hint = QLabel('Предпросмотр использует до 3 исходников, папка экспорта не нужна.\n'
-                  'Выделите снимки слева, чтобы выбрать их для примеров.')
-    hint.setWordWrap(True)
-    par_form.addRow(hint)
-
     right_layout.addWidget(par_group)
 
     parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет", pinned=True,
         enabled_when=lambda: getattr(parent,'_generation_ready',False))
-    parent.btn_visualize = parent.dataset_source.add_output('visualize',caption='Визуализировать тайлы',callback=parent.on_visualize)
+    parent.btn_visualize = parent.dataset_source.add_output('visualize',caption='Примеры после нарезки',callback=parent.on_visualize)
     parent.btn_generate.setStyleSheet(
         "background-color: #4CAF50; color: white; "
         "font-weight: bold; padding: 10px; font-size: 12pt;"

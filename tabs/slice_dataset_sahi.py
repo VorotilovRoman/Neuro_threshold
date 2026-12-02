@@ -693,11 +693,17 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.generation_ready_label.setText(reason or 'Исходник проверен. Можно запускать генерацию.')
         self.generation_ready_label.setStyleSheet('color: #a16207;' if reason else 'color: #15803d;')
         preview_reason=self._generation_block_reason(require_output=False)
-        self.btn_preview.setEnabled(not preview_reason and self.visualize_spin.value()>0)
-        self.btn_preview.setToolTip(preview_reason or 'Показать ограниченное число тайлов без генерации основного датасета. Папка экспорта не нужна.')
+        if not preview_reason and self.visualize_spin.value()<1:
+            preview_reason='Укажите число тайлов для просмотра больше нуля.'
+        self.btn_preview.setEnabled(not preview_reason)
+        self.btn_preview.setToolTip(preview_reason or
+            f'Показать до {self.visualize_spin.value()} тайлов с текущими параметрами нарезки и BBox. '
+            'Используются до 3 выделенных исходников (или из списка, если ничего не выделено). '
+            'Полный датасет не создаётся, папка экспорта не нужна.')
         visual_ready = bool(self.output_folder and (Path(self.output_folder)/'sliced_coco.json').is_file())
         self.btn_visualize.setEnabled(visual_ready and self.visualize_spin.value()>0 and not self._is_running())
-        self.btn_visualize.setToolTip('Укажите число примеров больше нуля; сначала создайте набор или выберите папку готового результата.')
+        self.btn_visualize.setToolTip('Сохранить PNG с рамками для уже созданного набора. '
+            'Для просмотра до нарезки нажмите «Показать предварительный результат» под верхней панелью.')
         self.dataset_source.set_data_enabled(not self._is_running())
 
     def _is_running(self):
