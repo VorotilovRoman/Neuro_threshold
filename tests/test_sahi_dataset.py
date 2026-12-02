@@ -43,7 +43,6 @@ def worker(root, source_path, **options):
     return SliceWorker(params)
 
 
-@unittest.skipUnless(SAHI_INSTALLED, 'requires extra sahi')
 class SahiBBoxPreparation(unittest.TestCase):
     def test_bbox_intersections_have_float_coordinates_and_exact_crop_pixels(self):
         with TemporaryDirectory() as temporary:
@@ -79,7 +78,7 @@ class SahiBBoxPreparation(unittest.TestCase):
                 categories=[dict(id=0,name='part')])
             path=root/'source.json';path.write_text(json.dumps(data));tiles=[]
             with patch('utils_new.dataset.sahi.read_image_with_fallback',return_value=pixels), \
-                 patch('sahi.slicing.get_slice_bboxes',return_value=[[23200,19000,24000,20000]]), \
+                 patch('utils_new.dataset.sahi.slice_bboxes',return_value=[[23200,19000,24000,20000]]), \
                  patch('utils_new.dataset.sahi.write_image',side_effect=lambda path,tile:tiles.append(tile)):
                 actual,_=slice_dataset(path,'',root/'tiles',channels=1)
             self.assertTrue(np.shares_memory(pixels,tiles[0]))
@@ -148,7 +147,6 @@ class SahiBBoxPreparation(unittest.TestCase):
             self.assertEqual(len(written),1)
 
 
-@unittest.skipUnless(SAHI_INSTALLED, 'requires extra sahi')
 class SahiSourceAndExport(unittest.TestCase):
     def test_missing_labels_empty_labels_and_filtered_classes_are_distinct(self):
         with TemporaryDirectory() as temporary:
@@ -292,6 +290,11 @@ class SahiNativeYOLO(unittest.TestCase):
                     slice_height=64,slice_width=64,overlap_height_ratio=.2,overlap_width_ratio=.2,
                     perform_standard_pred=False,verbose=0)
                 self.assertEqual(result.image.size,(96,64))
+                from utils_new.dataset.sahi import predict_yolo
+                applied=predict_yolo(model,read_image_with_fallback(data['images'][0]['file_name']),
+                    sahi=dict(slice_height=64,slice_width=64),conf=.001,iou=.45,imgsz=64,device='cpu')[0]
+                self.assertEqual(applied.orig_shape,(64,96))
+                self.assertEqual(applied.boxes.data.shape[1],6)
                 for prediction in result.object_prediction_list:
                     box=prediction.bbox.to_xyxy()
                     self.assertTrue(np.isfinite(box).all())

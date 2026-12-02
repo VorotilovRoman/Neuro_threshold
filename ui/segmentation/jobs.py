@@ -12,6 +12,7 @@ from utils_new.segmentation.result import ResultStatus
 class TaskController(QObject):
     completed = pyqtSignal(int, object, object)
     settled = pyqtSignal()
+    progressed = pyqtSignal(object, int, int)
 
     def __init__(self, owner):
         super().__init__(owner)
@@ -28,6 +29,15 @@ class TaskController(QObject):
         self._progress_token = None
         self._user_cancelled = False
         self.completed.connect(self._deliver, Qt.QueuedConnection)
+        self.progressed.connect(self._progress, Qt.QueuedConnection)
+
+    def report_progress(self, cancel, done, total):
+        if not self.closed:
+            self.progressed.emit(cancel, int(done), int(total))
+
+    def _progress(self, cancel, done, total):
+        if not self.closed and cancel is self._cancel and self._progress_token is not None:
+            self._progress_hub.update(self._progress_token, done, total)
 
     def key(self, frame_sensitive=True, dataset_sensitive=True):
         owner = self.owner
@@ -168,6 +178,7 @@ class BackgroundTask(QObject):
     result_ready = pyqtSignal(object)
     failed = pyqtSignal(str)
     settled = pyqtSignal()
+    progress_changed = pyqtSignal(int, int)
 
     def __init__(self, compute=None):
         super().__init__()

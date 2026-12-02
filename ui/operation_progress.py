@@ -387,7 +387,7 @@ class ToolbarProgress(QObject):
             QTimer.singleShot(0, self._window.close)
 
 
-def run_background_sync(owner, compute, label):
+def run_background_sync(owner, compute, label, *, with_progress=False):
     """Keep a synchronous model-loading API while leaving the Qt loop responsive.
 
     Only compute runs off-thread. Callers apply its result on the GUI thread;
@@ -396,10 +396,14 @@ def run_background_sync(owner, compute, label):
     from concurrent.futures import CancelledError
     from PyQt5.QtCore import QEventLoop
     from ui.segmentation.jobs import BackgroundTask
-    worker = BackgroundTask(compute)
+    worker = BackgroundTask(lambda event: compute(event,worker.progress_changed.emit)) if with_progress else BackgroundTask(compute)
     progress = ToolbarProgress(label, 'Остановить', 0, 0, owner, process_events=True)
     progress.canceled.connect(worker.cancel)
     progress.setWindowModality(Qt.WindowModal)
+    def updated(done,total):
+        progress.setRange(0,total)
+        progress.setValue(done)
+    worker.progress_changed.connect(updated, Qt.QueuedConnection)
     loop = QEventLoop(owner)
     result = {}
     worker.result_ready.connect(lambda value: result.update(value=value), Qt.QueuedConnection)

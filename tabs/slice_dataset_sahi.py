@@ -25,8 +25,8 @@ from ui.segmentation.jobs import BackgroundTask
 
 from ui.workspace_ui import set_panel_visible
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import Qt, QUrl, pyqtSignal
+from PyQt5.QtGui import QKeySequence, QDesktopServices
 from PyQt5.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QShortcut
 
 from ui_tabs.slice_dataset_sahi_ui import setup_sahi_slicer_ui
@@ -40,13 +40,6 @@ from utils_new.import_export.coco import export_coco_yolo
 from utils_new.import_export.json_objects import write_json_atomic
 from utils_new.dataset.preparation import allocate_split_counts, plan_source_splits
 from utils_new.dataset.sahi import slice_dataset
-
-try:
-    from sahi.slicing import get_slice_bboxes
-    SAHI_AVAILABLE = True
-except ImportError:
-    SAHI_AVAILABLE = False
-
 
 # ==================================================================
 # YOLO .txt → COCO-аннотации
@@ -118,6 +111,7 @@ def subsample_negative_tiles(coco_dict, image_dir, keep_ratio=0.1, seed=42, log=
     result['annotations'] = [a for a in result.get('annotations', []) if a['image_id'] in kept]
     result.setdefault('sahi_statistics', {}).update(tiles_before_background=len(coco_dict['images']), tiles=len(result['images']),
                                                   kept_partial_tiles=sum(bool(i.get('dropped_fragments')) for i in result['images']),
+                                                  kept_other_class_tiles=sum(bool(i.get('ignored_objects')) for i in result['images']),
                                                   background_tiles_before=len(all_negative), background_tiles_kept=count+len(protected),
                                                   background_sampling_candidates=len(negative), background_train_only=train_only)
     log(f"   Фоновых тайлов: {len(negative)} → {count}")
@@ -219,7 +213,7 @@ def write_yolo_yaml(output_dir, class_names, channels=3):
     write_classes_and_yaml(output_dir, dict(enumerate(class_names)), yolo_channels=int(channels))
 
 
-def visualize_samples(coco_json_path, output_dir, n=3, log=print):
+def visualize_samples(coco_json_path, output_dir, n=3, log=print, cancel=lambda:False):
     try:
         import cv2
         import numpy as np
@@ -241,6 +235,8 @@ def visualize_samples(coco_json_path, output_dir, n=3, log=print):
     from utils_new.import_export.images import read_image, write_image
 
     for img in samples:
+        if cancel():
+            raise CancelledError('Визуализация отменена')
         fname = img.get("file_name", "").replace("\\", "/")
         src = os.path.join(output_dir, fname)
         if not os.path.exists(src):
@@ -345,7 +341,8 @@ class SliceWorker(BackgroundTask):
         self._check_cancel()
         if not coco_dict.get('images'):
             raise RuntimeError('После нарезки не осталось тайлов. Уменьшите минимальную долю объекта '
-                               'или увеличьте размер тайла; проверьте статистику фрагментов в логе.')
+                               'или увеличьте размер тайла, включите нужные классы; '
+                               'проверьте статистику исключённых тайлов в логе.')
 
         self.progress_signal.emit(-1, "Разделение и перемещение...")
         final_dict, final_json = split_and_move(
@@ -423,6 +420,8 @@ class SliceWorker(BackgroundTask):
                                  'Это может создавать ложные фоновые примеры для YOLO.')
         if stats['converted_sources']:
             self.warnings.append('Снимки нестандартной глубины преобразованы в uint8; подробности в манифесте.')
+        if stats['kept_other_class_tiles']:
+            self.warnings.append(f"Тайлов с объектами исключённых классов без меток: {stats['kept_other_class_tiles']}.")
         from collections import Counter
         split_counts = dict(Counter(Path(i['file_name']).parts[1] for i in final_dict['images']))
         manifest = dict(schema_version=1, task='detect', grid='sahi',
@@ -437,6 +436,7 @@ class SliceWorker(BackgroundTask):
                         f"выборки: {split_counts}.\n"
                         f"Исключено тайлов с отброшенными фрагментами: {stats['excluded_partial_tiles']}.")
         if p.get('source_selection'):
+            self.summary += f"\nИсключено тайлов с невыбранными классами: {stats['excluded_other_class_tiles']}."
             self.summary += f"\nПропущено исходников: {p['source_selection']}."
         if self.warnings:
             self.summary += '\n\nПредупреждения:\n' + '\n'.join(self.warnings)
@@ -462,6 +462,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.output_folder = None
         self.pairs = []
         self.worker = None
+        self.visual_worker = None
         self._source_preparing = False
 
         self.unique_classes = []
@@ -526,14 +527,13 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             self._log_exception("Ошибка первичной синхронизации UI", e)
 
         self.log("SAHI Slicer готов к работе.")
-        if not SAHI_AVAILABLE:
-            self.log("⚠️ SAHI не установлен! pip install sahi")
-
         self.update_generate_button_state()
 
     def closeEvent(self, event):
         if self.worker is not None:
             self.worker.close()
+        if self.visual_worker is not None:
+            self.visual_worker.close()
         if self._temp_coco_path and os.path.exists(self._temp_coco_path):
             try:
                 os.remove(self._temp_coco_path)
@@ -667,22 +667,54 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         folder = self.output_folder
         if not folder or not os.path.isdir(folder):
             return
-        if sys.platform == 'win32':
-            os.startfile(folder)
-        elif sys.platform == 'darwin':
-            os.system(f'open "{folder}"')
-        else:
-            os.system(f'xdg-open "{folder}"')
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _generation_block_reason(self):
+        if self._is_running():
+            return 'Дождитесь завершения текущей операции или остановите её.'
+        if not getattr(self, 'pairs', ()):
+            return 'Загрузите исходные снимки и BBox-разметку.'
+        if not self._dataset_ready():
+            return 'Выполняется загрузка/проверка исходного набора. Дождитесь её завершения.'
+        if not getattr(self, 'output_folder', None):
+            return 'Выберите пустую папку результата: «Файлы… → Папка результата SAHI…».'
+        if not self.get_class_names_from_table():
+            return 'Выберите хотя бы один класс. Для фонового набора загрузите YAML с именами классов.'
+        return ''
 
     def update_generate_button_state(self):
-        has_pairs = bool(self.pairs)
-        has_output = bool(self.output_folder)
-        can_run = bool(SAHI_AVAILABLE and has_pairs and has_output and self._dataset_ready())
-        self.btn_generate.setEnabled(can_run and not self._is_running())
+        reason = self._generation_block_reason()
+        self._generation_ready = not bool(reason)
+        self.btn_generate.setEnabled(self._generation_ready)
+        self.btn_generate.setToolTip(reason or 'Создать тайлы и разметку с выбранными параметрами.')
+        self.generation_ready_label.setText(reason or 'Исходник проверен. Можно запускать генерацию.')
+        self.generation_ready_label.setStyleSheet('color: #a16207;' if reason else 'color: #15803d;')
+        visual_ready = bool(self.output_folder and (Path(self.output_folder)/'sliced_coco.json').is_file())
+        self.btn_visualize.setEnabled(visual_ready and self.visualize_spin.value()>0 and not self._is_running())
+        self.btn_visualize.setToolTip('Укажите число примеров больше нуля; сначала создайте набор или выберите папку готового результата.')
         self.dataset_source.set_data_enabled(not self._is_running())
 
     def _is_running(self):
-        return self._source_preparing or (self.worker is not None and self.worker.isRunning()) or (hasattr(self, "_dataset_tasks") and self._dataset_tasks.busy("sahi-source"))
+        return (getattr(self, '_source_preparing', False)
+                or any(worker is not None and worker.isRunning() for worker in (getattr(self,'worker',None),getattr(self,'visual_worker',None)))
+                or (hasattr(self, "_dataset_tasks") and self._dataset_tasks.busy("sahi-source")))
+
+    def on_visualize(self):
+        if self._is_running() or self.visualize_spin.value() < 1 or not self.output_folder:
+            return
+        output, count = self.output_folder, self.visualize_spin.value()
+        path = Path(output)/'sliced_coco.json'
+        if not path.is_file():
+            return
+        self.visual_worker = BackgroundTask(lambda cancel: visualize_samples(path, output, count, cancel=cancel.is_set))
+        self.visual_worker.result_ready.connect(lambda _: QMessageBox.information(self, 'Визуализация',
+            f'Примеры с рамками сохранены в:\n{Path(output)/"visualization"}'))
+        self.visual_worker.failed.connect(lambda error: QMessageBox.warning(self,'Визуализация',error))
+        self.visual_worker.settled.connect(self.update_generate_button_state)
+        from ui.operation_progress import track_task
+        track_task(self,self.visual_worker,'Визуализация тайлов SAHI')
+        self.visual_worker.start()
+        self.update_generate_button_state()
 
     # ==================================================================
     # Генерация
@@ -690,10 +722,6 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
     def on_generate(self):
         if not self._dataset_ready() or self._is_running():
             self.log("Дождитесь завершения проверки датасета или текущей нарезки.")
-            return
-        if not SAHI_AVAILABLE:
-            QMessageBox.critical(self, "SAHI не установлен",
-                                 "Установите: pip install sahi")
             return
         if not self.output_folder:
             QMessageBox.warning(self, "Ошибка",
@@ -725,6 +753,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             'visualize': self.visualize_spin.value(),
             'exclude_partial': self.exclude_partial.isChecked(),
             'background_train_only': self.background_train_only.isChecked(),
+            'include_empty_annotations': self.include_empty_annotations.isChecked(),
+            'unlabelled_as_background': self.unlabelled_as_background.isChecked(),
         }
 
         from ui.dataset_loading import dataset_tasks
@@ -755,6 +785,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self._source_preparing = True
         dataset_tasks(self).start('sahi-source', CocoPairsJob, list(self.pairs), names, self.input_format,
             dict(bbox_only=True, include_empty=self.include_empty_annotations.isChecked(),
+                 unlabelled_as_background=self.unlabelled_as_background.isChecked(),
                  preserve_splits=self.preserve_splits.isChecked(), source_yaml=getattr(self, '_source_yaml_path', None)),
             label='Подготовка COCO для нарезки…', finished=prepared, deliver_errors=True)
         self.update_generate_button_state()

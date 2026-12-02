@@ -716,12 +716,17 @@ class YOLOSegmentor(BaseSegmentor):
         )
         return roi_mask
 
-    def _infer(self, image, conf=0.25, iou=0.45, imgsz=640, save=False):
+    def _infer(self, image, conf=0.25, iou=0.45, imgsz=640, save=False, sahi=None, sahi_cancel=lambda:False, sahi_progress=None):
         device_arg = None if self.device == 'auto' else self.device
+        if sahi is not None:
+            from utils_new.dataset.sahi import predict_yolo
+            return predict_yolo(self.model,image,sahi=sahi,cancel=sahi_cancel,progress=sahi_progress,conf=conf,iou=iou,imgsz=imgsz,
+                                save=save,device=device_arg)[0]
         return self.model.predict(image, conf=conf, iou=iou, imgsz=imgsz, save=save,
                                   verbose=False, retina_masks=True, device=device_arg)[0]
 
-    def predict_result(self, image, conf=0.25, iou=0.45, imgsz=640, save=False, allow_box_otsu=False):
+    def predict_result(self, image, conf=0.25, iou=0.45, imgsz=640, save=False, allow_box_otsu=False,
+                       sahi=None, sahi_cancel=lambda:False, sahi_progress=None):
         from utils_new.annotations.adapters import from_ultralytics_result
         from utils_new.annotations.masks import annotation_binary_mask
         from utils_new.annotations.model import ImageSize
@@ -729,7 +734,8 @@ class YOLOSegmentor(BaseSegmentor):
 
         if self.metadata.get('task') == 'classify':
             raise ValueError('Классификатор YOLO не предсказывает маски или геометрию объектов.')
-        result = self._infer(image, conf, iou, imgsz, save)
+        result = (self._infer(image, conf, iou, imgsz, save, sahi, sahi_cancel, sahi_progress) if sahi is not None
+                  else self._infer(image, conf, iou, imgsz, save))
         size = ImageSize(image.shape[1], image.shape[0])
         annotations = from_ultralytics_result(result, size)
         masks = getattr(result, 'masks', None)

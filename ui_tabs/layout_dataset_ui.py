@@ -199,6 +199,9 @@ def setup_layout_dataset_ui(parent):
     auto_params.addWidget(parent.auto_device_combo, 3, 1)
 
     auto_layout.addLayout(auto_params)
+    from ui.sahi_inference import SahiInferenceSettings
+    parent.auto_sahi = SahiInferenceSettings()
+    auto_layout.addWidget(parent.auto_sahi)
 
     # Поведение при авторазметке
     parent.chk_auto_replace = QCheckBox("Заменить существующие аннотации")

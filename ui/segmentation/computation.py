@@ -128,6 +128,7 @@ def run_dl(owner):
             imgsz=widget._imgsz.value(),
             save=widget._save.isChecked(),
             allow_box_otsu=widget._box_otsu.isChecked(),
+            sahi=widget.sahi.get_params(),
         )
     if name == "ONNX / NCNN":
         parameters["threshold"] = owner.custom_settings._threshold.value()
@@ -144,7 +145,8 @@ def run_dl(owner):
     owner.jobs.start(
         "Сегментация модели",
         lambda cancel: operations.predict_dl(
-            model, image, parameters, overrides, cancel
+            model, image, parameters, overrides, cancel,
+            progress=lambda done,total:owner.jobs.report_progress(cancel,done,total)
         ),
         lambda value: accept_dl(owner, value, frame),
     )

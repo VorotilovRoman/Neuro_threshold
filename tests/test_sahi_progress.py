@@ -97,7 +97,7 @@ with TemporaryDirectory() as temporary:
   assert (root/'result/data.yaml').is_file()
   cfg=__import__('yaml').safe_load((root/'result/data.yaml').read_text());assert cfg['channels']==1
   assert window.dataset_source._data_enabled
-  window.output_folder=str(root/'invalid');window.class_table.cellWidget(0,4).setChecked(False)
+  window.output_folder=str(root/'invalid');Path(pairs[0][1]).write_text('7 .5 .5 -1 .2\\n')
   window.on_generate();wait(lambda:not window._source_preparing)
   wait(window.btn_generate.isEnabled);assert warning.called
   assert not (root/'invalid').exists()

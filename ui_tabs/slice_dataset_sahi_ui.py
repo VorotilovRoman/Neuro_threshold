@@ -139,6 +139,10 @@ def setup_sahi_slicer_ui(parent):
     parent.include_empty_annotations.setText('Включать исходники с пустым TXT (подтверждённый фон)')
     parent.include_empty_annotations.setToolTip('Снимки без TXT не используются для обучения: неизвестная разметка не является фоном.')
     labels_vbox.addWidget(parent.include_empty_annotations)
+    parent.unlabelled_as_background = QCheckBox('Считать снимки без TXT подтверждённым фоном')
+    parent.unlabelled_as_background.setToolTip('Включайте, только если вы проверили, что на этих снимках нет объектов. '
+        'Отсутствующий TXT сам по себе не подтверждает фон. Настройка не зависит от включения пустых TXT.')
+    labels_vbox.addWidget(parent.unlabelled_as_background)
 
     left_layout.addWidget(labels_group)
 
@@ -191,6 +195,9 @@ def setup_sahi_slicer_ui(parent):
     out_row.addWidget(parent.btn_browse_output)
     out_row.addWidget(parent.btn_open_output)
     out_form.addRow("Папка:", out_row)
+    parent.generation_ready_label = QLabel()
+    parent.generation_ready_label.setWordWrap(True)
+    out_form.addRow(parent.generation_ready_label)
 
     right_layout.addWidget(out_group)
 
@@ -211,17 +218,19 @@ def setup_sahi_slicer_ui(parent):
     par_form.addRow("Перекрытие (0..1):", parent.overlap)
 
     parent.min_area_ratio = QDoubleSpinBox()
-    parent.min_area_ratio.setRange(0.01, 1.0)
+    parent.min_area_ratio.setRange(0.0, 1.0)
     parent.min_area_ratio.setSingleStep(0.05)
     parent.min_area_ratio.setDecimals(2)
     parent.min_area_ratio.setValue(0.30)
-    parent.min_area_ratio.setToolTip('Площадь части BBox внутри тайла / площадь исходного BBox. Например, 0.30 сохраняет части от 30%.')
+    parent.min_area_ratio.setToolTip('Площадь части BBox внутри тайла / площадь исходного BBox. Например, 0.30 сохраняет части от 30%. '
+        '0 — сохранять BBox всех видимых фрагментов, в том числе маленьких: метки не отбрасываются.')
     par_form.addRow("Мин. доля BBox:", parent.min_area_ratio)
 
-    parent.exclude_partial = QCheckBox('Исключать тайлы с отброшенными фрагментами объектов')
+    parent.exclude_partial = QCheckBox('Исключать тайлы с объектами без меток')
     parent.exclude_partial.setChecked(True)
-    parent.exclude_partial.setToolTip('Если хотя бы один видимый BBox не прошёл минимальную долю, весь тайл исключается. '
-        'Иначе видимый фрагмент останется без метки и может стать ложным фоном. Для больших объектов уменьшите долю или увеличьте тайл.')
+    parent.exclude_partial.setToolTip('Если хотя бы один BBox не прошёл минимальную долю или виден объект невыбранного класса, '
+        'весь тайл исключается. Это действует и при наличии других корректных объектов. '
+        'Чтобы сохранить все размеченные фрагменты, установите долю 0 и включите нужные классы.')
     par_form.addRow(parent.exclude_partial)
 
     parent.keep_negative = QDoubleSpinBox()
@@ -262,6 +271,7 @@ def setup_sahi_slicer_ui(parent):
     parent.annotation_format_combo.setCurrentIndex(0)
     parent.annotation_format_combo.setToolTip(
         'SAHI для YOLO Detect: вход и выход BBox, TXT: class cx cy w h. '
+        'При BBox-входе Auto и BBox дают одинаковый результат: Auto определяет тип, BBox задаёт его явно. '
         'OBB/Segment/Pose не преобразуются в BBox молча — загрузите исходник с BBox.'
     )
     par_form.addRow("Формат YOLO:", parent.annotation_format_combo)
@@ -283,10 +293,18 @@ def setup_sahi_slicer_ui(parent):
     parent.visualize_spin.setRange(0, 50)
     parent.visualize_spin.setValue(0)
     par_form.addRow("Визуализировать:", parent.visualize_spin)
+    parent.visualize_spin.setToolTip('Число PNG с рамками: создаются после генерации. 0 — без примеров. '
+        'Для готового результата нажмите «Визуализировать тайлы».')
+    hint = QLabel('Примеры с рамками сохраняются после генерации в visualization/.\n'
+                  'Для готового набора можно запустить визуализацию отдельно.')
+    hint.setWordWrap(True)
+    par_form.addRow(hint)
 
     right_layout.addWidget(par_group)
 
-    parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет")
+    parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет", pinned=True,
+        enabled_when=lambda: getattr(parent,'_generation_ready',False))
+    parent.btn_visualize = parent.dataset_source.add_output('visualize',caption='Визуализировать тайлы',callback=parent.on_visualize)
     parent.btn_generate.setStyleSheet(
         "background-color: #4CAF50; color: white; "
         "font-weight: bold; padding: 10px; font-size: 12pt;"
@@ -326,6 +344,7 @@ def setup_sahi_slicer_ui(parent):
     parent.btn_browse_output.clicked.connect(parent.browse_output)
     parent.btn_open_output.clicked.connect(parent.open_output_folder)
     parent.btn_generate.clicked.connect(parent.on_generate)
+    parent.visualize_spin.valueChanged.connect(parent.update_generate_button_state)
     parent.dataset_source.collect_file_actions(parent, context=parent)
     from ui.workspace_ui import configure_item_view
     configure_item_view(parent.file_list)

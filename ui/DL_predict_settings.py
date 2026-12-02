@@ -125,6 +125,9 @@ class YOLOInferenceSettings(BaseInferenceSettings):
             "Для обычных *-seg.pt оставьте выключенным. Гибрид предполагает тёмные объекты на светлом фоне и не заменяет сегментационную модель."
         )
         layout.addWidget(self._box_otsu)
+        from ui.sahi_inference import SahiInferenceSettings
+        self.sahi = SahiInferenceSettings()
+        layout.addWidget(self.sahi)
 
         # Сигналы
         self._model_path.textChanged.connect(self.model_path_changed.emit)
@@ -153,6 +156,7 @@ class YOLOInferenceSettings(BaseInferenceSettings):
             "conf": self._conf.value(),
             "iou": self._iou.value(),
             "save": self._save.isChecked(),
+            "sahi": self.sahi.get_params(),
         }
 
 

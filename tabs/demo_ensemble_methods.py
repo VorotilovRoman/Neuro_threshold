@@ -50,7 +50,7 @@ class YoloInferThread(BackgroundTask):
     class_names_signal = pyqtSignal(dict)
     finished_signal = pyqtSignal(bool, str)
 
-    def __init__(self, model_path, img, conf, iou, imgsz, device, save):
+    def __init__(self, model_path, img, conf, iou, imgsz, device, save, sahi=None):
         super().__init__()
         self.model_path = model_path
         self.img = img
@@ -59,6 +59,7 @@ class YoloInferThread(BackgroundTask):
         self.imgsz = imgsz
         self.device = device
         self.save = save
+        self.sahi = sahi
 
     def log(self, message):
         self.publish(self.log_signal, message)
@@ -82,8 +83,11 @@ class YoloInferThread(BackgroundTask):
             self.publish(self.progress_signal, 30)
             if self.cancelled:
                 return
-            results = model(
+            from utils_new.dataset.sahi import predict_yolo
+            results = predict_yolo(model,
                 self.img,
+                sahi=self.sahi, cancel=lambda:self.cancelled,
+                progress=lambda done,total:self.publish(self.progress_signal,round(30+70*done/total)),
                 conf=self.conf,
                 iou=self.iou,
                 imgsz=self.imgsz,
@@ -374,7 +378,7 @@ class YoloDemoWindow(QMainWindow):
 
         self.yolo_inference_running = True
         self.infer_thread = YoloInferThread(
-            model_path, img, conf, iou, imgsz, device, save
+            model_path, img, conf, iou, imgsz, device, save, sahi=self.yolo_settings.sahi.get_params()
         )
         self.infer_thread.log_signal.connect(self.log)
         self.infer_thread.progress_signal.connect(self.update_progress)

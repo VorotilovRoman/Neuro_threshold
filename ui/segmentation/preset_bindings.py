@@ -419,9 +419,15 @@ class DeepLearningPresetManager(MethodPresetManager):
 
     def _capture_extra(self, state):
         state['sam'] = self.main.sam_panel.get_settings()
+        state['sahi'] = self.main.yolo_settings.sahi.settings()
 
     def _validate(self, state):
         super()._validate(state)
+        if 'sahi' in state:
+            from utils_new.dataset.sahi import validate_sahi_options
+            values=dict(state['sahi']);enabled=values.pop('enabled',False)
+            if type(enabled) is not bool:raise ValueError('SAHI: enabled должен быть bool')
+            validate_sahi_options(values)
         if 'sam' in state:
             self.main.sam_panel.validate_settings(state['sam'])
         elif state.get('model') == 'SAM':
@@ -429,6 +435,7 @@ class DeepLearningPresetManager(MethodPresetManager):
 
     def _after_apply(self, state):
         main = self.main
+        main.yolo_settings.sahi.set_settings(state.get('sahi',{}))
         if 'sam' in state:
             main.sam_panel.set_settings(state['sam'])
         main.on_model_changed(main.model_combo.currentIndex())

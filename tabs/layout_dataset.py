@@ -1078,7 +1078,7 @@ class Labeler(QMainWindow):
             QMessageBox.critical(self, "Ошибка", f"Не удалось загрузить модель:\n{e}")
             self.log(f"[Auto-label] Ошибка загрузки модели: {e}")
 
-    def _auto_infer_one(self, img_bgr):
+    def _auto_infer_one(self, img_bgr, cancel=None):
         """Прогон YOLO на одном изображении.
         Возвращает (unified_annotations, kind)."""
         if self.auto_model is None:
@@ -1091,14 +1091,25 @@ class Labeler(QMainWindow):
         imgsz = int(self.auto_imgsz_spin.value())
         device = self._resolve_auto_device()
 
-        results = self.auto_model(
-            img_bgr,
-            conf=conf,
-            iou=iou,
-            imgsz=imgsz,
-            device=device,
-            verbose=False,
-        )
+        sahi = self.auto_sahi.get_params()
+        if sahi is not None:
+            from utils_new.dataset.sahi import predict_yolo
+            from ui.operation_progress import run_background_sync
+            model = self.auto_model
+            def state_key():
+                return (id(self._lazy_cache), self.current_index, tuple(self.image_paths), id(self.auto_model),
+                        _annotation_signature(self.current_annotations))
+            started = state_key()
+            results = run_background_sync(self, lambda event,advanced: predict_yolo(model,img_bgr,sahi=sahi,
+                conf=conf,iou=iou,imgsz=imgsz,device=device,
+                progress=advanced, cancel=lambda:event.is_set() or (cancel is not None and cancel())),
+                'Авторазметка YOLO + SAHI',with_progress=True)
+            if cancel is not None and cancel():
+                raise CancelledError('Авторазметка SAHI отменена')
+            if started != state_key():
+                raise CancelledError('Исходник или разметка изменились; результат SAHI не применён')
+        else:
+            results = self.auto_model(img_bgr,conf=conf,iou=iou,imgsz=imgsz,device=device,verbose=False)
         if not results:
             return [], "unknown"
 
@@ -1362,6 +1373,9 @@ class Labeler(QMainWindow):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             unified, kind = self._auto_infer_one(img)
+        except CancelledError:
+            self.log('[Auto-label] Инференс отменён; результат не применён.')
+            return
         except Exception as e:
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Ошибка", f"Не удалось выполнить инференс:\n{e}")
@@ -1467,8 +1481,11 @@ class Labeler(QMainWindow):
 
             # --- Инференс ---
             try:
-                unified, kind = self._auto_infer_one(img)
+                unified, kind = self._auto_infer_one(img, cancel=progress.wasCanceled)
                 kind_seen = kind
+            except CancelledError:
+                progress.cancel()
+                break
             except Exception as e:
                 errors += 1
                 self.log(

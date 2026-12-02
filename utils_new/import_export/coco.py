@@ -474,23 +474,24 @@ class CocoPairsJob:
             if path in seen:
                 raise ValueError(f'Повторный исходный снимок SAHI: {path}')
             seen.add(path)
-            if pair[1] is None:
+            if pair[1] is None and not self.options.get('unlabelled_as_background', False):
                 skipped['unlabelled'] += 1
                 continue
             width, height = image_size_from_file(path)
             values = read_yolo_labels(pair[1], ImageSize(width, height), strict=True,
-                        format_hint=self.input_format)
+                        format_hint=self.input_format) if pair[1] is not None else []
             if self.options.get('bbox_only') and any(ann.kind != 'detect' for ann in values):
                 raise ValueError(f'SAHI для YOLO Detect принимает только BBox: {pair[1]}')
             selected = [ann for ann in values if ann.class_id in self.class_names]
             if values and not selected:
                 skipped['filtered'] += 1
                 continue
-            if not values and not self.options.get('include_empty', False):
+            if pair[1] is not None and not values and not self.options.get('include_empty', False):
                 skipped['empty'] += 1
                 continue
             images.append(dict(id=index, file_name=str(path), width=width, height=height,
-                               annotation_status='labelled'))
+                               annotation_status='labelled', background_confirmed_without_txt=pair[1] is None,
+                               ignored_bboxes=[_coco_record(ann, index, 0)['bbox'] for ann in values if ann.class_id not in self.class_names]))
             if split_map:
                 if str(path) not in split_map:
                     raise ValueError(f'Нет исходного split YAML для снимка: {path}')

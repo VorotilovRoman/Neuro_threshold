@@ -181,12 +181,14 @@ def optimal_k(images, spec, cancel):
     )
 
 
-def predict_dl(model, image, parameters, overrides, cancel):
+def predict_dl(model, image, parameters, overrides, cancel, progress=None):
     checkpoint(cancel)
     metadata = getattr(model, "metadata", None)
     if metadata is not None:
         metadata.update(overrides)
     predict = getattr(model, 'predict_result', model.predict)
+    if parameters.get('sahi') is not None:
+        parameters = dict(parameters, sahi_cancel=cancel.is_set, sahi_progress=progress)
     mask = predict(image, **parameters)
     checkpoint(cancel)
     return mask

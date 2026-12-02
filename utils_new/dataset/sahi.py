@@ -13,6 +13,28 @@ from utils_new.import_export.images import read_image_with_fallback, write_image
 from utils_new.import_export.json_objects import write_json_atomic
 
 
+def slice_bboxes(height, width, tile, overlap):
+    """SAHI's fixed grid, also available without the optional inference package."""
+    step = tile - int(tile * overlap)
+    if step <= 0:
+        raise ValueError('Шаг нарезки должен быть положительным')
+    grid = []
+    y = 0
+    while True:
+        y0, y1 = max(0, min(y + tile, height) - tile), min(y + tile, height)
+        x = 0
+        while True:
+            x0, x1 = max(0, min(x + tile, width) - tile), min(x + tile, width)
+            grid.append([x0,y0,x1,y1])
+            if x1 == width:
+                break
+            x = x1 - int(tile * overlap)
+        if y1 == height:
+            break
+        y = y1 - int(tile * overlap)
+    return grid
+
+
 def source_split_map(yaml_path):
     """Read the approved YAML paths, without inferring split from folder names."""
     from utils_new.import_export.dataset_sources import defaults
@@ -42,8 +64,6 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
     the entire affected tile, including otherwise positive tiles, rather than
     publishing false background. Missing labels are never verified negatives.
     """
-    from sahi.slicing import get_slice_bboxes
-
     if isinstance(slice_size, bool) or int(slice_size) != slice_size or slice_size < 1:
         raise ValueError('Размер тайла должен быть положительным целым числом')
     if not all(math.isfinite(v) and 0 <= v <= 1 for v in (overlap, min_area_ratio)) or overlap == 1:
@@ -82,6 +102,7 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
     result = dict(images=[], annotations=[], categories=categories)
     stats = dict(source_images=len(images), unlabelled_sources=0, candidate_tiles=0,
                  excluded_partial_tiles=0, kept_partial_tiles=0, dropped_fragments=0,
+                 excluded_other_class_tiles=0, kept_other_class_tiles=0,
                  converted_sources=[])
     used_sources = set()
     last_progress = 0.
@@ -108,6 +129,11 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
             log(f'SAHI: {path}: {image.dtype} → uint8, общее преобразование ImageStats.to_uint8')
             image = ImageStats.to_uint8(image)
         source_anns = by_image[meta['id']]
+        ignored = np.array(meta.get('ignored_bboxes', []), dtype=np.float64).reshape(-1,4)
+        if len(ignored):
+            if not np.isfinite(ignored).all() or np.any(ignored[:,2:] <= 0):
+                raise ValueError(f'Некорректная геометрия исключённых классов: {path}')
+            ignored[:,2:] += ignored[:,:2]
         boxes = np.array([ann['bbox'] for ann in source_anns], dtype=np.float64).reshape(-1, 4)
         if len(boxes):
             boxes[:, 2:] += boxes[:, :2]
@@ -118,8 +144,7 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
         areas = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
         if np.any(areas <= 0):
             raise ValueError(f'Вырожденный BBox после ограничения кадром: {path}')
-        crops = get_slice_bboxes(height, width, slice_height=int(slice_size),
-                slice_width=int(slice_size), overlap_height_ratio=overlap, overlap_width_ratio=overlap)
+        crops = slice_bboxes(height, width, int(slice_size), overlap)
         for crop_index, crop in enumerate(crops):
             checkpoint()
             now = monotonic()
@@ -134,10 +159,16 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
             visible = intersection > 0
             retained = visible & (intersection / areas >= min_area_ratio - 1e-12)
             dropped = int(np.count_nonzero(visible & ~retained))
+            ignored_visible = int(np.count_nonzero(np.all(
+                np.minimum(ignored[:,2:],[x1,y1]) > np.maximum(ignored[:,:2],[x0,y0]), axis=1)))
             stats['dropped_fragments'] += dropped
             if dropped and exclude_partial:
                 stats['excluded_partial_tiles'] += 1
                 continue
+            if ignored_visible and exclude_partial:
+                stats['excluded_other_class_tiles'] += 1
+                continue
+            stats['kept_other_class_tiles'] += bool(ignored_visible)
             stats['kept_partial_tiles'] += bool(dropped)
             name = f'{path.stem}_{index}_' + '_'.join(map(str, crop)) + '.png'
             tile = image[y0:y1, x0:x1]
@@ -153,6 +184,8 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
             result['images'].append(dict(id=tile_id, file_name=name, width=x1-x0, height=y1-y0,
                 source_image=str(meta['id']), source_file=str(path), crop_bbox=crop,
                 annotation_status='labelled', dropped_fragments=dropped,
+                ignored_objects=ignored_visible,
+                **({'background_confirmed_without_txt':True} if meta.get('background_confirmed_without_txt') else {}),
                 **({'source_split':meta['source_split']} if meta.get('source_split') else {})))
             for i in np.flatnonzero(retained):
                 start = lower[i] - [x0, y0]
@@ -205,7 +238,7 @@ def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False):
                 raise ValueError(f'Класс или геометрия TXT отличаются от COCO: {label}')
 
 
-def create_sahi_detection_model(model_path, **kwargs):
+def create_sahi_detection_model(model_path=None, *, model=None, prediction_options=None, cancel=lambda:False, **kwargs):
     """SAHI 0.14.1 passes RGB arrays even to a 1-channel Ultralytics model.
 
     Preserve the native adapter for RGB models; explicitly convert its batches
@@ -214,20 +247,109 @@ def create_sahi_detection_model(model_path, **kwargs):
     from sahi.models.ultralytics import UltralyticsDetectionModel
 
     class ChannelAwareYOLO(UltralyticsDetectionModel):
+        def set_device(self, device=None):
+            # SAHI's selector changes CUDA_VISIBLE_DEVICES globally, including
+            # when CPU is chosen. Keep device selection local to this model.
+            from utils_new.training.optimization import resolve_device
+            self.device = resolve_device('auto' if device is None else device)
+
         def perform_batch_inference(self, images):
-            channels = getattr(self.model.model, 'yaml', {}).get('channels', 3)
-            if channels != 1:
+            if cancel():
+                raise CancelledError('Инференс SAHI отменён')
+            channels = int(getattr(self.model.model, 'yaml', {}).get('channels',
+                getattr(self.model,'neuro_metadata',{}).get('channels',3)))
+            if channels != 1 and not prediction_options:
                 return super().perform_batch_inference(images)
-            options = dict(verbose=False, conf=self.confidence_threshold, device=self.device)
+            options = dict(prediction_options or {}, verbose=False, conf=self.confidence_threshold, device=self.device)
             if self.config_path is not None:
                 options['cfg'] = self.config_path
             if self.image_size is not None:
                 options['imgsz'] = self.image_size
-            gray = [cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 else image for image in images]
-            self._original_predictions = self._extract_predictions(self.model(gray, **options))
+            prepared = ([cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 else image for image in images]
+                        if channels == 1 else [image[:,:,::-1] for image in images])
+            self._original_predictions = self._extract_predictions(self.model(prepared, **options))
             self._original_shapes = [image.shape for image in images]
 
-    return ChannelAwareYOLO(model_path=str(model_path), **kwargs)
+    return ChannelAwareYOLO(model=model, **kwargs) if model is not None else ChannelAwareYOLO(model_path=str(model_path), **kwargs)
+
+
+SAHI_DEFAULTS = dict(slice_height=640, slice_width=640, overlap_height_ratio=.2, overlap_width_ratio=.2,
+    perform_standard_pred=True, postprocess_type='GREEDYNMM', postprocess_match_metric='IOS',
+    postprocess_match_threshold=.5, postprocess_class_agnostic=False, batch_size=1)
+
+
+def validate_sahi_options(options):
+    unknown = set(options) - set(SAHI_DEFAULTS)
+    if unknown:
+        raise ValueError(f'Неизвестные параметры SAHI: {sorted(unknown)}')
+    values = {**SAHI_DEFAULTS, **options}
+    for key in ('slice_height','slice_width','batch_size'):
+        if type(values[key]) is not int or not 1 <= values[key] <= (64 if key=='batch_size' else 8192):
+            raise ValueError(f'SAHI: неверное значение {key}')
+    for key in ('overlap_height_ratio','overlap_width_ratio','postprocess_match_threshold'):
+        if type(values[key]) not in (int,float) or not math.isfinite(values[key]) or not 0<=values[key]<=(.9 if key.startswith('overlap') else 1):
+            raise ValueError(f'SAHI: неверное значение {key}')
+    for key in ('perform_standard_pred','postprocess_class_agnostic'):
+        if type(values[key]) is not bool:
+            raise ValueError(f'SAHI: неверное значение {key}')
+    if values['postprocess_type'] not in ('NMS','NMM','GREEDYNMM') or values['postprocess_match_metric'] not in ('IOU','IOS'):
+        raise ValueError('SAHI: неизвестный способ объединения результатов')
+    return values
+
+
+def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None, **kwargs):
+    """Return native Ultralytics Results for both standard and sliced Detect.
+
+    Conf/IoU/imgsz apply to every tile; postprocess settings apply to matching
+    predictions in original-image coordinates. Different classes stay separate
+    unless the user explicitly selects class-agnostic merging.
+    """
+    if sahi is None:
+        return model(image, **kwargs)
+    if getattr(model,'task',None) != 'detect':
+        raise ValueError('Этот режим SAHI предназначен для YOLO Detect (BBox). Для Segment/OBB/Pose/CLS выключите SAHI.')
+    options = validate_sahi_options(sahi)
+    if cancel():
+        raise CancelledError('Инференс SAHI отменён')
+    from sahi.predict import get_sliced_prediction
+    from ultralytics.engine.results import Results
+    import torch
+    from utils_new.images.processing import ImageStats
+    prepared = ImageStats.to_uint8(image)
+    rgb = cv2.cvtColor(prepared,cv2.COLOR_GRAY2RGB) if prepared.ndim==2 else prepared[:,:,:3][:,:,::-1]
+    native = dict(kwargs)
+    device = native.pop('device',None)
+    conf = native.pop('conf',.25)
+    imgsz = native.pop('imgsz',640)
+    save = native.pop('save',False)
+    native.pop('verbose',None)
+    detector = create_sahi_detection_model(model=model, device=None if device in (None,'auto') else device,
+        confidence_threshold=conf,image_size=imgsz,prediction_options=native,cancel=cancel)
+    def advanced(done,total):
+        if cancel():
+            raise CancelledError('Инференс SAHI отменён')
+        if progress:
+            progress(done,total)
+    prediction = get_sliced_prediction(rgb,detector,**options,verbose=0,progress_bar=False,
+        progress_callback=advanced,force_postprocess_type=True)
+    if cancel():
+        raise CancelledError('Инференс SAHI отменён')
+    height,width = prepared.shape[:2]
+    rows=[]
+    for entry in prediction.object_prediction_list:
+        x0,y0,x1,y1=entry.bbox.to_xyxy()
+        row=[max(0.,x0),max(0.,y0),min(float(width),x1),min(float(height),y1),entry.score.value,entry.category.id]
+        if not np.isfinite(row).all():
+            raise ValueError('SAHI вернул NaN/Inf в результатах')
+        if row[2]>row[0] and row[3]>row[1]:
+            rows.append(row)
+    result=Results(orig_img=prepared,path='sahi.png',names=model.names,
+                   boxes=torch.from_numpy(np.asarray(rows,dtype=np.float32).reshape(-1,6)))
+    if save:
+        from ultralytics.utils.files import increment_path
+        directory=increment_path(Path('runs/detect/predict_sahi'),mkdir=True)
+        result.save(filename=str(directory/'sahi.png'))
+    return [result]
 
 
 def predict_sahi(image_path, detection_model, **kwargs):

@@ -262,6 +262,7 @@ class DeepLearningWindow(QMainWindow):
             self.deeplab_settings._threshold,
         ]
         self.segformer_settings.override_changed.connect(self.on_any_setting_changed)
+        self.yolo_settings.sahi.changed.connect(self.on_any_setting_changed)
         # Override-поля U-Net теперь внутри виджета — подключаемся к сигналу
         try:
             self.unet_settings.override_changed.connect(self.on_any_setting_changed)
