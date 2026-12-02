@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from time import monotonic
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from utils_new.dataset_audit.jobs import (
     LossInspectionJob,
@@ -17,6 +18,8 @@ class AuditWorker(QObject):
     _log_ready = pyqtSignal(str)
     log_signal = pyqtSignal(str)
     finished_signal = pyqtSignal(dict)
+    partial = pyqtSignal(dict)
+    _partial_ready = pyqtSignal(dict)
     job_type = None
 
     def __init__(self, *args, parent=None, job=None, **kwargs):
@@ -28,8 +31,19 @@ class AuditWorker(QObject):
         self._executor = None
         self._progress_ready.connect(self._deliver_progress, Qt.QueuedConnection)
         self._log_ready.connect(self._deliver_log, Qt.QueuedConnection)
-        self.job.progress = lambda c, t: self._emit(self._progress_ready, c, t)
+        self._partial_ready.connect(self._deliver_partial, Qt.QueuedConnection)
+        last_progress = [0.0]
+        def progress(c, t):
+            now = monotonic()
+            if (t > 0 and c >= t) or now-last_progress[0] >= .1:
+                last_progress[0] = now
+                self._emit(self._progress_ready, c, t)
+        self.job.progress = progress
         self.job.log = lambda text: self._emit(self._log_ready, str(text))
+        self.job.partial = lambda value: self._emit(self._partial_ready, value)
+
+    def _deliver_partial(self, value):
+        self._emit(self.partial, value)
 
     def _deliver_progress(self, c, t):
         self._emit(self.progress, c, t)

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt5.QtCore import QSettings, QSignalBlocker, Qt, pyqtSignal
+from PyQt5.QtCore import QSettings, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStyle, QTabWidget, QVBoxLayout, QWidget
 
@@ -110,6 +110,7 @@ class AnnotationReviewWidget(QWidget):
         self.threshold.valueChanged.connect(self._settings_changed)
         self.same_class.toggled.connect(self._settings_changed)
         self.destroyed.connect(self.close_review)
+        self.destroyed.connect(lambda: setattr(self, '_disposed', True))
 
     def options(self):
         return dict(
@@ -131,6 +132,7 @@ class AnnotationReviewWidget(QWidget):
         self._current_key = None
         self._records = {}
         self._errors = {}
+        self._candidate_count = 0
         if self._current:
             self.set_current(*self._current)
         self._start_scan()
@@ -145,16 +147,34 @@ class AnnotationReviewWidget(QWidget):
         self._current_key = None
         self._records = {}
         self._errors = {}
+        self._candidate_count = 0
         self._current = None
+        if self.external:
+            self._external_items = {str(self.images.item(row).data(Qt.UserRole)): self.images.item(row)
+                                    for row in range(self.images.count())}
         if not self.external:
             self.images.blockSignals(True)
             self.images.clear()
-            for pair in pairs:
-                item = QListWidgetItem(Path(pair[0]).name)
-                item.setData(Qt.UserRole, str(pair[0]))
-                item.setToolTip(str(pair[0]))
-                self.images.addItem(item)
             self.images.blockSignals(False)
+            active_pairs = self._pairs
+            position = 0
+            def append_rows():
+                nonlocal position
+                if getattr(self, '_disposed', False) or active_pairs is not self._pairs:
+                    return
+                blocker = QSignalBlocker(self.images)
+                start = position
+                for pair in active_pairs[position:position+200]:
+                    item = QListWidgetItem(Path(pair[0]).name)
+                    item.setData(Qt.UserRole, str(pair[0]))
+                    item.setToolTip(str(pair[0]))
+                    self.images.addItem(item)
+                    position += 1
+                self._decorate_images(range(start, position))
+                blocker.unblock()
+                if position < len(active_pairs):
+                    QTimer.singleShot(0, append_rows)
+            append_rows()
         self._start_scan()
 
     def _start_scan(self):
@@ -171,13 +191,31 @@ class AnnotationReviewWidget(QWidget):
         )
         self._worker.finished_signal.connect(self._receive)
         self._worker.progress.connect(self._progress)
+        self._worker.partial.connect(self._receive_partial)
         from ui.operation_progress import track_task
         track_task(self, self._worker, 'Проверка перекрытий аннотаций', priority=-1)
         self._worker.start()
 
+    def _receive_partial(self, batch):
+        if self.sender() is not self._worker:
+            return
+        rows = []
+        for index, path, records, error in batch['items']:
+            if path not in self._memory:
+                self._candidate_count += bool(records) - bool(self._records.get(path))
+                self._records[path] = records
+                if error:
+                    self._errors[path] = error
+                else:
+                    self._errors.pop(path, None)
+            rows.append(index)
+        self._decorate_images(rows)
+        self.summary.setText(f"Проверка перекрытий: {batch['done']}/{batch['total']}. "
+                             f"Кандидаты: {self._candidate_count}; ошибок: {len(self._errors)}. Просмотр доступен.")
+
     def _progress(self, done, total):
         if self.sender() is self._worker:
-            self.summary.setText(f"Проверка перекрытий: {done}/{total}")
+            self.summary.setText(f"Проверка перекрытий: {done}/{total}. Кандидаты: {getattr(self, '_candidate_count', 0)}. Просмотр доступен.")
 
     def _receive(self, result):
         if self.sender() is not self._worker or result.get("cancelled"):
@@ -193,6 +231,7 @@ class AnnotationReviewWidget(QWidget):
             self._records[path] = find_strong_overlaps(
                 annotations, *size, **self.options()
             )
+        self._candidate_count = sum(bool(value) for value in self._records.values())
         self._decorate_images()
         self.summary.setText(
             f"Кандидаты: {sum(bool(v) for v in self._records.values())} снимков из {len(self._pairs)}. Не проверено: {len(self._errors)}."
@@ -211,10 +250,11 @@ class AnnotationReviewWidget(QWidget):
             if 0 <= index < len(self._pairs):
                 path = str(self._pairs[index][0])
                 self._memory[path] = (list(annotations), (width, height))
+                self._candidate_count = getattr(self, '_candidate_count', 0) + bool(warnings) - bool(self._records.get(path))
                 self._records[path] = warnings
             self.current_warnings = warnings
         self.decorate_objects(getattr(self, "current_warnings", {}))
-        self._decorate_images()
+        self._decorate_images([index])
         if not self._worker or not self._worker.isRunning():
             self.summary.setText(
                 f"Кандидаты: {sum(bool(v) for v in self._records.values())} снимков из {len(self._pairs)}. Не проверено: {len(self._errors)}."
@@ -253,19 +293,27 @@ class AnnotationReviewWidget(QWidget):
                 )
                 item.setToolTip("")
 
-    def _decorate_images(self):
+    def _decorate_images(self, rows=None):
         icon = self.style().standardIcon(QStyle.SP_MessageBoxWarning)
         from PyQt5.QtGui import QIcon
 
-        for row in range(self.images.count()):
-            item = self.images.item(row)
-            path = (
-                str(item.data(Qt.UserRole))
-                if self.external
-                else str(self._pairs[row][0])
-                if row < len(self._pairs)
-                else ""
-            )
+        rows = range(self.images.count()) if rows is None else list(rows)
+        for row in rows:
+            if self.external:
+                if not 0 <= row < len(self._pairs):
+                    continue
+                path = str(self._pairs[row][0])
+                item = getattr(self, '_external_items', {}).get(path)
+                try:
+                    if item is None or item.listWidget() is not self.images:
+                        continue
+                except RuntimeError:
+                    continue
+            else:
+                if not 0 <= row < self.images.count():
+                    continue
+                item = self.images.item(row)
+                path = str(self._pairs[row][0]) if row < len(self._pairs) else ''
             warnings = self._records.get(path, {})
             # Keep existing validation/split text and colours. An icon is independent.
             note = (
@@ -282,12 +330,17 @@ class AnnotationReviewWidget(QWidget):
                 note = "\nПроверка перекрытий: " + self._errors[path]
             item.setToolTip(tip + note)
             item.setIcon(icon if warnings or path in self._errors else QIcon())
-        self._filter_images()
+        self._filter_images(rows)
 
-    def _filter_images(self):
+    def _filter_images(self, rows=None):
         if self.external:
             return
-        for row in range(self.images.count()):
+        # clicked/toggled(bool) supplies a bool, not a row sequence.
+        if rows is None or isinstance(rows, bool):
+            rows = range(self.images.count())
+        for row in rows:
+            if not 0 <= row < self.images.count():
+                continue
             self.images.item(row).setHidden(
                 self.only_candidates.isChecked()
                 and not self._records.get(str(self._pairs[row][0]))

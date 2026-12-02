@@ -164,6 +164,7 @@ class PairInspectionJob:
         self.cancelled = False
         self.progress = lambda *_: None
         self.log = lambda *_: None
+        self.partial = lambda *_: None
 
     def cancel(self):
         self.cancelled = True
@@ -171,8 +172,11 @@ class PairInspectionJob:
     def run(self):
         validator = PairValidator(self.dataset_type, self.input_format)
         rows = []
+        from utils_new.dataset.streaming import ResultBatches
+        batches = ResultBatches(self.partial, len(self.pairs))
         for index, pair in enumerate(self.pairs):
             if self.cancelled:
+                batches.flush()
                 return {"cancelled": True}
             validated = validator.validate_full(pair)
             details = validator.details.get(tuple(pair[:2]), {})
@@ -189,7 +193,10 @@ class PairInspectionJob:
             rows.append(info)
             info['annotation_found'] = bool(self.dataset_type != 2 and len(pair) > 1
                                             and pair[1] is not None and os.path.isfile(pair[1]))
+            key = (validator.dataset_type, validator.input_format, pair[0], pair[1] if len(pair)>1 else None)
+            batches.add((index, tuple(pair), info, key, validator._cache[key]))
             self.progress(index + 1, len(self.pairs))
+        batches.flush()
         if self.cancelled:
             return {"cancelled": True}
         return summarize_inspection(self.pairs, rows, self.dataset_type, validator._cache)

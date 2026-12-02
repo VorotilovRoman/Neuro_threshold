@@ -442,13 +442,15 @@ class ViewingDataset(QMainWindow):
         label_folder=None,
         mask_folder=None,
         mask_pixel_offset=1,
+        resolved_paths=False,
     ):
         from ui.dataset_loading import dataset_tasks, load_editor_folder
         dataset_tasks(self).invalidate()
-        if isinstance(source, (str, Path)) and os.path.isdir(source):
+        if not resolved_paths and ((isinstance(source, (str, Path)) and os.path.isdir(source))
+                                   or (isinstance(source, (list, tuple)) and len(source)>256)):
             load_editor_folder(self, source, dict(label_map=label_map, mask_map=mask_map, label_folder=label_folder, mask_folder=mask_folder, mask_pixel_offset=mask_pixel_offset))
             return
-        all_files = collect_image_paths(source)
+        all_files = list(map(str, source)) if resolved_paths else collect_image_paths(source)
 
         if not all_files:
             self.log("Не загружено ни одного изображения.")
@@ -657,12 +659,7 @@ class ViewingDataset(QMainWindow):
         self.current_annotations = []
         self.selected_index = -1
 
-        found = 0
-        for img_path in self.image_paths:
-            base = os.path.splitext(os.path.basename(img_path))[0]
-            if os.path.exists(os.path.join(folder, base + ".txt")):
-                found += 1
-        self.log(f"Found label files for {found} / {len(self.image_paths)} images.")
+        self.log('Метки читаются по мере просмотра; наличие и корректность проверяются в фоне.')
         self._start_annotation_validation()
         self.show_current_image()
 
@@ -788,13 +785,8 @@ class ViewingDataset(QMainWindow):
             pairs.append((path, label))
         self.overlap_review.set_dataset(pairs)
         self._apply_validation_colors_to_list()
-        from ui.dataset_loading import dataset_tasks
-        from utils_new.dataset.validation import LabelValidationJob
-        self._validation_per_image = {}
-        self._validation_thread = dataset_tasks(self).start('validation', LabelValidationJob,
-            list(self.image_paths), dict(self._yaml_label_map), self._label_folder,
-            label='Проверка аннотаций…',
-            finished=lambda result: self._on_validation_finished(result['records']))
+        from ui.dataset_loading import start_label_validation
+        start_label_validation(self)
 
     def _on_validation_progress(self, done, total):
         if total > 0:

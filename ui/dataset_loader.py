@@ -354,6 +354,10 @@ class DatasetLoaderMixin:
 
     def _start_pair_inspection(self):
         self._inspection_result = None
+        self._inspection_partial = None
+        self._inspection_display_pending = False
+        self._inspection_classes = set()
+        self._inspection_invalid_names = []
         self._inspection_pending = True
         self._inspection_progress = (0, len(self.pairs))
         if hasattr(self, '_overlap_review_panel'):
@@ -379,10 +383,12 @@ class DatasetLoaderMixin:
             self._fill_class_table_from_dict({cid: current_names.get(cid, resolve_class_name(self._yaml_names, cid) or str(cid))
                                               for cid in sorted(ids)})
             self._update_pair_count_label(f"Проверено: {len(result['rows'])}/{len(self.pairs)}")
-            self._rebuild_file_list_display(finished=self._after_load_hook)
+            self._inspection_display_pending = True
+            self._finish_inspection_display()
             self._after_loading_state_changed()
         worker = tasks.start('inspect', PairInspectionJob, list(self.pairs), self.dataset_type, self.input_format,
-                    self._is_include_empty(), label='Проверка пар, классы и свойства снимков…', finished=inspected)
+                    self._is_include_empty(), label='Проверка пар, классы и свойства снимков…', finished=inspected,
+                    partial=self._receive_pair_inspection)
         if worker is not None and hasattr(self, 'dataset_summary'):
             def progress(done, total):
                 active = tasks.jobs.get('inspect')
@@ -390,6 +396,50 @@ class DatasetLoaderMixin:
                     self._inspection_progress = (done, total)
                     self._update_color_stats_label()
             worker.progress.connect(progress)
+
+    def _receive_pair_inspection(self, batch):
+        """Apply deltas on the GUI thread, never clear the list or its selection."""
+        if batch.get('first'):
+            self._inspection_partial = None
+            self._inspection_result = None
+            self._inspection_pending = True
+            self._inspection_classes = set()
+            self._inspection_invalid_names = []
+        if self._inspection_partial is None:
+            self._inspection_partial = dict(complete=False, colors={}, bits={}, types={}, summary=dict(
+                images=len(self.pairs), checked=0, labelled=0, unlabelled=0,
+                errors=0, with_objects=0, background=0, classes=0))
+        state = self._inspection_partial
+        summary = state['summary']
+        for index, pair, info, key, validation in batch['items']:
+            self._pair_display_cache[tuple(pair)] = info
+            self.validator._cache[key] = validation
+            if info['is_valid']:
+                self._inspection_classes.update(info.get('classes', ()))
+            else:
+                self._inspection_invalid_names.append(info['name'])
+            for field, value in (('colors', info['color_type']), ('bits', info['bit_type']), ('types', info['ann_type'])):
+                if value is not None:
+                    state[field][value] = state[field].get(value, 0) + 1
+            summary['checked'] += 1
+            summary['labelled'] += bool(info['annotation_found'])
+            summary['unlabelled'] += not info['annotation_found']
+            summary['errors'] += not info['is_valid']
+            background = info['is_valid'] and info['annotation_found'] and info['ann_type'] == 'empty'
+            summary['background'] += background
+            summary['with_objects'] += bool(info['is_valid'] and info['annotation_found'] and not background)
+            item = getattr(self, '_pair_list_items', {}).get(tuple(pair))
+            if item is not None:
+                self._set_pair_item(item, pair, info)
+        summary['classes'] = len(self._inspection_classes - {0} if self.dataset_type == 1 else self._inspection_classes)
+        self.color_type_stats, self.bit_type_stats = state['colors'], state['bits']
+        self.annotation_types_stats = state['types']
+        self._inspection_progress = (batch['done'], batch['total'])
+        self._update_pair_count_label(f"Проверено: {batch['done']}/{batch['total']} — просмотр доступен")
+        names = self._inspection_invalid_names
+        self.validation_warning_label.setVisible(bool(names))
+        if names:
+            self.validation_warning_label.setText(f"Некорректных пар: {len(names)}. " + ', '.join(names[:5]))
 
     # ---------------- сканирование папок ----------------
     def scan_pairs(self):
@@ -481,18 +531,19 @@ class DatasetLoaderMixin:
         pairs = list(self.pairs if pairs is None else pairs)
         self._file_list_revision = getattr(self, '_file_list_revision', 0) + 1
         revision = self._file_list_revision
+        self._file_list_building = True
         self.file_list.clear()
-        cache = getattr(self, '_pair_display_cache', {})
+        self._pair_list_items = {}
         position = 0
         invalid_names = []
         def batch():
-            nonlocal position
+            nonlocal position, invalid_names
             if revision != self._file_list_revision:
                 return
             self.file_list.blockSignals(True)
             try:
                 for pair in pairs[position:position + 300]:
-                    info = cache.get(tuple(pair))
+                    info = getattr(self, '_pair_display_cache', {}).get(tuple(pair))
                     if info is None:
                         name = os.path.basename(pair[0])
                         info = dict(text=name + ' [ожидает проверки]', tag=None, err='', is_valid=None,
@@ -507,6 +558,7 @@ class DatasetLoaderMixin:
                     item.setData(Qt.UserRole + 3, info['color_type'])
                     item.setData(Qt.UserRole + 4, info['bit_type'])
                     self.file_list.addItem(item)
+                    self._pair_list_items[tuple(pair)] = item
                     if info['is_valid'] is False:
                         invalid_names.append(info['name'])
                 position += 300
@@ -518,26 +570,53 @@ class DatasetLoaderMixin:
                 QTimer.singleShot(0, batch)
                 return
             self.validation_progress_label.setVisible(False)
+            self._file_list_building = False
+            invalid_names = getattr(self, '_inspection_invalid_names', invalid_names)
             self.validation_warning_label.setVisible(bool(invalid_names))
             if invalid_names:
                 self.validation_warning_label.setText(f'Некорректных пар: {len(invalid_names)}. Они не будут экспортированы. ' + ', '.join(invalid_names[:5]))
             self._update_color_stats_label()
-            if getattr(self, '_inspection_result', None) is not None:
-                if not hasattr(self, '_overlap_review_panel'):
-                    from ui.annotation_review import AnnotationReviewWidget
-                    self._overlap_review_panel = AnnotationReviewWidget(external_images=self.file_list, parent=self)
-                    layout = self.file_list.parentWidget().layout()
-                    if layout is not None:
-                        layout.insertWidget(0, self._overlap_review_panel)
-                dataset_key = (getattr(self, "_inspection_revision", 0), tuple(map(tuple, self.pairs)), self.dataset_type, self.input_format)
-                if getattr(self, '_review_dataset_key', None) != dataset_key:
-                    self._review_dataset_key = dataset_key
-                    has_objects = self._inspection_result.get('summary', {}).get('with_objects', 1) > 0
-                    self._overlap_review_panel.setVisible(has_objects)
-                    self._overlap_review_panel.set_dataset(self.pairs if has_objects else [], self.dataset_type, self.input_format)
+            self._finish_inspection_display()
             if finished:
                 finished()
         batch()
+
+    def _set_pair_item(self, item, pair, info):
+        text = info['text']
+        if info.get('tag') == 'empty':
+            text = text.replace('empty → skip', 'empty → include') if self._is_include_empty() else text.replace('empty → include', 'empty → skip')
+        style = self._make_list_item(text, tag=info['tag'], error_msg=info['err'])
+        item.setText(text)
+        item.setForeground(style.foreground())
+        item.setToolTip(style.toolTip())
+        item.setData(Qt.UserRole, pair[0])
+        item.setData(Qt.UserRole+1, tuple(pair))
+        item.setData(Qt.UserRole+2, 'valid' if info['is_valid'] else 'invalid')
+        item.setData(Qt.UserRole+3, info['color_type'])
+        item.setData(Qt.UserRole+4, info['bit_type'])
+
+    def _finish_inspection_display(self):
+        if getattr(self, '_file_list_building', False) or getattr(self, '_inspection_result', None) is None:
+            return
+        names = [row['name'] for row in self._inspection_result['rows'] if not row['is_valid']]
+        self.validation_warning_label.setVisible(bool(names))
+        if names:
+            self.validation_warning_label.setText(f'Некорректных пар: {len(names)}. Они не будут экспортированы. ' + ', '.join(names[:5]))
+        if not hasattr(self, '_overlap_review_panel'):
+            from ui.annotation_review import AnnotationReviewWidget
+            self._overlap_review_panel = AnnotationReviewWidget(external_images=self.file_list, parent=self)
+            layout = self.file_list.parentWidget().layout()
+            if layout is not None:
+                layout.insertWidget(0, self._overlap_review_panel)
+        dataset_key = (getattr(self, '_inspection_revision', 0), self.dataset_type, self.input_format)
+        if getattr(self, '_review_dataset_key', None) != dataset_key:
+            self._review_dataset_key = dataset_key
+            has_objects = self._inspection_result.get('summary', {}).get('with_objects', 1) > 0
+            self._overlap_review_panel.setVisible(has_objects)
+            self._overlap_review_panel.set_dataset(self.pairs if has_objects else [], self.dataset_type, self.input_format)
+        if getattr(self, '_inspection_display_pending', False):
+            self._inspection_display_pending = False
+            self._after_load_hook()
 
     def closeEvent(self, event):
         self.shutdown_annotation_review()

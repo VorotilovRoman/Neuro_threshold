@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys as _sys
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QItemSelectionModel
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
@@ -242,7 +242,10 @@ class DatasetSelectionController:
 
         self.file_list.blockSignals(True)
         try:
-            items = [self.file_list.takeItem(0) for _ in range(self.file_list.count())]
+            items = [self.file_list.item(index) for index in range(self.file_list.count())]
+            current = self.file_list.currentItem()
+            selected = self.file_list.selectedItems()
+            scroll = self.file_list.verticalScrollBar().value()
 
             kept, rejected = [], []
             for item in items:
@@ -273,10 +276,17 @@ class DatasetSelectionController:
                     item.setForeground(QColor(128, 128, 128))
                     rejected.append(item)
 
-            for it in kept:
-                self.file_list.addItem(it)
-            for it in rejected:
-                self.file_list.addItem(it)
+            ordered = kept + rejected
+            if ordered != items:
+                for index in range(self.file_list.count()-1, -1, -1):
+                    self.file_list.takeItem(index)
+                for it in ordered:
+                    self.file_list.addItem(it)
+                if current is not None:
+                    self.file_list.setCurrentItem(current, QItemSelectionModel.NoUpdate)
+                for it in selected:
+                    it.setSelected(True)
+                self.file_list.verticalScrollBar().setValue(scroll)
         finally:
             self.file_list.blockSignals(False)
 

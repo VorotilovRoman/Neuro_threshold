@@ -237,6 +237,7 @@ class LabelValidationJob:
         self.cancelled = False
         self.progress = lambda *_: None
         self.log = lambda *_: None
+        self.partial = lambda *_: None
 
     def cancel(self):
         self.cancelled = True
@@ -246,8 +247,12 @@ class LabelValidationJob:
         from utils_new.import_export.images import image_size_from_file
 
         records = {}
+        from utils_new.dataset.streaming import ResultBatches
+        batches = ResultBatches(self.partial, len(self.images))
+        labelled = 0
         for index, image in enumerate(self.images):
             if self.cancelled:
+                batches.flush()
                 return {"cancelled": True}
             if self.label_map:
                 path = self.label_map.get(image)
@@ -260,6 +265,7 @@ class LabelValidationJob:
                 if not path.is_file():
                     path = None
             try:
+                labelled += bool(path and Path(path).is_file())
                 values = (
                     read_yolo_labels(
                         path, ImageSize(*image_size_from_file(image)), strict=True
@@ -270,6 +276,8 @@ class LabelValidationJob:
                 records[index] = [(True, "") for _ in values]
             except (OSError, ValueError, cv2.error) as exc:
                 records[index] = [(False, str(exc))]
+            batches.add((index, records[index]))
             if index % 16 == 0 or index + 1 == len(self.images):
                 self.progress(index + 1, len(self.images))
-        return {"records": records}
+        batches.flush()
+        return {"records": records, "labelled": labelled}

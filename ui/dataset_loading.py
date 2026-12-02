@@ -1,6 +1,7 @@
 """Cancellable dataset tasks with GUI-thread delivery and one progress row per task."""
 
 from time import monotonic
+from pathlib import Path
 
 from PyQt5.QtCore import QEvent, QObject, pyqtSignal
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
@@ -33,13 +34,15 @@ class DatasetTasks(QObject):
     def busy(self, key=None):
         return bool(self.jobs) if key is None else key in self.jobs
 
-    def start(self, key, job_type, *args, label, finished, deliver_errors=False):
+    def start(self, key, job_type, *args, label, finished, deliver_errors=False, partial=None):
         if self.closed:
             return
         self.invalidate(key)
-        self.requests[key] = (job_type, args, label, finished, deliver_errors)
+        self.requests[key] = (job_type, args, label, finished, deliver_errors, partial)
         worker = AuditWorker(job=job_type(*args))
         worker.deliver_errors = deliver_errors
+        worker.partial_callback = partial
+        worker.partial_first = True
         last_progress = [0.0]
 
         def progress(done, total):
@@ -78,10 +81,24 @@ class DatasetTasks(QObject):
         worker.progress.connect(self._progress)
         worker.log_signal.connect(self._log)
         worker.finished_signal.connect(self._finished)
+        worker.partial.connect(self._partial)
         track_task(self.owner, worker, label, bar=bar, cancel=worker.cancel,
                    priority=0 if key in ('frame', 'inspect', 'filters', 'validation') else 5)
         worker.start()
         return worker
+
+    def _partial(self, value):
+        key = self._key()
+        if key is not None and not self.closed:
+            callback = self.jobs[key][0].partial_callback
+            if callback is not None:
+                try:
+                    first = self.jobs[key][0].partial_first
+                    self.jobs[key][0].partial_first = False
+                    callback(dict(value, first=first))
+                except Exception as exc:
+                    self.jobs[key][0].partial_callback = None
+                    self.owner.log(f'Ошибка обновления промежуточного результата: {exc}')
 
     def _key(self):
         return next(
@@ -144,8 +161,9 @@ class DatasetTasks(QObject):
 
     def cancel(self, key):
         if key not in self.jobs and key in self.requests and not self.closed:
-            job_type, args, label, finished, deliver_errors = self.requests[key]
-            self.start(key, job_type, *args, label=label, finished=finished, deliver_errors=deliver_errors)
+            job_type, args, label, finished, deliver_errors, partial = self.requests[key]
+            self.start(key, job_type, *args, label=label, finished=finished,
+                       deliver_errors=deliver_errors, partial=partial)
         elif key in self.jobs:
             self.jobs[key][0].cancel()
             _, title, _, cancel = self.rows[key]
@@ -176,6 +194,51 @@ def dataset_tasks(owner):
     return owner._dataset_tasks
 
 
+def start_label_validation(owner):
+    """Shared incremental label checks; keep navigation and local edits intact."""
+    from utils_new.dataset.validation import LabelValidationJob
+    owner._validation_per_image = {}
+    streamed = {}
+
+    def render(done, total):
+        owner._update_validation_status()
+        if done < total:
+            note = f'Проверено: {done}/{total}. Просмотр доступен.'
+            text = owner.validation_status_label.text()
+            owner.validation_status_label.setText((text + '\n' if text else '') + note)
+            owner.validation_status_label.setVisible(True)
+        owner._apply_validation_colors_to_list()
+
+    def received(batch):
+        if batch.get('first'):
+            # Retrying a stopped job rechecks streamed rows, but keeps local edits.
+            for index, previous in streamed.items():
+                if owner._validation_per_image.get(index) is previous:
+                    owner._validation_per_image.pop(index)
+            streamed.clear()
+        for index, values in batch['items']:
+            # A visible image may already have been edited/revalidated locally.
+            owner._validation_per_image.setdefault(index, values)
+            streamed[index] = values
+        render(batch['done'], batch['total'])
+
+    def finished(result):
+        if result.get('cancelled') or result.get('error'):
+            render(len(owner._validation_per_image), len(owner.image_paths))
+            text = owner.validation_status_label.text()
+            owner.validation_status_label.setText(text + '\nПроверка не завершена.')
+            owner.validation_status_label.show()
+            return
+        for index, values in result['records'].items():
+            owner._validation_per_image.setdefault(index, values)
+        owner._on_validation_finished(dict(owner._validation_per_image))
+        owner.log(f"Проверка разметки завершена: {len(result['records'])} снимков; файлов меток: {result['labelled']}.")
+
+    owner._validation_thread = dataset_tasks(owner).start(
+        'validation', LabelValidationJob, list(owner.image_paths), dict(owner._yaml_label_map), owner._label_folder,
+        label='Проверка аннотаций…', finished=finished, partial=received, deliver_errors=True)
+
+
 def load_editor_dataset(owner, kind, paths, *, overlay=False):
     """Shared background import; editor caches still decode only current/nearby frames."""
     from utils_new.import_export.catalog import DatasetImportJob
@@ -195,7 +258,7 @@ def load_editor_dataset(owner, kind, paths, *, overlay=False):
                 mask_map=catalog.metadata.get("mask_map", {}),
                 mask_pixel_offset=catalog.metadata.get("mask_class_offset", 1),
             )
-        owner._load_images([pair[0] for pair in catalog.pairs], **kwargs)
+        owner._load_images([pair[0] for pair in catalog.pairs], resolved_paths=True, **kwargs)
         owner._save_label_map = result["save_targets"]
         owner._save_source_kind = (
             "unet" if result["kind"] == "unet_editor" else result["kind"]
@@ -225,11 +288,11 @@ def load_editor_folder(owner, source, kwargs):
         "load",
         DatasetImportJob,
         "images",
-        [str(source)],
+        [str(source)] if isinstance(source, (str, Path)) else list(map(str, source)),
         {},
         label="Поиск снимков…",
         finished=lambda result: owner._load_images(
-            [p[0] for p in result["catalog"].pairs], **kwargs
+            [p[0] for p in result["catalog"].pairs], resolved_paths=True, **kwargs
         ),
     )
 

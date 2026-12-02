@@ -71,7 +71,9 @@ class DatasetSummary(QWidget):
         elif not total:
             self.status.setText('Снимки не загружены')
         elif summary:
-            self.status.setText(f"Проверено: {summary['checked']}/{total}")
+            incomplete = summary['checked'] < total or not result.get('complete', True)
+            suffix = ' — проверка продолжается' if checking else (' — проверка не завершена' if incomplete else '')
+            self.status.setText(f"Проверено: {summary['checked']}/{total}{suffix}")
         elif checking:
             self.status.setText(f'Проверка: {progress[0]}/{total}…')
         else:

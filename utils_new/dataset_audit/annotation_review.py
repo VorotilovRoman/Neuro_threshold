@@ -17,14 +17,18 @@ class AnnotationReviewJob:
         self.cancelled = False
         self.progress = lambda *args: None
         self.log = lambda message: None
+        self.partial = lambda *_: None
 
     def cancel(self):
         self.cancelled = True
 
     def run(self):
         records, errors = {}, {}
+        from utils_new.dataset.streaming import ResultBatches
+        batches = ResultBatches(self.partial, len(self.pairs))
         for index, pair in enumerate(self.pairs):
             if self.cancelled:
+                batches.flush()
                 return {"cancelled": True, "records": {}, "errors": {}}
             path = str(pair[0])
             try:
@@ -47,5 +51,7 @@ class AnnotationReviewJob:
                 records[path] = find_strong_overlaps(annotations, *size, **self.options)
             except (OSError, ValueError, TypeError, IndexError) as exc:
                 errors[path] = str(exc)
+            batches.add((index, path, records.get(path, {}), errors.get(path)))
             self.progress(index + 1, len(self.pairs))
+        batches.flush()
         return {"records": records, "errors": errors, "cancelled": False}

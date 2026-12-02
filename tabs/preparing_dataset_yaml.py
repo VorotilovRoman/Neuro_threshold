@@ -223,7 +223,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         if not hasattr(self, "dataset_summary"):
             return
         self.dataset_summary.update_summary(
-            len(self.pairs), self.dataset_type, getattr(self, '_inspection_result', None),
+            len(self.pairs), self.dataset_type, getattr(self, '_inspection_result', None) or getattr(self, '_inspection_partial', None),
             loading=getattr(self, '_loading_source', False),
             checking=getattr(self, '_inspection_pending', False),
             progress=getattr(self, '_inspection_progress', (0, 0)))

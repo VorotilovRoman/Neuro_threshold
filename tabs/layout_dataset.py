@@ -358,13 +358,14 @@ class Labeler(QMainWindow):
     # ----------------------------------------------------------------------
     #  Ленивая загрузка изображений
     # ----------------------------------------------------------------------
-    def _load_images(self, source, label_map=None):
+    def _load_images(self, source, label_map=None, *, resolved_paths=False):
         from ui.dataset_loading import dataset_tasks, load_editor_folder
         dataset_tasks(self).invalidate()
-        if isinstance(source, (str, Path)) and os.path.isdir(source):
+        if not resolved_paths and ((isinstance(source, (str, Path)) and os.path.isdir(source))
+                                   or (isinstance(source, (list, tuple)) and len(source)>256)):
             load_editor_folder(self, source, dict(label_map=label_map))
             return
-        all_files = collect_image_paths(source)
+        all_files = list(map(str, source)) if resolved_paths else collect_image_paths(source)
 
         if not all_files:
             self.log("No images loaded.")
@@ -591,19 +592,10 @@ class Labeler(QMainWindow):
         self._save_label_map = {}
         self._save_source_kind = "labels"
 
-        self.all_annotations = [[] for _ in self.image_paths]
-        count = 0
-        for i, img_path in enumerate(self.image_paths):
-            base = os.path.splitext(os.path.basename(img_path))[0]
-            label_path = os.path.join(folder, base + ".txt")
-            if os.path.exists(label_path):
-                ann = load_annotations_for_image(label_path, img_path)
-                self.all_annotations[i] = ann
-                if ann:
-                    count += 1
-        self._annotation_baselines = {path: _annotation_signature(anns) for path, anns in zip(self.image_paths, self.all_annotations)}
+        self.all_annotations = [None] * len(self.image_paths)
+        self._annotation_baselines = {}
         self.display_current_image()
-        self.log(f"Загружены метки для {count} изображений.")
+        self.log('Метки читаются по мере просмотра; проверка всего списка выполняется в фоне.')
         self._start_annotation_validation()
 
     def load_yaml(self):
@@ -704,12 +696,11 @@ class Labeler(QMainWindow):
 
         if (idx >= len(self.all_annotations)) or (self.all_annotations[idx] is None):
             label_path = (
-                self._yaml_label_map.get(self.image_paths[idx])
-                if self._yaml_label_map
-                else None
+                str(Path(self._label_folder) / (Path(self.image_paths[idx]).stem + '.txt'))
+                if self._label_folder else self._yaml_label_map.get(self.image_paths[idx])
             )
-            if label_path and os.path.exists(label_path):
-                anns = load_annotations_for_image(label_path, self.image_paths[idx])
+            if self._label_folder or self._yaml_label_map:
+                anns = load_annotations_for_image(label_path, self.image_paths[idx]) if label_path and os.path.exists(label_path) else []
             else:
                 anns = list(item.get("annotations", []) or [])
             while len(self.all_annotations) <= idx:
@@ -837,13 +828,8 @@ class Labeler(QMainWindow):
             pairs.append((path, label))
         self.overlap_review.set_dataset(pairs)
         self._apply_validation_colors_to_list()
-        from ui.dataset_loading import dataset_tasks
-        from utils_new.dataset.validation import LabelValidationJob
-        self._validation_per_image = {}
-        self._validation_thread = dataset_tasks(self).start('validation', LabelValidationJob,
-            list(self.image_paths), dict(self._yaml_label_map), self._label_folder,
-            label='Проверка аннотаций…',
-            finished=lambda result: self._on_validation_finished(result['records']))
+        from ui.dataset_loading import start_label_validation
+        start_label_validation(self)
 
     def _on_validation_progress(self, done, total):
         if total > 0:
