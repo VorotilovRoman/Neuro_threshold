@@ -700,33 +700,12 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             f'Показать до {self.visualize_spin.value()} тайлов с текущими параметрами нарезки и BBox. '
             'Используются до 3 выделенных исходников (или из списка, если ничего не выделено). '
             'Полный датасет не создаётся, папка экспорта не нужна.')
-        visual_ready = bool(self.output_folder and (Path(self.output_folder)/'sliced_coco.json').is_file())
-        self.btn_visualize.setEnabled(visual_ready and self.visualize_spin.value()>0 and not self._is_running())
-        self.btn_visualize.setToolTip('Сохранить PNG с рамками для уже созданного набора. '
-            'Для просмотра до нарезки нажмите «Показать предварительный результат» под верхней панелью.')
         self.dataset_source.set_data_enabled(not self._is_running())
 
     def _is_running(self):
         return (getattr(self, '_source_preparing', False)
                 or any(worker is not None and worker.isRunning() for worker in (getattr(self,'worker',None),getattr(self,'visual_worker',None)))
                 or (hasattr(self, "_dataset_tasks") and self._dataset_tasks.busy("sahi-source")))
-
-    def on_visualize(self):
-        if self._is_running() or self.visualize_spin.value() < 1 or not self.output_folder:
-            return
-        output, count = self.output_folder, self.visualize_spin.value()
-        path = Path(output)/'sliced_coco.json'
-        if not path.is_file():
-            return
-        self.visual_worker = BackgroundTask(lambda cancel: visualize_samples(path, output, count, cancel=cancel.is_set))
-        self.visual_worker.result_ready.connect(lambda _: QMessageBox.information(self, 'Визуализация',
-            f'Примеры с рамками сохранены в:\n{Path(output)/"visualization"}'))
-        self.visual_worker.failed.connect(lambda error: QMessageBox.warning(self,'Визуализация',error))
-        self.visual_worker.settled.connect(self.update_generate_button_state)
-        from ui.operation_progress import track_task
-        track_task(self,self.visual_worker,'Визуализация тайлов SAHI')
-        self.visual_worker.start()
-        self.update_generate_button_state()
 
     def on_preview(self):
         if self._generation_block_reason(require_output=False) or self.visualize_spin.value()<1:

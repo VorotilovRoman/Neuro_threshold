@@ -317,7 +317,6 @@ def setup_sahi_slicer_ui(parent):
 
     parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет", pinned=True,
         enabled_when=lambda: getattr(parent,'_generation_ready',False))
-    parent.btn_visualize = parent.dataset_source.add_output('visualize',caption='Примеры после нарезки',callback=parent.on_visualize)
     parent.btn_generate.setStyleSheet(
         "background-color: #4CAF50; color: white; "
         "font-weight: bold; padding: 10px; font-size: 12pt;"

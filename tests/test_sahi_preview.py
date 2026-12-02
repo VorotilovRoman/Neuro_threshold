@@ -109,6 +109,7 @@ from PyQt5.QtCore import QElapsedTimer,QPoint,Qt
 from PyQt5.QtTest import QTest
 from tabs.slice_dataset_sahi import SahiSlicerWindow,SliceWorker
 from test_sahi_preview import pairs
+from test_sahi_dataset import source,worker
 app=QApplication([])
 def wait(predicate):
  timer=QElapsedTimer();timer.start()
@@ -120,6 +121,7 @@ with TemporaryDirectory() as temporary:
  wait(window._dataset_ready);wait(window.btn_preview.isEnabled)
  assert window.output_folder is None and not window.btn_generate.isEnabled()
  assert window.btn_preview.text()=='Показать предварительный результат'
+ assert 'visualize' not in window.dataset_source.output_buttons and not hasattr(window,'btn_visualize')
  assert window.preview_controls.parentWidget() is window.centralWidget()
  for scroll in window.findChildren(QScrollArea):scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
  app.processEvents()
@@ -140,6 +142,9 @@ with TemporaryDirectory() as temporary:
   QTest.keyClick(dialog,Qt.Key_Escape);wait(lambda:window.preview_dialog is None)
   assert not folder.exists()
  window.close()
+ automatic=root/'automatic';automatic.mkdir();path,_=source(automatic)
+ worker(automatic,path,visualize=2)._pipeline()
+ assert len(list((automatic/'result/visualization').rglob('*.png')))==2
 '''
         result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,
             env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,timeout=20)

@@ -152,19 +152,16 @@ def wait(predicate):
         result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=75)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
-    def test_generator_explains_readiness_and_visualizes_an_existing_result(self):
+    def test_generator_explains_readiness_and_saves_examples_automatically(self):
         self.gui('''
 from tabs.slice_dataset_sahi import SahiSlicerWindow
 from test_sahi_dataset import source,worker
 with TemporaryDirectory() as temporary:
- root=Path(temporary);path,_=source(root);worker(root,path)._pipeline()
+ root=Path(temporary);path,_=source(root);worker(root,path,visualize=2)._pipeline()
  window=SahiSlicerWindow();window.show()
  assert not window.btn_generate.isEnabled() and 'Загрузите' in window.generation_ready_label.text()
- window.output_folder=str(root/'result');window.visualize_spin.setValue(2);window.update_generate_button_state()
- assert window.btn_visualize.isEnabled()
- with patch.object(QMessageBox,'information') as message:
-  window.btn_visualize.click();wait(lambda:not window._is_running())
-  wait(lambda:message.called)
+ assert 'visualize' not in window.dataset_source.output_buttons
+ assert not hasattr(window,'btn_visualize')
  assert len(list((root/'result/visualization').rglob('*.png')))==2
  window.close()
 ''')
