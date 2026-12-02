@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from utils_new.annotations import Annotation, ImageSize, from_legacy, to_legacy
-from utils_new.annotations.geometry import is_rectangle
+from utils_new.annotations.geometry import OBB_INPUT_TOLERANCE, is_rectangle
 
 LABEL_HINTS = {'auto','mixed','detect','obb_corners','obb_xywhr','obb_xywhr_legacy','segment'}
 
@@ -38,6 +38,8 @@ def _xywhr_points(vals, size=None):
     if size is not None:
         corners[:, 0] /= size.width
         corners[:, 1] /= size.height
+        corners[np.abs(corners) < 1e-12] = 0.
+        corners[np.abs(corners - 1.) < 1e-12] = 1.
     return corners.flatten().tolist()
 
 
@@ -79,15 +81,19 @@ def decode_yolo_row(line, size=None, *, format_hint='auto', notes=None):
     elif kind == 'obb' and size is not None:
         points = np.asarray(numbers).reshape(4,2)
         pixels = points * [size.width, size.height]
-        hull = cv2.convexHull(pixels.astype(np.float32)).reshape(-1,2)
-        rectangle = len(hull) == 4 and is_rectangle(hull, tol=2e-3)
+        rectangle = is_rectangle(pixels, tol=OBB_INPUT_TOLERANCE)
+        hull = pixels
+        if not rectangle:
+            indices = cv2.convexHull((pixels - pixels.mean(axis=0)).astype(np.float32), returnPoints=False)
+            hull = pixels[indices.reshape(-1)]
+            rectangle = len(hull) == 4 and is_rectangle(hull, tol=OBB_INPUT_TOLERANCE)
         if not rectangle:
             if format_hint == 'obb_corners':
                 raise ValueError('OBB corners do not form a rectangle')
             kind = 'segment'
             if notes is not None:
                 notes.append('9-token nonrectangular polygon interpreted as Segment')
-        elif not is_rectangle(pixels, tol=2e-3):
+        elif not is_rectangle(pixels, tol=OBB_INPUT_TOLERANCE):
             numbers = (hull / [size.width,size.height]).flatten().tolist()
             if notes is not None:
                 notes.append('OBB corner order repaired')
@@ -132,7 +138,7 @@ def _normalized_xywhr(ann, size):
     if ann.kind != 'obb':
         raise TypeError('xywhr conversion requires OBB annotation')
     points = np.asarray(ann.points_px, dtype=np.float64).reshape(4, 2)
-    if not is_rectangle(points, tol=2e-3):
+    if not is_rectangle(points, tol=OBB_INPUT_TOLERANCE):
         raise ValueError('xywhr requires true rectangular OBB in pixel coordinates')
     center = points.mean(axis=0)
     edges = np.roll(points, -1, axis=0) - points
@@ -153,6 +159,8 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
     for ann in annotations:
         if not isinstance(ann, Annotation):
             raise TypeError('Expected canonical Annotation objects')
+        if ann.kind == 'obb' and not is_rectangle(ann.points_px, tol=OBB_INPUT_TOLERANCE):
+            raise ValueError('Cannot export OBB: corners do not form a rectangle')
         legacy = to_legacy(ann, size)
         kind = legacy[0]
         if kind == 'detect':
@@ -169,7 +177,30 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
             midpoint = [(float(coords[0])+float(coords[2]))/2,
                         (float(coords[1])+float(coords[3]))/2]
             coords = coords[:2] + midpoint + coords[2:]
-        rows.append(f'{ann.class_id} ' + ' '.join(f'{float(v):.6f}' for v in coords))
+        coords = np.asarray(coords, dtype=np.float64).copy()
+        if kind in ('obb', 'segment') and not (kind == 'obb' and obb_format == 'xywhr'):
+            coords[np.abs(coords) < 1e-12] = 0.
+            coords[np.abs(coords - 1.) < 1e-12] = 1.
+            if np.any((coords < 0) | (coords > 1)):
+                raise ValueError(f'Cannot export {kind}: normalized vertices are outside [0,1]')
+        hint = 'obb_xywhr' if kind == 'obb' and obb_format == 'xywhr' else 'obb_corners' if kind == 'obb' else kind
+        last_error = None
+        # Six decimals remain the usual output. Thin/large OBB may need more
+        # precision so the saved file is still a rectangle on strict re-import.
+        for precision in (6, 9, 12, 15):
+            row = f'{ann.class_id} ' + ' '.join(f'{float(v):.{precision}f}' for v in coords)
+            try:
+                decoded = decode_yolo_row(row, size, format_hint=hint)
+                restored = from_legacy(decoded, size)
+                if kind == 'obb' and np.any((restored.points_px < 0) | (restored.points_px > [size.width, size.height])):
+                    raise ValueError('encoded OBB vertices are outside the image')
+            except (ValueError, TypeError, cv2.error) as error:
+                last_error = error
+                continue
+            rows.append(row)
+            break
+        else:
+            raise ValueError(f'Cannot export valid {kind} without corrupting geometry: {last_error}')
     return ('\n'.join(rows) + '\n') if rows else ''
 
 
@@ -262,7 +293,7 @@ def _tolerant_editor_rows(path, size, format_hint='auto'):
                 if count == 8 and format_hint in ('auto','mixed','obb_corners'):
                     pixel = np.asarray(nums).reshape(4,2) * [size.width,size.height]
                     hull = cv2.convexHull(pixel.astype(np.float32)).reshape(-1,2)
-                    rect = (len(hull)==4 and is_rectangle(hull, tol=2e-3))
+                    rect = (len(hull)==4 and is_rectangle(hull, tol=OBB_INPUT_TOLERANCE))
                     kind = 'obb' if (rect or format_hint=='obb_corners') else 'segment'
                 else:
                     kind = 'segment'

@@ -25,6 +25,11 @@ class LossyConversionError(GeometryError):
     pass
 
 
+# TXT corners are commonly rounded to six normalized decimal places. Use the
+# same acceptance tolerance at import and after rectangle-preserving transforms.
+OBB_INPUT_TOLERANCE = 2e-3
+
+
 def enclose_annotations(annotations):
     """One enclosing object for same-class fragments; does not alter a mask.
 
@@ -70,16 +75,60 @@ def canonical_obb_points(points):
     Canonical order: first uppermost vertex (then leftmost), clockwise in image
     coordinates. Refitting an arbitrary polygon can add background area.
     """
-    p = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 2)
     if len(p) < 3:
         raise GeometryError('OBB fit requires at least 3 vertices')
-    rect = cv2.minAreaRect(p)
-    out = cv2.boxPoints(rect).astype(np.float64)
+    # OpenCV determines orientation, but its float32 boxPoints can move vertices
+    # outside the image and distort thin rectangles at large pixel coordinates.
+    origin = p.mean(axis=0)
+    centered = p - origin
+    hint = np.deg2rad(cv2.minAreaRect(centered.astype(np.float32))[2])
+    indices = cv2.convexHull(centered.astype(np.float32), returnPoints=False).reshape(-1)
+    hull = centered[indices]
+    edges = np.roll(hull, -1, axis=0) - hull
+    lengths = np.linalg.norm(edges, axis=1)
+    if not np.any(lengths > 1e-12):
+        raise GeometryError('Degenerate OBB')
+    directions = edges[lengths > 1e-12] / lengths[lengths > 1e-12, None]
+    axis = directions[np.argmax(np.abs(directions @ [np.cos(hint), np.sin(hint)]))]
+    basis = np.column_stack((axis, [-axis[1], axis[0]]))
+    local = centered @ basis
+    out = rectangle_points(*local.min(axis=0), *local.max(axis=0)) @ basis.T + origin
     if polygon_area(out) <= 1e-10:
         raise GeometryError('Degenerate OBB')
-    # cv2.boxPoints is cyclical; do not change winding. Make starting index deterministic.
+    # Constructed corners are cyclical; keep winding and a deterministic start.
     first = min(range(4), key=lambda i: (round(float(out[i, 1]), 9), round(float(out[i, 0]), 9)))
     return np.roll(out, -first, axis=0)
+
+
+def bound_obb_points(points, size: ImageSize):
+    """Return an in-frame rectangle and a diagnostic, never clamp four corners.
+
+    Sub-quantum numerical excess is corrected by a similarity transform. A
+    genuinely protruding fitted OBB falls back to an axis-aligned rectangle,
+    which retains object coverage without publishing invalid coordinates.
+    """
+    p = np.asarray(points, dtype=np.float64)
+    limit = np.array([size.width, size.height], dtype=np.float64)
+    if not is_rectangle(p, tol=OBB_INPUT_TOLERANCE):
+        raise GeometryError('OBB corners do not form a rectangle')
+    if np.all((p >= 0) & (p <= limit)):
+        return p.copy(), None
+    span = np.ptp(p, axis=0)
+    scale = min(1., *(limit / np.maximum(span, 1e-15)))
+    center = p.mean(axis=0)
+    offsets = (p - center) * scale
+    center = np.clip(center, -offsets.min(axis=0), limit - offsets.max(axis=0))
+    fitted = offsets + center
+    if np.max(np.linalg.norm(fitted - p, axis=1)) <= 4e-6 * max(limit):
+        # Snap only final floating-point arithmetic at the rectangle boundary.
+        return np.clip(fitted, 0, limit), 'numerical boundary correction'
+    epsilon = 1e-12 * max(limit)
+    lower = np.maximum(p.min(axis=0) - epsilon, 0)
+    upper = np.minimum(p.max(axis=0) + epsilon, limit)
+    if np.any(upper <= lower):
+        raise GeometryError('OBB does not intersect the image')
+    return rectangle_points(*lower, *upper), 'axis-aligned fallback to retain in-frame coverage'
 
 
 def is_rectangle(points, tol=1e-6):
@@ -277,11 +326,14 @@ def sanitize_annotation_topology(ann: Annotation, *, hole_policy='error'):
         # Four corners may arrive in a crossed order.  The convex hull is an
         # unambiguous lossless reconstruction ONLY if all four distinct points
         # are on the hull and form a rectangle in real PIXEL coordinates.
-        hull = cv2.convexHull(points.astype(np.float32)).reshape(-1, 2)
-        if len(hull) == 4 and is_rectangle(hull, tol=2e-3):
-            if is_rectangle(points, tol=2e-3) and (_Polygon is None or _Polygon(points).is_valid):
+        if is_rectangle(points, tol=OBB_INPUT_TOLERANCE) and (_Polygon is None or _Polygon(points).is_valid):
+            return [ann], []
+        indices = cv2.convexHull((points - points.mean(axis=0)).astype(np.float32), returnPoints=False)
+        hull = points[indices.reshape(-1)]
+        if len(hull) == 4 and is_rectangle(hull, tol=OBB_INPUT_TOLERANCE):
+            if is_rectangle(points, tol=OBB_INPUT_TOLERANCE) and (_Polygon is None or _Polygon(points).is_valid):
                 return [ann], []
-            fixed = Annotation('obb', ann.class_id, canonical_obb_points(hull))
+            fixed = Annotation('obb', ann.class_id, hull)
             return [fixed], ['OBB vertex order corrected using its four rectangular corners']
         raise GeometryError('OBB corners do not define a rectangle: '
                             'check YOLO format (9 numbers also represent a 4-point Segment)')

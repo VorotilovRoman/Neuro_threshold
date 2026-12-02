@@ -45,7 +45,8 @@ class ObjectInfoTests(unittest.TestCase):
             from_legacy(value, size)
             for value in [
                 ("detect", 2, 0.5, 0.4, 0.2, 0.3),
-                ("obb", 0, [0.2, 0.1, 0.4, 0.2, 0.3, 0.4, 0.1, 0.3]),
+                # Rectangle in pixels on the non-square 2000x1000 image.
+                ("obb", 0, [0.2, 0.1, 0.4, 0.2, 0.375, 0.4, 0.175, 0.3]),
                 ("segment", 3, [0.1, 0.1, 0.8, 0.1, 0.8, 0.7, 0.1, 0.7]),
             ]
         ]

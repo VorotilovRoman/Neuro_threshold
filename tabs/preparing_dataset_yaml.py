@@ -966,7 +966,11 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
 
         if success:
             self.progress_bar.setValue(100)
-            QMessageBox.information(self, "Успех", message)
+            engine = getattr(self.generator_thread, 'engine', None)
+            if getattr(engine, 'output_warnings', ()):
+                QMessageBox.warning(self, 'Датасет создан с предупреждениями', message)
+            else:
+                QMessageBox.information(self, "Успех", message)
 
             if self.delete_source_after_success.isChecked():
                 self.pairs = []

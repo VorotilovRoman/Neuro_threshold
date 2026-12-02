@@ -145,6 +145,8 @@ class DatasetGeneratorCoreNew:
         self._written = 0
         self._skipped = 0
         self._warnings: list[str] = []
+        self.output_warnings: list[str] = []
+        self._input_yolo_kinds = set()
         self._mask_value_totals: dict[int, int] = {}
         self._mask_files_written = 0
         self._mask_negative_files = 0
@@ -442,6 +444,7 @@ class DatasetGeneratorCoreNew:
                 return AnnotationSample(image=image), (image_path, None, None), False
             annotations = read_yolo_labels(label_path, size,
                                            format_hint=self.input_format, log=self.log, strict=True)
+            self._input_yolo_kinds.update(ann.kind for ann in annotations)
             originally_empty = not annotations
             mapped = self._map_annotations(annotations)
             # A malformed polygon must not invalidate the entire image.  Validate
@@ -668,8 +671,7 @@ class DatasetGeneratorCoreNew:
                 if unlabelled:
                     pass
                 elif self.input_type == INPUT_LABELS:
-                    annotations = [convert_annotation(ann, self.out_yolo_subtype, allow_lossy=True)
-                                   for ann in variant.annotations]
+                    annotations = self._annotations_for_export(variant.annotations, variant.size, output_stem)
                     if self.out_yolo_txt:
                         label_file = stage/'all'/'labels'/f'{output_stem}.txt'
                         write_yolo_labels(label_file, annotations, variant.size,
@@ -690,8 +692,7 @@ class DatasetGeneratorCoreNew:
                     if self.out_yolo_txt:
                         raw = mask_to_annotations(variant.mask, encoding=variant.mask_encoding,
                                                   kind='segment', holes='drop')
-                        annotations = [convert_annotation(ann, self.out_yolo_subtype, allow_lossy=True)
-                                       for ann in raw]
+                        annotations = self._annotations_for_export(raw, variant.size, output_stem)
                         label_file = stage/'all'/'labels'/f'{output_stem}.txt'
                         write_yolo_labels(label_file, annotations, variant.size,
                                           obb_format=self.out_yolo_obb_format)
@@ -710,6 +711,32 @@ class DatasetGeneratorCoreNew:
             else:
                 self.log(f'[skip] cannot generate unique augmentation: {stem}_aug{copy_idx} ({max_attempts} attempts)')
 
+    def _output_warning(self, message):
+        if message not in self.output_warnings:
+            self.output_warnings.append(message)
+            self._warnings.append(message)
+            self.log('[YOLO WARNING] ' + message)
+
+    def _annotations_for_export(self, annotations, size, context):
+        from utils_new.annotations.geometry import bound_obb_points, canonical_obb_points, is_rectangle
+        output = []
+        for ann in annotations:
+            value = convert_annotation(ann, self.out_yolo_subtype, allow_lossy=True)
+            if value.kind == 'obb':
+                points = value.points_px
+                if self.out_yolo_obb_format == 'xywhr' and not is_rectangle(points, tol=1e-10):
+                    points = canonical_obb_points(points)
+                points, diagnostic = bound_obb_points(points, size)
+                value = value.with_points(points)
+                if diagnostic:
+                    self.log(f'[OBB bounds] {context}: class={value.class_id}: {diagnostic}')
+                    if diagnostic.startswith('axis-aligned'):
+                        self._output_warning('Часть OBB заменена прямыми рамками OBB: '
+                            'наклонная охватывающая рамка выходила за границы снимка. '
+                            'Объекты сохранены целиком, но ориентация этих рамок изменена.')
+            output.append(value)
+        return output
+
     def _ensure_consistent_yolo_kinds(self, records):
         """Keep output training task homogeneous without changing object geometry.
 
@@ -723,6 +750,10 @@ class DatasetGeneratorCoreNew:
             return
         kinds = {ann.kind for rec in records for ann in (rec.annotations or ())}
         if len(kinds) <= 1:
+            if kinds and self._input_yolo_kinds - kinds:
+                self._output_warning('«Сохранять тип»: типы разметки на выходе '
+                    f'{sorted(kinds)} отличаются от исходных {sorted(self._input_yolo_kinds)}. '
+                    'Проверьте обрезку/деформации; для обязательных рамок выберите выход OBB явно.')
             return
         if self.mixed_output_policy == 'error':
             raise ValueError(f'Mixed YOLO annotation kinds {sorted(kinds)}; '
@@ -744,6 +775,9 @@ class DatasetGeneratorCoreNew:
                                   obb_format=self.out_yolo_obb_format)
         self.log(f'[YOLO normalize] Mixed {sorted(kinds)} -> all Segment; '
                  f'{count} annotations converted without changing contours')
+        self._output_warning('«Сохранять тип»: после преобразований возникли разные типы '
+            f'{sorted(kinds)}. Для совместимости YOLO весь набор приведён к Segment; '
+            f'преобразовано объектов: {count}. Для обязательных рамок выберите выход OBB явно.')
 
     def _assign_splits(self, records):
         if self._source_plan is not None:
@@ -990,6 +1024,9 @@ class DatasetGeneratorCoreNew:
         self._written = self._skipped = self._dropped_ann_count = 0
         self._processed_source_files.clear()
         self._used_stems.clear()
+        self._warnings.clear()
+        self.output_warnings.clear()
+        self._input_yolo_kinds.clear()
         self._mask_value_totals.clear()
         self._mask_files_written = 0
         self._mask_negative_files = 0
@@ -1111,6 +1148,8 @@ class DatasetGeneratorCoreNew:
             self.log(f'[DatasetGenerator_new] done: images={self._written}, skipped={self._skipped}, '
                      f'filtered_annotations={self._dropped_ann_count}')
             result = f'Датасет создан: {self._written} изображений'
+            if self.output_warnings:
+                result += '\n\nВнимание:\n' + '\n'.join(self.output_warnings)
             if self._skipped or self._written < total:
                 result += (f' (предупреждение: пропущено источников={self._skipped}, '
                            f'недополучено вариантов={max(0, total-self._written)})')

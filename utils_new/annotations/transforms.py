@@ -11,7 +11,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from utils_new.annotations.geometry import GeometryError, bounds, canonical_obb_points, clip_annotation, is_axis_aligned, is_rectangle, rectangle_points
+from utils_new.annotations.geometry import GeometryError, OBB_INPUT_TOLERANCE, bounds, canonical_obb_points, clip_annotation, is_axis_aligned, is_rectangle, rectangle_points
 from utils_new.annotations.model import Annotation, AnnotationSample, ImageSize
 
 
@@ -105,6 +105,9 @@ def _map_annotations(annotations, M, new_size, *, detect_policy, obb_policy,
                      multi_policy, hole_policy, min_area, report, step_name):
     output = []
     rect = (0, 0, new_size.width, new_size.height)
+    gram = M[:2, :2].T @ M[:2, :2]
+    scale2 = float(np.trace(gram) / 2)
+    preserves_rectangles = scale2 > 0 and np.allclose(gram / scale2, np.eye(2), rtol=1e-12, atol=1e-12)
     for i, a in enumerate(annotations):
         pts = apply_affine_to_points(a.points_px, M)
         kind = a.kind
@@ -117,7 +120,9 @@ def _map_annotations(annotations, M, new_size, *, detect_policy, obb_policy,
                 report.notes.append(f'{step_name}: Detect #{i} promoted to Segment')
             else:
                 raise ValueError('detect_policy must be aabb or promote_to_segment')
-        if kind == 'obb' and not is_rectangle(pts):
+        rectangular = is_rectangle(pts) or (preserves_rectangles and
+            is_rectangle(a.points_px, tol=OBB_INPUT_TOLERANCE))
+        if kind == 'obb' and not rectangular:
             if obb_policy == 'promote_to_segment':
                 kind = 'segment'
                 report.notes.append(f'{step_name}: OBB #{i} promoted to Segment after non-rectangular transform')
