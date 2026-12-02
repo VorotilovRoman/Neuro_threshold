@@ -233,11 +233,14 @@ SAM требует совместимых пакетов и локальных �
 Экспериментальные скрипты кластеризации описаны в [cluster/README.md](cluster/README.md).
 
 ```bash
-python -m unittest discover -s tests -v
-NEURO_RUN_GUI_TESTS=1 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+python tests/run_tests.py quick   # краткие проверки (режим по умолчанию)
+python tests/run_tests.py common  # общие проверки
+python tests/run_tests.py full    # весь набор, включая UI и модели
 ```
 
-В PowerShell задайте переменные окружения через `$env:NEURO_RUN_GUI_TESTS="1"`
-и `$env:QT_QPA_PLATFORM="offscreen"`. Эти проверки не заменяют Windows/CUDA и оценку
-качества на ваших весах. [Оставшиеся планы](docs/PLAN.md).
+Агент выполняет краткие проверки; полный набор можно запускать самостоятельно.
+Логи и сводки сохраняются в `tests/results/`. [Инструкция тестирования](tests/README.md)
+содержит команды Windows, требования, выбор отдельных тестов и проверку пропусков.
+Эти проверки не заменяют оценку качества на ваших весах и проверку CUDA.
+[Оставшиеся планы](docs/PLAN.md).
 Все иллюстрации и пример снимка с TXT находятся в [docs/image](docs/image/).

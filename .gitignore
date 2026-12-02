@@ -88,3 +88,6 @@ desktop.ini
 # Coverage
 .coverage
 htmlcov/
+
+# Local test logs, structured reports and isolated runtime caches
+tests/results/

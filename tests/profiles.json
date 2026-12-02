@@ -1,0 +1,65 @@
+{
+  "quick": {
+    "description": "Краткая проверка для повседневных изменений: запускатель, архитектура, обработка изображений, геометрия и экспорт.",
+    "gui": false,
+    "models": false,
+    "large_images": false,
+    "targets": [
+      "test_test_runner",
+      "test_processing_smoke.ProcessingSmokeTests.test_image_threshold_and_gradient",
+      "test_processing_smoke.ProcessingSmokeTests.test_geometry_and_generated_formats",
+      "test_import_architecture.ArchitectureTests.test_explicit_imports",
+      "test_import_architecture.ArchitectureTests.test_legacy_facades_are_lazy",
+      "test_source_unification.SourceContracts",
+      "test_utils_organization.UtilityContracts.test_all_utilities_have_domain_packages_and_no_qt_dependencies",
+      "test_dependency_coverage.DependencyCoverageTests.test_all_external_imports_are_declared_in_base_or_optional_requirements",
+      "test_obb_export.OBBGeometryContracts",
+      "test_sahi_preview.SahiPreviewContracts.test_preview_needs_no_destination_reads_at_most_three_sources_and_writes_only_examples"
+    ]
+  },
+  "common": {
+    "description": "Общие проверки алгоритмов, утилит, датасетов и базового UI; без длительного обучения нейросетей и больших снимков.",
+    "gui": true,
+    "models": false,
+    "large_images": false,
+    "targets": [
+      "test_test_runner",
+      "test_import_architecture",
+      "test_dependency_installation",
+      "test_dependency_coverage.DependencyCoverageTests",
+      "test_utils_organization",
+      "test_utils_correctness.FilesystemUtilities",
+      "test_method_algorithms.InteractiveAlgorithms",
+      "test_method_algorithms.ThresholdAndGradientAlgorithms",
+      "test_processing_smoke.ProcessingSmokeTests.test_image_threshold_and_gradient",
+      "test_processing_smoke.ProcessingSmokeTests.test_geometry_and_generated_formats",
+      "test_dataset_exports",
+      "test_dataset_import.ImportPlans",
+      "test_dataset_loading.DiscoveryTests",
+      "test_source_unification.SourceContracts",
+      "test_annotation_objects.ObjectInfoTests",
+      "test_data_controls",
+      "test_histogram_display.DisplayToneContracts",
+      "test_histogram_pair.DisplayHistogramContracts",
+      "test_report_evaluation.ReportEvaluationTests",
+      "test_report_workflow.WorkflowTests",
+      "test_threshold_autoresearch.SearchTests",
+      "test_gradient_autoresearch.GradientSearchTests",
+      "test_obb_export",
+      "test_sahi_dataset.SahiBBoxPreparation",
+      "test_sahi_dataset.SahiSourceAndExport",
+      "test_sahi_preview",
+      "test_sahi_workflow.PreparationWorkflow",
+      "test_training_presets.TrainingPresetBackend",
+      "test_training_presets.TrainingPresetUI.test_all_recipes_roundtrip_and_reach_workers",
+      "test_preprocessing.PreprocessingContracts"
+    ]
+  },
+  "full": {
+    "description": "Все тесты tests/test_*.py: UI, модели, короткое обучение, экспорт/инференс и большие снимки. Нужны дополнения приложения.",
+    "gui": true,
+    "models": true,
+    "large_images": true,
+    "targets": null
+  }
+}

@@ -370,15 +370,12 @@ python -m utils_new.training.sam --params_file sam_params.json
 проверяются отдельно. Повторить проверку с уже скачанными весами можно в PowerShell:
 
 ```powershell
-$env:NEURO_RUN_GUI_TESTS="1"
-$env:QT_QPA_PLATFORM="offscreen"
-$env:NEURO_SAM_TEST_WEIGHTS="C:/models/sam2.1_hiera_tiny.pt"
-$env:NEURO_SAM1_TEST_WEIGHTS="C:/models/sam_vit_b_01ec64.pth"
-python -m unittest discover -s tests -p test_sam_training_roundtrip.py -v
+python tests/run_tests.py full --target test_sam_training_roundtrip --sam2-weights "C:/models/sam2.1_hiera_tiny.pt" --sam1-weights "C:/models/sam_vit_b_01ec64.pth"
 ```
 
-Переменная весов включает проверки своей архитектуры; без неё модель пропускается.
+Путь весов включает проверки своей архитектуры; без него модель пропускается.
 Тесты ничего не скачивают и не изменяют входные веса.
+[Режимы и результаты тестирования](../tests/README.md).
 
 ## Обучение VAE/AE
 
