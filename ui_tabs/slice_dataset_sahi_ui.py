@@ -136,6 +136,8 @@ def setup_sahi_slicer_ui(parent):
         "Include images with empty annotations"
     )
     parent.include_empty_annotations.setChecked(False)
+    parent.include_empty_annotations.setText('Включать исходники с пустым TXT (подтверждённый фон)')
+    parent.include_empty_annotations.setToolTip('Снимки без TXT не используются для обучения: неизвестная разметка не является фоном.')
     labels_vbox.addWidget(parent.include_empty_annotations)
 
     left_layout.addWidget(labels_group)
@@ -213,7 +215,14 @@ def setup_sahi_slicer_ui(parent):
     parent.min_area_ratio.setSingleStep(0.05)
     parent.min_area_ratio.setDecimals(2)
     parent.min_area_ratio.setValue(0.30)
-    par_form.addRow("Мин. доля площади:", parent.min_area_ratio)
+    parent.min_area_ratio.setToolTip('Площадь части BBox внутри тайла / площадь исходного BBox. Например, 0.30 сохраняет части от 30%.')
+    par_form.addRow("Мин. доля BBox:", parent.min_area_ratio)
+
+    parent.exclude_partial = QCheckBox('Исключать тайлы с отброшенными фрагментами объектов')
+    parent.exclude_partial.setChecked(True)
+    parent.exclude_partial.setToolTip('Если хотя бы один видимый BBox не прошёл минимальную долю, весь тайл исключается. '
+        'Иначе видимый фрагмент останется без метки и может стать ложным фоном. Для больших объектов уменьшите долю или увеличьте тайл.')
+    par_form.addRow(parent.exclude_partial)
 
     parent.keep_negative = QDoubleSpinBox()
     parent.keep_negative.setRange(0.0, 1.0)
@@ -222,12 +231,24 @@ def setup_sahi_slicer_ui(parent):
     parent.keep_negative.setValue(0.10)
     par_form.addRow("Доля фоновых:", parent.keep_negative)
 
+    parent.background_train_only = QCheckBox('Отбирать фон только в train; val/test сохранять полностью')
+    parent.background_train_only.setChecked(True)
+    parent.background_train_only.setToolTip('Уменьшение фона в val/test меняет распределение данных и оценку ложных срабатываний. '
+        'По умолчанию доля фоновых применяется только к train.')
+    par_form.addRow(parent.background_train_only)
+
     parent.split_ratio = QDoubleSpinBox()
     parent.split_ratio.setRange(0.0, 1.0)
     parent.split_ratio.setSingleStep(0.05)
     parent.split_ratio.setDecimals(2)
     parent.split_ratio.setValue(0.80)
-    par_form.addRow("Доля train:", parent.split_ratio)
+    par_form.addRow("Доля исходников train:", parent.split_ratio)
+
+    parent.preserve_splits = QCheckBox('Сохранять train/val/test исходного YAML')
+    parent.preserve_splits.setChecked(True)
+    parent.preserve_splits.setToolTip('Если загружен один YAML с непустыми val/test, исходные выборки сохраняются, доля train игнорируется. '
+        'Для папок/COCO/объединённых наборов и YAML только с train создаётся новое разделение по исходникам.')
+    par_form.addRow(parent.preserve_splits)
 
     parent.format_combo = QComboBox()
     parent.format_combo.addItem("both (COCO + YOLO)", "both")
@@ -238,18 +259,10 @@ def setup_sahi_slicer_ui(parent):
     parent.annotation_format_combo = QComboBox()
     parent.annotation_format_combo.addItem("auto (по содержимому)", "auto")
     parent.annotation_format_combo.addItem("bbox (HBB)", "bbox")
-    parent.annotation_format_combo.addItem("segmentation (полигон)", "segmentation")
     parent.annotation_format_combo.setCurrentIndex(0)
     parent.annotation_format_combo.setToolTip(
-        "Что писать в YOLO .txt и как чистить sliced_coco.json:\n\n"
-        "  • auto — по содержимому:\n"
-        "      – segmentation, если он есть в исходнике → пишется как есть;\n"
-        "      – иначе bbox → сегментация (если была) удаляется из COCO.\n\n"
-        "  • bbox (HBB) — class cx cy w h. Также:\n"
-        "      – из sliced_coco.json удаляется поле segmentation;\n"
-        "      – остаются только bbox-координаты.\n\n"
-        "  • segmentation — class x1 y1 ... xn yn:\n"
-        "      – sliced_coco.json сохраняется как есть (segmentation остаётся)."
+        'SAHI для YOLO Detect: вход и выход BBox, TXT: class cx cy w h. '
+        'OBB/Segment/Pose не преобразуются в BBox молча — загрузите исходник с BBox.'
     )
     par_form.addRow("Формат YOLO:", parent.annotation_format_combo)
 
@@ -257,6 +270,8 @@ def setup_sahi_slicer_ui(parent):
     parent.channels_combo.addItem("1 (Grayscale)", 1)
     parent.channels_combo.addItem("3 (RGB)", 3)
     parent.channels_combo.setCurrentIndex(1)
+    parent.channels_combo.setToolTip('3 — стандартный YOLO/SAHI, подходит и для чёрно-белых снимков. '
+        'Для модели с 1 каналом используйте адаптер create_sahi_detection_model и predict_sahi из utils_new.dataset.sahi; пример в документации SAHI.')
     par_form.addRow("channels:", parent.channels_combo)
 
     parent.seed_spin = QSpinBox()
@@ -317,5 +332,5 @@ def setup_sahi_slicer_ui(parent):
     configure_item_view(parent.class_table)
     parent.slice_size.setToolTip('Сторона квадратного тайла в пикселях исходного снимка.')
     parent.overlap.setToolTip('Доля перекрытия соседних тайлов. 0.20 означает 20% стороны тайла.')
-    parent.keep_negative.setToolTip('Доля сохраняемых фоновых тайлов без объектов. 0 исключает фоновые тайлы.')
-    parent.split_ratio.setToolTip('Доля train от 0 до 1. Части одного исходного снимка остаются в одном split.')
+    parent.keep_negative.setToolTip('Доля сохраняемых проверенных фоновых тайлов из всех фоновых, а не доля фона в итоговом наборе. 0 исключает их все.')
+    parent.split_ratio.setToolTip('Доля исходных снимков для train. Тайлы одного исходника остаются вместе. Для train+val нужны минимум два исходника после отбора.')

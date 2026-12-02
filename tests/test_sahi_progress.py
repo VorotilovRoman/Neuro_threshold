@@ -42,36 +42,64 @@ def fixture(root):
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_cancellable_path_matches_native_tile_names_categories_annotations_and_source_groups(self):
+    def test_cancellable_path_matches_direct_tile_names_categories_annotations_and_source_groups(self):
         self.gui('''
 with TemporaryDirectory() as temporary:
  root=Path(temporary);source,images=fixture(root);updates=[]
  original,_=slice_dataset(str(source),str(images),str(root/'native'),slice_size=32)
  actual,_=slice_dataset(str(source),str(images),str(root/'cancellable'),slice_size=32,
                        cancel=lambda:False,progress=lambda done,total:updates.append((done,total)))
- assert updates==[(1,2),(2,2)]
+ assert updates[-1]==(2,2) and all(total==2 for done,total in updates)
+ assert all(a[0]<=b[0] for a,b in zip(updates,updates[1:]))
  assert actual==original,(actual,original)
  assert all(image.get('source_image') for image in actual['images'])
 ''')
 
     def test_stop_waits_for_current_image_and_does_not_publish_partial_dataset(self):
         self.gui('''
-from sahi.slicing import slice_image
+from utils_new.dataset.sahi import write_image as original_write
 with TemporaryDirectory() as temporary:
  root=Path(temporary);source,images=fixture(root);output=root/'result'
  window=QMainWindow();controls=DataControlsWidget();window.setCentralWidget(controls);window.show()
  entered,release=Event(),Event();results=[];ticks=[]
- def slow(*args,**kwargs):entered.set();release.wait(5);return slice_image(*args,**kwargs)
+ def slow(*args,**kwargs):entered.set();release.wait(5);return original_write(*args,**kwargs)
  params=dict(out=str(output),coco=str(source),images=str(images),slice_size=32,overlap=.2,min_area_ratio=.3,
              keep_negative=1.,seed=0,split=.8,format='coco',visualize=0,ann_format='auto')
  worker=SliceWorker(params);worker.finished_signal.connect(lambda ok,text:results.append((ok,text)))
  token=track_task(controls,worker,'Нарезка SAHI')
- with patch('sahi.slicing.slice_image',side_effect=slow):
+ with patch('utils_new.dataset.sahi.write_image',side_effect=slow):
   worker.start();wait(entered.is_set);controls.progress_view.stop_button.click()
   assert worker.cancelled and token in controls.operations.operations
   assert not controls.progress_view.stop_button.isEnabled()
   release.set();wait(lambda:bool(results));wait(lambda:not controls.operations.operations)
  assert results[0][0] is False and 'отмен' in results[0][1].lower()
  assert not output.exists() and not list(root.glob('.sahi-*'))
+ window.close()
+''')
+
+    def test_real_generate_button_uses_settings_and_unlocks_after_source_error(self):
+        self.gui('''
+from tabs.slice_dataset_sahi import SahiSlicerWindow
+from PyQt5.QtWidgets import QMessageBox
+with TemporaryDirectory() as temporary:
+ root=Path(temporary);source,images=fixture(root);pairs=[]
+ for i,path in enumerate(sorted(images.glob('*.png'))):
+  label=path.with_suffix('.txt');label.write_text('7 .5 .5 .3 .3\\n');pairs.append((str(path),str(label)))
+ window=SahiSlicerWindow();window.show()
+ window._apply_loaded_pairs(pairs,0,'auto',class_names_from_yaml={7:'part'})
+ wait(window._dataset_ready)
+ window.output_folder=str(root/'result');window.slice_size.setValue(64);window.keep_negative.setValue(0)
+ window.channels_combo.setCurrentIndex(0);window.update_generate_button_state()
+ assert window.btn_generate.isEnabled()
+ with patch.object(QMessageBox,'information',return_value=QMessageBox.Close),patch.object(QMessageBox,'warning',return_value=QMessageBox.Close) as warning:
+  window.on_generate();wait(lambda:window.worker is not None);wait(lambda:not window._is_running())
+  wait(window.btn_generate.isEnabled)
+  assert (root/'result/data.yaml').is_file()
+  cfg=__import__('yaml').safe_load((root/'result/data.yaml').read_text());assert cfg['channels']==1
+  assert window.dataset_source._data_enabled
+  window.output_folder=str(root/'invalid');window.class_table.cellWidget(0,4).setChecked(False)
+  window.on_generate();wait(lambda:not window._source_preparing)
+  wait(window.btn_generate.isEnabled);assert warning.called
+  assert not (root/'invalid').exists()
  window.close()
 ''')

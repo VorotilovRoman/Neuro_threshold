@@ -680,7 +680,7 @@ class SahiExportContracts(unittest.TestCase):
                     )
                 )
             data = dict(
-                images=images, annotations=[dict(id=1, image_id=3)], categories=[]
+                images=images, annotations=[dict(id=1, image_id=3, category_id=0)], categories=[]
             )
             filtered = subsample_negative_tiles(data, root, 0)
             self.assertEqual({i["id"] for i in filtered["images"]}, {0, 1, 2, 3})

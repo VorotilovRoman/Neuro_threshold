@@ -435,8 +435,9 @@ def export_coco_yolo(
 
 class CocoPairsJob:
     """Prepare SAHI source annotations and its temporary JSON away from the GUI."""
-    def __init__(self, pairs, class_names, input_format='auto'):
+    def __init__(self, pairs, class_names, input_format='auto', options=None):
         self.pairs, self.class_names, self.input_format = list(pairs), dict(class_names), input_format
+        self.options = dict(options or {})
         self.cancelled = False
         self.progress = lambda *_: None
         self.log = lambda *_: None
@@ -450,20 +451,52 @@ class CocoPairsJob:
         from utils_new.import_export.yolo_labels import read_yolo_labels
         from utils_new.import_export.dataset_output import _coco_record
         from utils_new.import_export.json_objects import write_json_atomic
-        names, images, annotations = {}, [], []
+        names = {}
+        for original_id, name in sorted(self.class_names.items()):
+            if name in names:
+                raise ValueError(f'Повторное имя класса SAHI: {name}')
+            names[name] = len(names)
+        if not names:
+            raise ValueError('Выберите хотя бы один класс для SAHI')
+        images, annotations, seen = [], [], set()
+        skipped = dict(unlabelled=0, empty=0, filtered=0)
+        split_map = {}
+        if self.options.get('preserve_splits') and self.options.get('source_yaml'):
+            from utils_new.dataset.sahi import source_split_map
+            split_map = source_split_map(self.options['source_yaml'])
+            if not set(split_map.values()) & {'val', 'test'}:
+                split_map = {}  # A train-only source still needs an independent validation split.
+                self.log('SAHI: в YAML нет непустых val/test; будет создано новое разделение по исходникам.')
         for index, pair in enumerate(self.pairs):
             if self.cancelled:
                 return {'cancelled': True}
-            width, height = image_size_from_file(pair[0])
-            images.append(dict(id=index, file_name=str(Path(pair[0]).absolute()), width=width, height=height,
-                               annotation_status='unlabelled' if pair[1] is None else 'labelled'))
+            path = Path(pair[0]).resolve()
+            if path in seen:
+                raise ValueError(f'Повторный исходный снимок SAHI: {path}')
+            seen.add(path)
+            if pair[1] is None:
+                skipped['unlabelled'] += 1
+                continue
+            width, height = image_size_from_file(path)
             values = read_yolo_labels(pair[1], ImageSize(width, height), strict=True,
-                        format_hint=self.input_format) if pair[1] is not None else []
-            for ann in values:
-                if ann.class_id not in self.class_names:
-                    continue
+                        format_hint=self.input_format)
+            if self.options.get('bbox_only') and any(ann.kind != 'detect' for ann in values):
+                raise ValueError(f'SAHI для YOLO Detect принимает только BBox: {pair[1]}')
+            selected = [ann for ann in values if ann.class_id in self.class_names]
+            if values and not selected:
+                skipped['filtered'] += 1
+                continue
+            if not values and not self.options.get('include_empty', False):
+                skipped['empty'] += 1
+                continue
+            images.append(dict(id=index, file_name=str(path), width=width, height=height,
+                               annotation_status='labelled'))
+            if split_map:
+                if str(path) not in split_map:
+                    raise ValueError(f'Нет исходного split YAML для снимка: {path}')
+                images[-1]['source_split'] = split_map[str(path)]
+            for ann in selected:
                 name = self.class_names[ann.class_id]
-                names.setdefault(name, len(names))
                 record = _coco_record(ann, index, len(annotations))
                 record['category_id'] = names[name]
                 annotations.append(record)
@@ -471,7 +504,10 @@ class CocoPairsJob:
                 self.progress(index + 1, len(self.pairs))
         payload = dict(images=images, annotations=annotations,
                        categories=[dict(id=index, name=name) for name, index in names.items()])
+        if not images:
+            raise ValueError(f'Нет подходящих исходников SAHI. Пропущено: {skipped}')
+        self.log(f'SAHI: исходников={len(images)}, пропущено={skipped}; классы={names}')
         resource = TemporaryDirectory(prefix='neuro-sahi-source-')
         path = Path(resource.name) / 'source.json'
         write_json_atomic(path, payload)
-        return dict(coco=payload, path=str(path), resource=resource)
+        return dict(coco=payload, path=str(path), resource=resource, skipped=skipped)

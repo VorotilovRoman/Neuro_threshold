@@ -20,7 +20,6 @@ import tempfile
 import traceback
 from copy import deepcopy
 from pathlib import Path
-from contextlib import redirect_stdout
 from concurrent.futures import CancelledError
 from ui.segmentation.jobs import BackgroundTask
 
@@ -39,10 +38,11 @@ from utils_new.import_export.yolo_labels import read_yolo_labels
 from utils_new.import_export.dataset_output import _coco_record, write_classes_and_yaml
 from utils_new.import_export.coco import export_coco_yolo
 from utils_new.import_export.json_objects import write_json_atomic
-from utils_new.dataset.preparation import allocate_split_counts
+from utils_new.dataset.preparation import allocate_split_counts, plan_source_splits
+from utils_new.dataset.sahi import slice_dataset
 
 try:
-    from sahi.slicing import slice_coco
+    from sahi.slicing import get_slice_bboxes
     SAHI_AVAILABLE = True
 except ImportError:
     SAHI_AVAILABLE = False
@@ -68,90 +68,6 @@ def yolo_labels_to_coco_annotations(label_path, img_w, img_h,
 # ==================================================================
 # Нарезка
 # ==================================================================
-def slice_dataset(coco_json_path, image_dir, output_dir,
-                  slice_size=640, overlap=0.2, min_area_ratio=0.3, *, cancel=None, progress=None):
-    if not SAHI_AVAILABLE:
-        raise RuntimeError("SAHI не установлен. pip install sahi")
-
-    os.makedirs(output_dir, exist_ok=True)
-    print(f"🔪 Нарезка {os.path.basename(coco_json_path)}")
-    print(f"   тайл: {slice_size}×{slice_size}, "
-          f"overlap={overlap:.0%}, min_area_ratio={min_area_ratio}")
-
-    if cancel is not None:
-        from sahi.slicing import slice_image
-        from sahi.utils.coco import Coco, create_coco_dict
-        from shapely.errors import TopologicalError
-        with open(coco_json_path, encoding='utf-8-sig') as stream:
-            source = json.load(stream)
-        images = Coco.from_coco_dict_or_path(source).images
-        slices = []
-        for index, image in enumerate(images):
-            if cancel():
-                raise CancelledError('Нарезка отменена.')
-            try:
-                result = slice_image(
-                    image=os.path.join(image_dir or '', image.file_name),
-                    coco_annotation_list=image.annotations,
-                    output_file_name=f'{Path(image.file_name).stem}_{index}',
-                    output_dir=output_dir, slice_height=slice_size, slice_width=slice_size,
-                    overlap_height_ratio=overlap, overlap_width_ratio=overlap,
-                    min_area_ratio=min_area_ratio, verbose=False)
-                slices.extend(result.coco_images)
-            except TopologicalError:
-                print(f'Некорректная геометрия, снимок пропущен: {image.file_name}')
-            if cancel():
-                raise CancelledError('Нарезка отменена.')
-            if progress:
-                progress(index + 1, len(images))
-        coco_dict = create_coco_dict(slices, source['categories'], ignore_negative_samples=False)
-        output_coco_path = os.path.join(output_dir, 'sliced_coco.json_coco.json')
-        write_json_atomic(output_coco_path, coco_dict)
-    else:
-        try:
-            coco_dict, output_coco_path = slice_coco(
-                coco_annotation_file_path=coco_json_path,
-                image_dir=image_dir or '',
-                output_coco_annotation_file_name="sliced_coco.json",
-                output_dir=output_dir,
-                slice_height=slice_size,
-                slice_width=slice_size,
-                overlap_height_ratio=overlap,
-                overlap_width_ratio=overlap,
-                min_area_ratio=min_area_ratio,
-                ignore_negative_samples=False,
-                verbose=False,
-            )
-        except TypeError:
-            coco_dict, output_coco_path = slice_coco(
-                coco_json_path, image_dir or '', "sliced_coco.json", output_dir,
-                slice_height=slice_size, slice_width=slice_size,
-                overlap_height_ratio=overlap, overlap_width_ratio=overlap,
-                min_area_ratio=min_area_ratio, verbose=False,
-            )
-
-    with open(coco_json_path, encoding='utf-8-sig') as stream:
-        source_images = json.load(stream)['images']
-    # SAHI names tiles <source stem>_<source index>_<crop coordinates>.
-    # Retain source membership: overlapping tiles must not leak across splits.
-    prefixes = [(f"{Path(source['file_name']).stem}_{index}_", source)
-                for index, source in enumerate(source_images)]
-    for tile in coco_dict.get('images', []):
-        name = Path(tile['file_name']).stem
-        parent_prefix, *coordinates = name.rsplit('_', 4)
-        matches = [source for prefix, source in prefixes if parent_prefix + '_' == prefix
-                   and len(coordinates) == 4 and all(c.isdigit() for c in coordinates)]
-        if len(matches) != 1:
-            raise ValueError(f"SAHI: cannot identify source of tile {tile['file_name']}")
-        source = matches[0]
-        tile['source_image'] = str(source['id'])
-        tile['annotation_status'] = source.get('annotation_status', 'labelled')
-    write_json_atomic(output_coco_path, coco_dict)
-
-    print(f"   ✅ тайлов: {len(coco_dict.get('images', []))}, "
-          f"аннотаций: {len(coco_dict.get('annotations', []))}")
-    return coco_dict, output_coco_path
-
 
 def detect_dataset_format(coco_dict):
     for ann in coco_dict.get("annotations", []):
@@ -182,15 +98,17 @@ def describe_segmentation(coco_dict):
     return f"Segmentation ({seg_4pt}/{seg_total} сегментов 4-точечные)"
 
 
-def subsample_negative_tiles(coco_dict, image_dir, keep_ratio=0.1, seed=42):
+def subsample_negative_tiles(coco_dict, image_dir, keep_ratio=0.1, seed=42, log=print, train_only=False):
     if not 0 <= keep_ratio <= 1:
         raise ValueError('Background ratio must be in [0, 1]')
     result = deepcopy(coco_dict)
     annotated = {a['image_id'] for a in result.get('annotations', [])}
     unknown = {i['id'] for i in result['images'] if i.get('annotation_status') == 'unlabelled'}
-    negative = [i for i in result['images'] if i['id'] not in annotated | unknown]
+    all_negative = [i for i in result['images'] if i['id'] not in annotated | unknown]
+    negative = [i for i in all_negative if not train_only or Path(i['file_name']).parts[:2] == ('images','train')]
+    protected = {i['id'] for i in all_negative} - {i['id'] for i in negative}
     count = int(len(negative) * keep_ratio)
-    kept = {i['id'] for i in random.Random(seed).sample(negative, count)} | annotated | unknown
+    kept = {i['id'] for i in random.Random(seed).sample(negative, count)} | annotated | unknown | protected
     dropped = [i for i in negative if i['id'] not in kept]
     # Preflight ALL paths before deleting anything: source datasets are read-only.
     paths = [_owned_tile(image_dir, image['file_name']) for image in dropped]
@@ -198,7 +116,11 @@ def subsample_negative_tiles(coco_dict, image_dir, keep_ratio=0.1, seed=42):
         path.unlink()
     result['images'] = [i for i in result['images'] if i['id'] in kept]
     result['annotations'] = [a for a in result.get('annotations', []) if a['image_id'] in kept]
-    print(f"   Фоновых тайлов: {len(negative)} → {count}")
+    result.setdefault('sahi_statistics', {}).update(tiles_before_background=len(coco_dict['images']), tiles=len(result['images']),
+                                                  kept_partial_tiles=sum(bool(i.get('dropped_fragments')) for i in result['images']),
+                                                  background_tiles_before=len(all_negative), background_tiles_kept=count+len(protected),
+                                                  background_sampling_candidates=len(negative), background_train_only=train_only)
+    log(f"   Фоновых тайлов: {len(negative)} → {count}")
     return result
 
 
@@ -212,28 +134,46 @@ def _owned_tile(output_dir, name):
 
 
 def split_and_move(coco_dict, output_dir, train_ratio=0.8, seed=42,
-                   strip_segmentation=False):
+                   strip_segmentation=False, log=print):
     result = deepcopy(coco_dict)
     images = list(result['images'])
-    random.Random(seed).shuffle(images)
-    n_train, _ = allocate_split_counts(len(images), (train_ratio, 1 - train_ratio))
+    allocate_split_counts(len(images), (train_ratio, 1 - train_ratio))
     groups = {}
     for entry in images:
-        groups.setdefault(entry.get('source_image', entry['id']), []).append(entry)
-    # Greedy allocation keeps all overlapping tiles of a source in one split.
-    train_ids, assigned = set(), dict(train=0, val=0)
-    targets = dict(train=len(images) * train_ratio, val=len(images) * (1 - train_ratio))
-    for group in groups.values():
-        split = max((key for key in targets if targets[key] > 0),
-                    key=lambda key: targets[key] - assigned[key])
-        assigned[split] += len(group)
-        if split == 'train':
-            train_ids.update(entry['id'] for entry in group)
-    n_train = len(train_ids)
+        groups.setdefault(str(entry.get('source_image', entry['id'])), []).append(entry)
+    pinned = {source: group[0]['source_split'] for source, group in groups.items() if group[0].get('source_split')}
+    if 0 < train_ratio < 1 and len(groups) < 2 and not pinned:
+        raise ValueError('Для независимых train/val нужны хотя бы два исходных снимка после отбора тайлов. '
+                         'Добавьте исходники или выберите долю train 0/1 для отдельной выборки.')
+    by_image = {}
+    for ann in result.get('annotations', []):
+        by_image.setdefault(ann['image_id'], set()).add(ann['category_id'])
+    records = [dict(source=source, classes=set().union(*(by_image.get(i['id'], set()) for i in group)))
+               for source, group in groups.items()]
+    if pinned:
+        if len(pinned) != len(groups) or any(value not in ('train','val','test') for value in pinned.values()):
+            raise ValueError('Неполное исходное разделение SAHI')
+        plan = dict(assignments=pinned, warnings=[])
+    else:
+        plan = plan_source_splits(records, (train_ratio, 1-train_ratio, 0), seed=seed)
+    assignments = plan['assignments']
+    # Extremely small requested shares can round to zero. Never publish an
+    # empty active split while independent sources are available.
+    if 0 < train_ratio < 1 and not pinned:
+        for split in ('train', 'val'):
+            if split not in assignments.values():
+                donor = next(source for source in sorted(groups) if assignments[source] != split)
+                assignments[donor] = split
+    warnings = []
+    for category in result.get('categories', []):
+        for split, fraction in (('train', train_ratio), ('val', 1-train_ratio)):
+            if fraction and not any(category['id'] in row['classes'] and assignments[row['source']] == split for row in records):
+                warnings.append(f"Класс {category.get('name', category['id'])}: нет объектов в {split}.")
+    plan['warnings'] = warnings
     planned, used = [], set()
     for image in images:
         source = _owned_tile(output_dir, image['file_name'])
-        split = 'train' if image['id'] in train_ids else 'val'
+        split = assignments[str(image.get('source_image', image['id']))]
         relative = Path('images') / split / source.name
         key = relative.as_posix().casefold()
         target = Path(output_dir) / relative
@@ -252,9 +192,14 @@ def split_and_move(coco_dict, output_dir, train_ratio=0.8, seed=42,
             ann.pop('segmentation', None)
             if len(ann.get('bbox', [])) == 4:
                 ann['area'] = ann['bbox'][2] * ann['bbox'][3]
+    result['sahi_split'] = dict(strategy='preserved_yaml' if pinned else 'stratified_by_source', assignments=assignments,
+                               warnings=plan['warnings'])
     final_json = Path(output_dir) / 'sliced_coco.json'
     write_json_atomic(final_json, result)
-    print(f'   train={n_train}, val={len(images) - n_train}, test=0')
+    from collections import Counter
+    log(f"   Тайлы по выборкам: {dict(Counter(Path(i['file_name']).parts[1] for i in images))}; исходников={len(groups)}")
+    for warning in plan['warnings']:
+        log('SAHI split: ' + warning)
     return result, str(final_json)
 
 
@@ -262,24 +207,24 @@ def split_and_move(coco_dict, output_dir, train_ratio=0.8, seed=42,
 # COCO → YOLO (bbox / segmentation) — без minAreaRect
 # ==================================================================
 def coco_to_yolo(coco_json_path, output_dir, class_names=None,
-                 annotation_format="bbox", verbose=True):
+                 annotation_format="bbox", verbose=True, log=print):
     if annotation_format not in ('bbox', 'segmentation'):
         raise ValueError(f'annotation_format: {annotation_format}')
     return export_coco_yolo(coco_json_path, output_dir, class_names=class_names,
                             subtype='detect' if annotation_format == 'bbox' else 'segment',
-                            log=print if verbose else None)
+                            log=log if verbose else None)
 
 
 def write_yolo_yaml(output_dir, class_names, channels=3):
     write_classes_and_yaml(output_dir, dict(enumerate(class_names)), yolo_channels=int(channels))
 
 
-def visualize_samples(coco_json_path, output_dir, n=3):
+def visualize_samples(coco_json_path, output_dir, n=3, log=print):
     try:
         import cv2
         import numpy as np
     except ImportError:
-        print("   ⚠️ Для визуализации нужны opencv-python и numpy.")
+        log("Для визуализации нужны OpenCV и numpy.")
         return
 
     with open(coco_json_path, "r", encoding="utf-8") as f:
@@ -292,17 +237,15 @@ def visualize_samples(coco_json_path, output_dir, n=3):
     for ann in coco.get("annotations", []):
         anns_by_img.setdefault(ann["image_id"], []).append(ann)
 
-    random.seed(42)
-    samples = random.sample(coco["images"], min(n, len(coco["images"])))
+    samples = random.Random(42).sample(coco["images"], min(n, len(coco["images"])))
+    from utils_new.import_export.images import read_image, write_image
 
     for img in samples:
         fname = img.get("file_name", "").replace("\\", "/")
         src = os.path.join(output_dir, fname)
         if not os.path.exists(src):
             continue
-        canvas = cv2.imread(src)
-        if canvas is None:
-            continue
+        canvas = read_image(src)
         for ann in anns_by_img.get(img["id"], []):
             seg = ann.get("segmentation")
             if seg:
@@ -319,8 +262,9 @@ def visualize_samples(coco_json_path, output_dir, n=3):
                 x, y, bw, bh = [int(v) for v in bbox]
                 cv2.rectangle(canvas, (x, y), (x + bw, y + bh),
                               (0, 255, 0), 2)
-        cv2.imwrite(os.path.join(vis_dir, os.path.basename(fname)), canvas)
-    print(f"   🖼️ Визуализация: {len(samples)} → {vis_dir}")
+        target = Path(vis_dir) / Path(fname).parts[1] / Path(fname).name
+        write_image(target, canvas)
+    log(f"Визуализация: {len(samples)} → {vis_dir}")
 
 
 # ==================================================================
@@ -334,11 +278,13 @@ class SliceWorker(BackgroundTask):
     def __init__(self, params):
         super().__init__()
         self.params = params
+        self.summary = ''
+        self.warnings = []
 
     def run(self):
         try:
             self._pipeline()
-            self.publish(self.finished_signal, True, "Готово")
+            self.publish(self.finished_signal, True, self.summary or "Готово")
         except CancelledError:
             self.publish(self.finished_signal, False, "Операция отменена")
         except Exception as e:
@@ -373,112 +319,128 @@ class SliceWorker(BackgroundTask):
     def _pipeline_staged(self):
         p = self.params
 
-        class _Emitter:
-            def __init__(self, sig):
-                self.sig = sig
+        # Определяем формат заранее: он влияет и на sliced_coco.json
+        ann_format_requested = p.get('ann_format', 'auto')
+        if ann_format_requested not in ('auto', 'bbox'):
+            raise ValueError('Подготовка SAHI для YOLO Detect экспортирует только BBox')
+        if p['format'] not in ('coco', 'yolo', 'both'):
+            raise ValueError('Неизвестный формат экспорта SAHI')
+        self.log_signal.emit('SAHI: BBox → BBox, YOLO Detect; OBB/Segment/Pose не принимаются.')
 
-            def write(self, s):
-                if not s:
-                    return
-                for line in s.split('\n'):
-                    if line.strip():
-                        self.sig.emit(line)
+        self.progress_signal.emit(
+            -1, "Нарезка SAHI (может занять время)...")
+        coco_dict, sliced_json = slice_dataset(
+            coco_json_path=p['coco'],
+            image_dir=p['images'],
+            output_dir=p['out'],
+            slice_size=p['slice_size'],
+            overlap=p['overlap'],
+            min_area_ratio=p['min_area_ratio'],
+            exclude_partial=p.get('exclude_partial', True),
+            channels=p.get('channels', 3), log=self.log_signal.emit,
+            cancel=lambda: self.cancelled,
+            progress=lambda done, total: self.progress_signal.emit(
+                round(100 * done / total), f'Нарезка SAHI: {100 * done / total:.1f}%'),
+        )
+        self._check_cancel()
+        if not coco_dict.get('images'):
+            raise RuntimeError('После нарезки не осталось тайлов. Уменьшите минимальную долю объекта '
+                               'или увеличьте размер тайла; проверьте статистику фрагментов в логе.')
 
-            def flush(self):
-                pass
+        self.progress_signal.emit(-1, "Разделение и перемещение...")
+        final_dict, final_json = split_and_move(
+            coco_dict=coco_dict, output_dir=p['out'],
+            train_ratio=p['split'], seed=p['seed'],
+            strip_segmentation=True,
+            log=self.log_signal.emit,
+        )
+        self._check_cancel()
+        self.progress_signal.emit(-1, "Отбор подтверждённого фона...")
+        final_dict = subsample_negative_tiles(final_dict, p['out'], p['keep_negative'], p['seed'],
+            log=self.log_signal.emit, train_only=p.get('background_train_only', True))
+        if not final_dict['images']:
+            raise ValueError('После отбора фоновых тайлов датасет пуст')
+        write_json_atomic(final_json, final_dict)
+        if 0 < p['split'] < 1:
+            active = {Path(i['file_name']).parts[1] for i in final_dict['images']}
+            if not {'train','val'} <= active:
+                raise ValueError('После отбора нет непустых train и val. Добавьте исходники/измените отбор '
+                                 'или отключите сохранение исходных split YAML.')
+            train_ids = {i['id'] for i in final_dict['images'] if Path(i['file_name']).parts[1] == 'train'}
+            if not any(ann['image_id'] in train_ids for ann in final_dict['annotations']):
+                raise ValueError('В train не осталось ни одного BBox: обучение будет состоять только из фона. '
+                                 'Уменьшите минимальную долю BBox, увеличьте тайл или измените отбор классов/исходников.')
 
-        with redirect_stdout(_Emitter(self.log_signal)):
-            # Определяем формат заранее: он влияет и на sliced_coco.json
-            ann_format_requested = p.get('ann_format', 'auto')
-            strip_seg = (ann_format_requested == 'bbox')
-            self.log_signal.emit(
-                f"   🏷️ Формат разметки (выбор): {ann_format_requested}"
-                + (" → сегментация будет удалена из sliced_coco.json"
-                   if strip_seg else ""))
-
-            self.progress_signal.emit(
-                -1, "Нарезка SAHI (может занять время)...")
-            coco_dict, sliced_json = slice_dataset(
-                coco_json_path=p['coco'],
-                image_dir=p['images'],
-                output_dir=p['out'],
-                slice_size=p['slice_size'],
-                overlap=p['overlap'],
-                min_area_ratio=p['min_area_ratio'],
-                cancel=lambda: self.cancelled,
-                progress=lambda done, total: self.progress_signal.emit(
-                    round(100 * done / total), f'Нарезка снимков: {done}/{total}'),
-            )
-            self._check_cancel()
-            if not coco_dict.get('images'):
-                raise RuntimeError("После нарезки не осталось изображений.")
-
-            if p['keep_negative'] < 1.0:
-                self.progress_signal.emit(-1, "Субдискретизация фона...")
-                coco_dict = subsample_negative_tiles(
-                    coco_dict=coco_dict, image_dir=p['out'],
-                    keep_ratio=p['keep_negative'], seed=p['seed'])
-
-            self._check_cancel()
-            if not coco_dict.get('images'):
-                raise ValueError('После отбора фоновых тайлов датасет пуст')
-
-            self.progress_signal.emit(-1, "Разделение и перемещение...")
-            final_dict, final_json = split_and_move(
-                coco_dict=coco_dict, output_dir=p['out'],
-                train_ratio=p['split'], seed=p['seed'],
-                strip_segmentation=strip_seg,
-            )
-
-            if sliced_json and os.path.abspath(sliced_json) != os.path.abspath(final_json):
-                if os.path.exists(sliced_json):
-                    try:
-                        os.remove(sliced_json)
-                        self.log_signal.emit(
-                            f"🧹 Удалён промежуточный: "
-                            f"{os.path.basename(sliced_json)}")
-                    except OSError as e:
-                        self.log_signal.emit(f"⚠️ {e}")
-
-            if p['format'] in ('yolo', 'both'):
-                self._check_cancel()
-                self.progress_signal.emit(-1, "Конвертация в YOLO...")
-                cats = sorted(final_dict.get('categories', []),
-                              key=lambda c: c['id'])
-                class_names = [c.get('name', str(c['id'])) for c in cats]
-
-                ann_format = ann_format_requested
-                if ann_format == 'auto':
-                    ann_format = p.get('detected_format', 'bbox')
-                if ann_format not in ('bbox', 'segmentation'):
-                    ann_format = 'bbox'
-
-                n_anns = len(final_dict.get('annotations', []))
-                n_seg = sum(1 for a in final_dict.get('annotations', [])
-                            if a.get('segmentation'))
-                n_bbox = sum(1 for a in final_dict.get('annotations', [])
-                             if isinstance(a.get('bbox'), (list, tuple))
-                             and len(a['bbox']) == 4)
-                self.log_signal.emit(
-                    f"   📊 аннотаций={n_anns}, bbox={n_bbox}, seg={n_seg}")
-                self.log_signal.emit(f"   🏷️ Формат YOLO: {ann_format}")
-
-                if ann_format == 'segmentation' and n_seg == 0:
+        if sliced_json and os.path.abspath(sliced_json) != os.path.abspath(final_json):
+            if os.path.exists(sliced_json):
+                try:
+                    os.remove(sliced_json)
                     self.log_signal.emit(
-                        "   Нет segmentation — bbox будут представлены полигонами.")
+                        f"🧹 Удалён промежуточный: "
+                        f"{os.path.basename(sliced_json)}")
+                except OSError as e:
+                    self.log_signal.emit(f"⚠️ {e}")
 
-                coco_to_yolo(
-                    coco_json_path=final_json, output_dir=p['out'],
-                    class_names=class_names,
-                    annotation_format=ann_format)
-                write_yolo_yaml(
-                    output_dir=p['out'], class_names=class_names,
-                    channels=p['channels'])
+        if p['format'] in ('yolo', 'both'):
+            self._check_cancel()
+            self.progress_signal.emit(-1, "Конвертация в YOLO...")
+            cats = sorted(final_dict.get('categories', []),
+                          key=lambda c: c['id'])
+            class_names = [c.get('name', str(c['id'])) for c in cats]
 
-            if p['visualize'] > 0:
-                self._check_cancel()
-                self.progress_signal.emit(-1, "Визуализация...")
-                visualize_samples(final_json, p['out'], n=p['visualize'])
+            ann_format = 'bbox'
+
+            n_anns = len(final_dict.get('annotations', []))
+            n_seg = sum(1 for a in final_dict.get('annotations', [])
+                        if a.get('segmentation'))
+            n_bbox = sum(1 for a in final_dict.get('annotations', [])
+                         if isinstance(a.get('bbox'), (list, tuple))
+                         and len(a['bbox']) == 4)
+            self.log_signal.emit(
+                f"   📊 аннотаций={n_anns}, bbox={n_bbox}, seg={n_seg}")
+            self.log_signal.emit(f"   🏷️ Формат YOLO: {ann_format}")
+
+            coco_to_yolo(
+                coco_json_path=final_json, output_dir=p['out'],
+                class_names=class_names,
+                annotation_format=ann_format, log=self.log_signal.emit)
+            write_yolo_yaml(
+                output_dir=p['out'], class_names=class_names,
+                channels=p.get('channels', 3))
+            self.progress_signal.emit(-1, 'Проверка изображений и YOLO TXT...')
+            from utils_new.dataset.sahi import validate_yolo_tiles
+            validate_yolo_tiles(final_dict, p['out'], len(class_names), cancel=lambda: self.cancelled)
+
+        if p['visualize'] > 0:
+            self._check_cancel()
+            self.progress_signal.emit(-1, "Визуализация...")
+            visualize_samples(final_json, p['out'], n=p['visualize'], log=self.log_signal.emit)
+
+        stats = final_dict['sahi_statistics']
+        self.warnings = list(final_dict['sahi_split']['warnings'])
+        if stats['kept_partial_tiles']:
+            self.warnings.append(f"Тайлов с неразмеченными фрагментами: {stats['kept_partial_tiles']}. "
+                                 'Это может создавать ложные фоновые примеры для YOLO.')
+        if stats['converted_sources']:
+            self.warnings.append('Снимки нестандартной глубины преобразованы в uint8; подробности в манифесте.')
+        from collections import Counter
+        split_counts = dict(Counter(Path(i['file_name']).parts[1] for i in final_dict['images']))
+        manifest = dict(schema_version=1, task='detect', grid='sahi',
+            parameters={key: value for key, value in p.items() if key not in ('out', 'coco', 'images')},
+            statistics=stats, source_selection=p.get('source_selection', {}),
+            inference=dict(factory='utils_new.dataset.sahi.create_sahi_detection_model',
+                           predict='utils_new.dataset.sahi.predict_sahi', channels=p.get('channels',3)),
+            split=final_dict['sahi_split'], split_tile_counts=split_counts,
+            categories=final_dict['categories'], tiles=final_dict['images'], warnings=self.warnings)
+        write_json_atomic(Path(p['out']) / 'sahi_manifest.json', manifest)
+        self.summary = (f"Тайлов: {len(final_dict['images'])}; BBox: {len(final_dict['annotations'])}; "
+                        f"выборки: {split_counts}.\n"
+                        f"Исключено тайлов с отброшенными фрагментами: {stats['excluded_partial_tiles']}.")
+        if p.get('source_selection'):
+            self.summary += f"\nПропущено исходников: {p['source_selection']}."
+        if self.warnings:
+            self.summary += '\n\nПредупреждения:\n' + '\n'.join(self.warnings)
+        self.log_signal.emit(self.summary)
 
         self.progress_signal.emit(100, "Готово")
 
@@ -500,6 +462,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.output_folder = None
         self.pairs = []
         self.worker = None
+        self._source_preparing = False
 
         self.unique_classes = []
         self.original_ids = []
@@ -581,7 +544,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
     def _show_indeterminate(self, msg):
         try:
             self.progress_bar.setRange(0, 0)
-            self.progress_bar.setFormat(msg + (" · %p%" if percent >= 0 else ""))
+            self.progress_bar.setFormat(msg)
             self.status_label.setText(msg)
         except Exception:
             pass
@@ -716,9 +679,10 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         has_output = bool(self.output_folder)
         can_run = bool(SAHI_AVAILABLE and has_pairs and has_output and self._dataset_ready())
         self.btn_generate.setEnabled(can_run and not self._is_running())
+        self.dataset_source.set_data_enabled(not self._is_running())
 
     def _is_running(self):
-        return (self.worker is not None and self.worker.isRunning()) or (hasattr(self, "_dataset_tasks") and self._dataset_tasks.busy("sahi-source"))
+        return self._source_preparing or (self.worker is not None and self.worker.isRunning()) or (hasattr(self, "_dataset_tasks") and self._dataset_tasks.busy("sahi-source"))
 
     # ==================================================================
     # Генерация
@@ -741,12 +705,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             return
 
         if os.path.exists(self.output_folder) and os.listdir(self.output_folder):
-            reply = QMessageBox.question(
-                self, "Папка не пуста",
-                f"Папка:\n{self.output_folder}\nне пуста. Продолжить?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if reply != QMessageBox.Yes:
-                return
+            QMessageBox.warning(self, 'Папка не пуста', 'Для SAHI выберите пустую папку результата.')
+            return
 
         params = {
             'coco': None,
@@ -763,6 +723,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             'detected_format': self.detected_format,
             'seed': self.seed_spin.value(),
             'visualize': self.visualize_spin.value(),
+            'exclude_partial': self.exclude_partial.isChecked(),
+            'background_train_only': self.background_train_only.isChecked(),
         }
 
         from ui.dataset_loading import dataset_tasks
@@ -770,20 +732,31 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         names = {int(self.class_table.item(row, 1).text()): self.class_table.item(row, 2).text()
                  for row in range(self.class_table.rowCount()) if self.class_table.cellWidget(row, 4).isChecked()}
         def prepared(result):
+            self._source_preparing = False
+            if result.get('error') or result.get('cancelled'):
+                self.update_generate_button_state()
+                if result.get('error'):
+                    QMessageBox.warning(self, 'Подготовка источника SAHI', result['error'])
+                return
             self._coco_dict = result['coco']
             self._temp_coco_path = self.coco_path = result['path']
             params['coco'] = result['path']
             params['detected_format'] = detect_dataset_format(result['coco'])
+            params['source_selection'] = result['skipped']
             self.worker = SliceWorker(params)
             self.worker.log_signal.connect(self._on_log)
             self.worker.progress_signal.connect(self._on_progress)
             self.worker.finished_signal.connect(self._on_finished)
+            self.worker.settled.connect(self.update_generate_button_state)
             from ui.operation_progress import track_task
             track_task(self, self.worker, "Нарезка SAHI", bar=self.progress_bar, cancel=self.worker.cancel)
             self.worker.start()
             self.update_generate_button_state()
+        self._source_preparing = True
         dataset_tasks(self).start('sahi-source', CocoPairsJob, list(self.pairs), names, self.input_format,
-            label='Подготовка COCO для нарезки…', finished=prepared)
+            dict(bbox_only=True, include_empty=self.include_empty_annotations.isChecked(),
+                 preserve_splits=self.preserve_splits.isChecked(), source_yaml=getattr(self, '_source_yaml_path', None)),
+            label='Подготовка COCO для нарезки…', finished=prepared, deliver_errors=True)
         self.update_generate_button_state()
 
     def _on_log(self, line):
@@ -814,9 +787,10 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.update_generate_button_state()
         if ok:
             self.status_label.setText("✅ Готово")
-            reply = QMessageBox.information(
-                self, "Успех",
-                f"Датасет создан в:\n{self.output_folder}\n\nОткрыть папку?",
+            dialog = QMessageBox.warning if self.worker.warnings else QMessageBox.information
+            reply = dialog(
+                self, 'Датасет SAHI создан с предупреждениями' if self.worker.warnings else 'Успех',
+                f"Датасет создан в:\n{self.output_folder}\n\n{msg}\n\nОткрыть папку?",
                 QMessageBox.Open | QMessageBox.Close, QMessageBox.Open)
             if reply == QMessageBox.Open:
                 self.open_output_folder()
