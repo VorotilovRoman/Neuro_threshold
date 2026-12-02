@@ -291,12 +291,14 @@ def setup_sahi_slicer_ui(parent):
 
     parent.visualize_spin = QSpinBox()
     parent.visualize_spin.setRange(0, 50)
-    parent.visualize_spin.setValue(0)
-    par_form.addRow("Визуализировать:", parent.visualize_spin)
-    parent.visualize_spin.setToolTip('Число PNG с рамками: создаются после генерации. 0 — без примеров. '
-        'Для готового результата нажмите «Визуализировать тайлы».')
-    hint = QLabel('Примеры с рамками сохраняются после генерации в visualization/.\n'
-                  'Для готового набора можно запустить визуализацию отдельно.')
+    parent.visualize_spin.setValue(6)
+    par_form.addRow("Примеров для просмотра:", parent.visualize_spin)
+    parent.visualize_spin.setToolTip('Число примеров предпросмотра до генерации; также число PNG после генерации. 0 отключает примеры.')
+    parent.btn_preview=QPushButton('Предпросмотр нарезки — без генерации датасета')
+    parent.btn_preview.clicked.connect(parent.on_preview)
+    par_form.addRow(parent.btn_preview)
+    hint = QLabel('Предпросмотр использует до 3 исходников, папка экспорта не нужна.\n'
+                  'Выделите снимки слева, чтобы выбрать их для примеров.')
     hint.setWordWrap(True)
     par_form.addRow(hint)
 

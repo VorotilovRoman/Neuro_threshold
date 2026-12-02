@@ -463,6 +463,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.pairs = []
         self.worker = None
         self.visual_worker = None
+        self.preview_dialog = None
         self._source_preparing = False
 
         self.unique_classes = []
@@ -530,6 +531,8 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.update_generate_button_state()
 
     def closeEvent(self, event):
+        if self.preview_dialog is not None:
+            self.preview_dialog.close()
         if self.worker is not None:
             self.worker.close()
         if self.visual_worker is not None:
@@ -669,14 +672,14 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
-    def _generation_block_reason(self):
+    def _generation_block_reason(self,require_output=True):
         if self._is_running():
             return 'Дождитесь завершения текущей операции или остановите её.'
         if not getattr(self, 'pairs', ()):
             return 'Загрузите исходные снимки и BBox-разметку.'
         if not self._dataset_ready():
             return 'Выполняется загрузка/проверка исходного набора. Дождитесь её завершения.'
-        if not getattr(self, 'output_folder', None):
+        if require_output and not getattr(self, 'output_folder', None):
             return 'Выберите пустую папку результата: «Файлы… → Папка результата SAHI…».'
         if not self.get_class_names_from_table():
             return 'Выберите хотя бы один класс. Для фонового набора загрузите YAML с именами классов.'
@@ -689,6 +692,9 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.btn_generate.setToolTip(reason or 'Создать тайлы и разметку с выбранными параметрами.')
         self.generation_ready_label.setText(reason or 'Исходник проверен. Можно запускать генерацию.')
         self.generation_ready_label.setStyleSheet('color: #a16207;' if reason else 'color: #15803d;')
+        preview_reason=self._generation_block_reason(require_output=False)
+        self.btn_preview.setEnabled(not preview_reason and self.visualize_spin.value()>0)
+        self.btn_preview.setToolTip(preview_reason or 'Показать ограниченное число тайлов без генерации основного датасета. Папка экспорта не нужна.')
         visual_ready = bool(self.output_folder and (Path(self.output_folder)/'sliced_coco.json').is_file())
         self.btn_visualize.setEnabled(visual_ready and self.visualize_spin.value()>0 and not self._is_running())
         self.btn_visualize.setToolTip('Укажите число примеров больше нуля; сначала создайте набор или выберите папку готового результата.')
@@ -716,27 +722,49 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         self.visual_worker.start()
         self.update_generate_button_state()
 
+    def on_preview(self):
+        if self._generation_block_reason(require_output=False) or self.visualize_spin.value()<1:
+            return
+        names={int(self.class_table.item(row,1).text()):self.class_table.item(row,2).text()
+               for row in range(self.class_table.rowCount()) if self.class_table.cellWidget(row,4).isChecked()}
+        requested=[tuple(item.data(Qt.UserRole+1)) for item in self.file_list.selectedItems()]
+        candidates=requested or list(self.pairs)
+        cache=getattr(self,'_pair_display_cache',{})
+        params=self._generation_parameters()
+        def eligible(pair):
+            info=cache.get(tuple(pair),{})
+            if not info.get('is_valid'):return False
+            if pair[1] is None:return params['unlabelled_as_background']
+            if info.get('tag')=='empty':return params['include_empty_annotations']
+            return bool(set(info.get('classes',())) & set(names))
+        pairs=[pair for pair in candidates if eligible(pair)]
+        if not pairs:
+            QMessageBox.warning(self,'Предпросмотр','Нет подходящих исходников. Проверьте метки, выбранные классы и включение фона.')
+            return
+        from utils_new.dataset.sahi import preview_dataset
+        input_format=self.input_format
+        worker=BackgroundTask(lambda cancel:preview_dataset(pairs,names,input_format,params,cancel=cancel.is_set,
+            progress=lambda done,total:worker.progress_changed.emit(round(done*1000),total*1000)))
+        self.visual_worker=worker
+        self.visual_worker.result_ready.connect(self._show_preview)
+        self.visual_worker.failed.connect(lambda error:QMessageBox.warning(self,'Предпросмотр SAHI',error))
+        self.visual_worker.settled.connect(self.update_generate_button_state)
+        from ui.operation_progress import track_task
+        track_task(self,self.visual_worker,'Предпросмотр нарезки SAHI',progress=worker.progress_changed)
+        self.visual_worker.start();self.update_generate_button_state()
+
+    def _show_preview(self,payload):
+        from ui.sahi_preview import SahiPreviewDialog
+        if self.preview_dialog is not None:self.preview_dialog.close()
+        self.preview_dialog=SahiPreviewDialog(payload,self)
+        self.preview_dialog.finished.connect(lambda _:setattr(self,'preview_dialog',None))
+        self.preview_dialog.show()
+
     # ==================================================================
     # Генерация
     # ==================================================================
-    def on_generate(self):
-        if not self._dataset_ready() or self._is_running():
-            self.log("Дождитесь завершения проверки датасета или текущей нарезки.")
-            return
-        if not self.output_folder:
-            QMessageBox.warning(self, "Ошибка",
-                                "Не выбрана папка для нового датасета.")
-            return
-        if not self.pairs:
-            QMessageBox.warning(self, "Нет данных",
-                                "Сначала загрузите датасет.")
-            return
-
-        if os.path.exists(self.output_folder) and os.listdir(self.output_folder):
-            QMessageBox.warning(self, 'Папка не пуста', 'Для SAHI выберите пустую папку результата.')
-            return
-
-        params = {
+    def _generation_parameters(self):
+        return {
             'coco': None,
             'images': self.images_path or '',
             'out': self.output_folder,
@@ -756,6 +784,25 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             'include_empty_annotations': self.include_empty_annotations.isChecked(),
             'unlabelled_as_background': self.unlabelled_as_background.isChecked(),
         }
+
+    def on_generate(self):
+        if not self._dataset_ready() or self._is_running():
+            self.log("Дождитесь завершения проверки датасета или текущей нарезки.")
+            return
+        if not self.output_folder:
+            QMessageBox.warning(self, "Ошибка",
+                                "Не выбрана папка для нового датасета.")
+            return
+        if not self.pairs:
+            QMessageBox.warning(self, "Нет данных",
+                                "Сначала загрузите датасет.")
+            return
+
+        if os.path.exists(self.output_folder) and os.listdir(self.output_folder):
+            QMessageBox.warning(self, 'Папка не пуста', 'Для SAHI выберите пустую папку результата.')
+            return
+
+        params = self._generation_parameters()
 
         from ui.dataset_loading import dataset_tasks
         from utils_new.import_export.coco import CocoPairsJob

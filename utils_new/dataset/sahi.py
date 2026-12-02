@@ -55,9 +55,45 @@ def source_split_map(yaml_path):
     return assignments
 
 
+def _tile_geometry(boxes, ignored, areas, crop, ratio):
+    x0,y0,x1,y1=crop
+    lower=np.maximum(boxes[:,:2],[x0,y0]);upper=np.minimum(boxes[:,2:],[x1,y1])
+    intersection=np.prod(np.maximum(upper-lower,0),axis=1)
+    visible=intersection>0
+    retained=visible & (intersection/areas >= ratio-1e-12)
+    ignored_lower=np.maximum(ignored[:,:2],[x0,y0]);ignored_upper=np.minimum(ignored[:,2:],[x1,y1])
+    ignored_visible=np.all(ignored_upper>ignored_lower,axis=1)
+    return lower,upper,intersection,visible,retained,ignored_lower,ignored_upper,ignored_visible
+
+
+def _preview_crops(crops, boxes, ignored, areas, ratio, protect, count, seed):
+    """Bound the geometry work and show different outcomes when available."""
+    import random
+    coordinates=np.asarray(crops)
+    indices=[]
+    for box in np.concatenate((boxes,ignored))[:8]:
+        for point in ((box[:2]+box[2:])/2,box[:2],box[2:]-1e-8):
+            containing=np.flatnonzero(np.all(coordinates[:,:2]<=point,axis=1)&np.all(coordinates[:,2:]>point,axis=1))
+            if len(containing):indices.append(int(containing[len(containing)//2]))
+    indices+=random.Random(seed).sample(range(len(crops)),min(len(crops),max(8,count*4)))
+    indices=list(dict.fromkeys(indices))
+    groups={}
+    for index in indices:
+        _,_,_,visible,retained,_,_,excluded=_tile_geometry(boxes,ignored,areas,crops[index],ratio)
+        status=('excluded' if protect and (np.any(visible & ~retained) or np.any(excluded)) else
+                'unsafe' if np.any(visible & ~retained) or np.any(excluded) else
+                'object' if np.any(retained) else 'background')
+        groups.setdefault(status,[]).append(index)
+    chosen=[]
+    for status in ('object','excluded','background','unsafe'):
+        if groups.get(status):chosen.append(groups[status][0])
+    chosen=(chosen+[index for index in indices if index not in chosen])[:count]
+    return [crops[index] for index in chosen]
+
+
 def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap=.2,
                   min_area_ratio=.3, *, cancel=None, progress=None,
-                  exclude_partial=True, channels=3, log=print):
+                  exclude_partial=True, channels=3, log=print, preview_limit=0, seed=42):
     """Slice labelled BBoxes using SAHI's grid and float64 intersections.
 
     A rejected object fragment is still visible in the pixels. By default drop
@@ -70,6 +106,8 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
         raise ValueError('Перекрытие должно быть в [0,1), минимальная доля объекта — в [0,1]')
     if channels not in (1, 3):
         raise ValueError('SAHI: channels должен быть 1 или 3')
+    if type(preview_limit) is not int or not 0<=preview_limit<=50:
+        raise ValueError('Число примеров предпросмотра должно быть от 0 до 50')
     cancel = cancel or (lambda: False)
 
     def checkpoint():
@@ -145,6 +183,9 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
         if np.any(areas <= 0):
             raise ValueError(f'Вырожденный BBox после ограничения кадром: {path}')
         crops = slice_bboxes(height, width, int(slice_size), overlap)
+        if preview_limit:
+            count=math.ceil((preview_limit-len(result['images']))/(len(images)-index))
+            crops=_preview_crops(crops,boxes,ignored,areas,min_area_ratio,exclude_partial,count,seed+index)
         for crop_index, crop in enumerate(crops):
             checkpoint()
             now = monotonic()
@@ -153,23 +194,20 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
                 last_progress = now
             stats['candidate_tiles'] += 1
             x0, y0, x1, y1 = crop
-            lower = np.maximum(boxes[:, :2], [x0, y0])
-            upper = np.minimum(boxes[:, 2:], [x1, y1])
-            intersection = np.prod(np.maximum(upper - lower, 0), axis=1)
-            visible = intersection > 0
-            retained = visible & (intersection / areas >= min_area_ratio - 1e-12)
+            lower,upper,intersection,visible,retained,ignored_lower,ignored_upper,ignored_mask = _tile_geometry(
+                boxes,ignored,areas,crop,min_area_ratio)
             dropped = int(np.count_nonzero(visible & ~retained))
-            ignored_visible = int(np.count_nonzero(np.all(
-                np.minimum(ignored[:,2:],[x1,y1]) > np.maximum(ignored[:,:2],[x0,y0]), axis=1)))
+            ignored_visible = int(np.count_nonzero(ignored_mask))
             stats['dropped_fragments'] += dropped
             if dropped and exclude_partial:
                 stats['excluded_partial_tiles'] += 1
-                continue
+                if not preview_limit:continue
             if ignored_visible and exclude_partial:
                 stats['excluded_other_class_tiles'] += 1
-                continue
-            stats['kept_other_class_tiles'] += bool(ignored_visible)
-            stats['kept_partial_tiles'] += bool(dropped)
+                if not preview_limit:continue
+            would_keep=not (exclude_partial and (dropped or ignored_visible))
+            stats['kept_other_class_tiles'] += bool(ignored_visible and would_keep)
+            stats['kept_partial_tiles'] += bool(dropped and would_keep)
             name = f'{path.stem}_{index}_' + '_'.join(map(str, crop)) + '.png'
             tile = image[y0:y1, x0:x1]
             if channels == 1 and tile.ndim == 3:
@@ -187,6 +225,14 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
                 ignored_objects=ignored_visible,
                 **({'background_confirmed_without_txt':True} if meta.get('background_confirmed_without_txt') else {}),
                 **({'source_split':meta['source_split']} if meta.get('source_split') else {})))
+            if preview_limit:
+                discarded=[dict(bbox=[*(lower[i]-[x0,y0]).tolist(),*(upper[i]-lower[i]).tolist()],
+                                category_id=source_anns[i]['category_id']) for i in np.flatnonzero(visible & ~retained)]
+                discarded += [dict(bbox=[*(ignored_lower[i]-[x0,y0]).tolist(),*(ignored_upper[i]-ignored_lower[i]).tolist()],
+                                   category_id=None) for i in np.flatnonzero(ignored_mask)]
+                result['images'][-1].update(preview_status='excluded' if exclude_partial and (dropped or ignored_visible) else
+                    'unsafe' if dropped or ignored_visible else 'object' if np.any(retained) else 'background',
+                    discarded=discarded)
             for i in np.flatnonzero(retained):
                 start = lower[i] - [x0, y0]
                 span = upper[i] - lower[i]
@@ -200,11 +246,45 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
     checkpoint()
     stats['tiles'] = len(result['images'])
     stats['annotations'] = len(result['annotations'])
+    if preview_limit:
+        stats['preview_mode']=True
     result['sahi_statistics'] = stats
     output_path = output / 'sliced_coco.json_coco.json'
     write_json_atomic(output_path, result)
     log(f'SAHI: {stats}')
     return result, str(output_path)
+
+
+def preview_dataset(pairs, class_names, input_format, parameters, *, cancel=lambda:False, progress=None):
+    """Preview at most three source images; export destination is never used."""
+    from tempfile import TemporaryDirectory
+    from utils_new.import_export.coco import CocoPairsJob
+    params=dict(parameters)
+    limit=int(params.get('visualize',6))
+    if not 1<=limit<=50:raise ValueError('Укажите от 1 до 50 примеров')
+    pairs=list(pairs)
+    if not pairs:raise ValueError('Нет подходящих исходников для предпросмотра')
+    if len(pairs)>min(3,limit):
+        import random
+        pairs=random.Random(params.get('seed',42)).sample(pairs,min(3,limit))
+    job=CocoPairsJob(pairs,class_names,input_format,dict(bbox_only=True,
+        include_empty=params.get('include_empty_annotations',False),
+        unlabelled_as_background=params.get('unlabelled_as_background',False)))
+    # The job reads only the selected source labels, not the entire dataset.
+    job.progress=lambda *_:None
+    source=job.run()
+    resource=TemporaryDirectory(prefix='neuro-sahi-preview-')
+    try:
+        if cancel():raise CancelledError('Предпросмотр отменён')
+        result,_=slice_dataset(source['path'],'',resource.name,params['slice_size'],params['overlap'],
+            params['min_area_ratio'],exclude_partial=params.get('exclude_partial',True),channels=params.get('channels',3),
+            preview_limit=limit,seed=params.get('seed',42),cancel=cancel,progress=progress)
+        if cancel():raise CancelledError('Предпросмотр отменён')
+        return dict(coco=result,resource=resource,root=resource.name,parameters=params)
+    except BaseException:
+        resource.cleanup();raise
+    finally:
+        source['resource'].cleanup()
 
 
 def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False):
