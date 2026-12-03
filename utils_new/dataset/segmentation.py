@@ -30,6 +30,7 @@ class ImageMaskDataset(Dataset):
         normalize=False,
         resize_mode="hard",
         is_train=True,
+        check=lambda:None,
     ):
         self.pairs = list(pairs)
         self.input_size = input_size
@@ -45,8 +46,9 @@ class ImageMaskDataset(Dataset):
             raise ValueError("Нет пар изображение-маска.")
         self.image_paths = [str(p[0]) for p in self.pairs]
         self.mask_paths = [str(p[1]) for p in self.pairs]
-        validate_mask_files(self.mask_paths, num_classes, ignore_index)
+        validate_mask_files(self.mask_paths, num_classes, ignore_index, check=check)
         for image, mask in self.pairs:
+            check()
             if image_size_from_file(image) != image_size_from_file(mask):
                 raise ValueError(f"Размер снимка и маски различается: {image}, {mask}")
 

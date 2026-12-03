@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import math
 import random
+from time import monotonic
 
 import numpy as np
 import torch
@@ -43,12 +44,26 @@ from utils_new.training.optimization import (
     probe_batch_size,
     singleton_batchnorm,
 )
-from utils_new.training.protocol import StopRequest, CANCELLED
+from utils_new.training.protocol import StopRequest, TrainingStatus, CANCELLED
 
 
 def stop_check(stop):
     if stop.is_set():
         raise CancelledError("Обучение остановлено.")
+
+
+def timed_batches(loader, stop, status, title):
+    """Check cancellation before/after IO, including the first DataLoader batch."""
+    if status: status.stage(title + ': запуск DataLoader')
+    stop_check(stop)
+    iterator = iter(loader)
+    for index in range(len(loader)):
+        stop_check(stop)
+        if status: status.stage(f'{title}, batch {index+1}/{len(loader)}: чтение снимков/масок', announce=index==0)
+        start = monotonic()
+        item = next(iterator)
+        stop_check(stop)
+        yield index, item, monotonic()-start
 
 
 def build_model(cfg):
@@ -60,11 +75,12 @@ def build_model(cfg):
     return model
 
 
-def automatic_class_weights(dataset, classes, ignore_index):
+def automatic_class_weights(dataset, classes, ignore_index, *, check=lambda:None):
     from utils_new.import_export.images import read_index_mask
 
     count = np.zeros(max(2, classes), dtype=np.int64)
     for path in dataset.mask_paths:
+        check()
         values = read_index_mask(path, ignore_index=ignore_index)
         if ignore_index is not None:
             values = values[values != ignore_index]
@@ -88,6 +104,7 @@ def optimize_epoch(
     ema=None,
     poly=None,
     scaler=None,
+    status=None,
 ):
     model.train()
     if cfg["two_phase_training"] and (cfg["_frozen"] or cfg["freeze_bn_second_phase"]):
@@ -104,6 +121,8 @@ def optimize_epoch(
         nonlocal pending, steps
         if not pending:
             return
+        stop_check(stop)
+        if status: status.stage(title + ': шаг оптимизатора/градиенты', announce=False)
         if use_fp16:
             scaler.unscale_(optimizer)
         for parameter in model.parameters():
@@ -119,6 +138,7 @@ def optimize_epoch(
             optimizer.step()
         if torch.isfinite(norm):
             steps += 1
+            cfg['_optimizer_steps'] = cfg.get('_optimizer_steps', 0) + 1
             if ema is not None:
                 ema.update(model)
             if poly is not None:
@@ -126,8 +146,13 @@ def optimize_epoch(
         optimizer.zero_grad(set_to_none=True)
         pending = 0
 
-    for index, (images, masks) in enumerate(loader):
+    epoch = cfg.get('_epoch', 1)
+    title = f'Эпоха {epoch}/{cfg["epochs"]}, обучение'
+    last_log = monotonic()
+    for index, (images, masks), io_seconds in timed_batches(loader, stop, status, title):
+        start = monotonic()
         stop_check(stop)
+        if status: status.stage(f'{title}, batch {index+1}/{len(loader)}: передача на {device}', announce=index==0)
         images, masks = images.to(device), masks.to(device)
         valid = (
             masks != cfg["ignore_index"]
@@ -135,12 +160,16 @@ def optimize_epoch(
             else torch.ones_like(masks, dtype=torch.bool)
         )
         if valid.any():
+            stop_check(stop)
+            if status: status.stage(f'{title}, batch {index+1}/{len(loader)}: forward/loss', announce=index==0)
             with singleton_batchnorm(model, len(images)):
                 outputs = _forward_safe(model, images, cfg["use_amp"], device)
                 loss = criterion(outputs, masks)
             if not torch.isfinite(loss):
                 raise ValueError("Потери обучения содержат NaN/Inf.")
             weighted = loss * len(images)
+            stop_check(stop)
+            if status: status.stage(f'{title}, batch {index+1}/{len(loader)}: backward', announce=index==0)
             if use_fp16:
                 scaler.scale(weighted).backward()
             else:
@@ -150,6 +179,12 @@ def optimize_epoch(
             total += float(loss.detach()) * len(images)
         if (index + 1) % cfg["accum_steps"] == 0:
             step()
+        if status:
+            status.batch('train', epoch, cfg['epochs'], index+1, len(loader))
+            if index==0 or index+1==len(loader) or monotonic()-last_log>=10:
+                status.log(f'[TRAIN] epoch={epoch}/{cfg["epochs"]}; batch={index+1}/{len(loader)}; '
+                           f'loss={total/samples if samples else float("nan"):.6f}; read={io_seconds:.2f}s; step={monotonic()-start:.2f}s')
+                last_log = monotonic()
     step()
     if not samples or not steps:
         raise ValueError("Нет корректного шага оптимизации: проверьте маски/AMP.")
@@ -221,15 +256,18 @@ class EvaluationSample:
 
 
 @torch.inference_mode()
-def evaluate(model, loader, criterion, device, cfg, stop, *, retain_samples=False):
+def evaluate(model, loader, criterion, device, cfg, stop, *, retain_samples=False, status=None, phase='val'):
     model.eval()
     total, samples = 0.0, 0
     matrix = torch.zeros(
         max(2, cfg["num_classes"]), max(2, cfg["num_classes"]), dtype=torch.long
     )
     retained = EvaluationSample(cfg) if retain_samples else None
-    for images, masks in loader:
+    epoch = cfg.get('_epoch', 1)
+    title = f'Эпоха {epoch}/{cfg["epochs"]}, {phase}'
+    for index, (images, masks), _ in timed_batches(loader, stop, status, title):
         stop_check(stop)
+        if status: status.stage(f'{title}, batch {index+1}/{len(loader)}: forward/метрики', announce=index==0)
         images, masks = images.to(device), masks.to(device)
         if cfg["ignore_index"] is not None and not (masks != cfg["ignore_index"]).any():
             continue
@@ -254,6 +292,9 @@ def evaluate(model, loader, criterion, device, cfg, stop, *, retain_samples=Fals
         ).cpu()
         if retained is not None:
             retained.add(outputs, masks, images)
+        if status:
+            if phase=='val': status.batch('val', epoch, cfg['epochs'], index+1, len(loader))
+            if index==0 or index+1==len(loader): status.log(f'[EVAL] {phase}: batch={index+1}/{len(loader)}')
     if not samples or not matrix.sum():
         raise ValueError("Нет размеченных пикселей для оценки.")
     return (
@@ -264,10 +305,15 @@ def evaluate(model, loader, criterion, device, cfg, stop, *, retain_samples=Fals
     )
 
 
-def run_training(params, kind, *, stop=None, log=print):
+def run_training(params, kind, *, stop=None, log=print, status=None):
+    if status is None:
+        stop = stop or StopRequest()
+        with TrainingStatus(log, stop=stop) as reporter:
+            return run_training(params, kind, stop=stop, log=log, status=reporter)
     cfg = semantic_config(params, kind)
     stop = stop or StopRequest()
     stop_check(stop)
+    status.stage('Проверка параметров и метаданных модели')
     model_meta = read_semantic_checkpoint(cfg['model_path'], require_metadata=False)[1] if cfg['model_path'] else {}
     for key in (
         "architecture",
@@ -289,7 +335,9 @@ def run_training(params, kind, *, stop=None, log=print):
     source = cfg["unet_yaml"] or cfg["deeplab_yaml"] or cfg["dataset_path"]
     if not source:
         raise ValueError("Не указан источник датасета.")
+    status.stage('Чтение источника датасета: ' + str(source))
     data = load_training_sources(source, cfg["num_classes"])
+    stop_check(stop)
     if (
         cfg["model_path"]
         and model_meta.get("num_classes", data["num_classes"]) != data["num_classes"]
@@ -300,6 +348,7 @@ def run_training(params, kind, *, stop=None, log=print):
     random.seed(cfg["seed"])
     np.random.seed(cfg["seed"])
     torch.manual_seed(cfg["seed"])
+    status.stage(f'Проверка train: {len(data["splits"]["train"])} пар снимков/масок')
     train = ImageMaskDataset(
         data["splits"]["train"],
         cfg["input_size"],
@@ -308,7 +357,9 @@ def run_training(params, kind, *, stop=None, log=print):
         cfg["augmentations"],
         normalize=cfg["normalize"],
         resize_mode=cfg["resize_mode"],
+        check=lambda:stop_check(stop),
     )
+    status.stage('Проверка масок и размеров val/test')
     datasets = {
         key: ImageMaskDataset(
             pairs,
@@ -318,6 +369,7 @@ def run_training(params, kind, *, stop=None, log=print):
             normalize=cfg["normalize"],
             resize_mode=cfg["resize_mode"],
             is_train=False,
+            check=lambda:stop_check(stop),
         )
         if pairs
         else None
@@ -325,9 +377,12 @@ def run_training(params, kind, *, stop=None, log=print):
         if key != "train"
     }
     if isinstance(cfg["class_weights"], str) and cfg["class_weights"] == "auto":
+        status.stage('Расчёт весов классов по маскам train')
         cfg["class_weights"] = automatic_class_weights(
-            train, cfg["num_classes"], cfg["ignore_index"]
+            train, cfg["num_classes"], cfg["ignore_index"], check=lambda:stop_check(stop)
         )
+    stop_check(stop)
+    status.stage('Создание функции потерь')
     criterion = get_loss_function(
         cfg["loss"],
         cfg["num_classes"],
@@ -336,13 +391,19 @@ def run_training(params, kind, *, stop=None, log=print):
         cfg["loss_weights"],
         device,
     )
-    model = build_model(cfg).to(device)
+    status.stage(f'Создание {cfg["architecture"]}, encoder={cfg["encoder"]}; pretrained={cfg["pretrained"]} (при необходимости загрузка весов)')
+    model = build_model(cfg)
+    stop_check(stop)
+    status.stage(f'Размещение модели на {device}')
+    model = model.to(device)
+    status.stage('Подбор batch (FP32)' if cfg['auto_batch'] or cfg['batch_size']==-1 else 'Подготовка DataLoader')
     batch = (
-        probe_batch_size(model, criterion, train, device, log=log)
+        probe_batch_size(model, criterion, train, device, log=log, check=lambda:stop_check(stop))
         if cfg["auto_batch"] or cfg["batch_size"] == -1
         else cfg["batch_size"]
     )
     cfg["batch_size"] = batch
+    stop_check(stop)
     from utils_new.training.optimization import seed_worker
 
     generator = torch.Generator().manual_seed(cfg["seed"])
@@ -379,6 +440,12 @@ def run_training(params, kind, *, stop=None, log=print):
     log(
         f"[DATA] train={len(train)}, val={len(datasets['val']) if datasets['val'] else 0}, test={len(datasets['test']) if datasets['test'] else 0}; batch={batch}, device={device}"
     )
+    amp_enabled = cfg['use_amp'] and device.type=='cuda'
+    amp_dtype = 'bfloat16' if amp_enabled and torch.cuda.is_bf16_supported() else 'float16' if amp_enabled else 'float32'
+    log(f'[RUNTIME] Torch={torch.__version__}; CUDA build={torch.version.cuda}; device={device}; compute={amp_dtype}')
+    log(f'[AMP] enabled={amp_enabled}; '
+        f'Тренировка начинается ниже. Веса best/last записываются после эпохи и валидации; '
+        f'при безопасной остановке после шага — interrupted_epoch_*.pth.')
     if batch == 1 or len(train) % batch == 1:
         log(
             "[BN] Для одиночного снимка используются сохранённые running-статистики BatchNorm."
@@ -420,6 +487,7 @@ def run_training(params, kind, *, stop=None, log=print):
         )
         return opt, scheduler
 
+    status.stage('Создание оптимизатора, scheduler и AMP/EMA')
     optimizer, scheduler = optimization(
         cfg["freeze_epochs"] if frozen else cfg["epochs"]
     )
@@ -435,6 +503,7 @@ def run_training(params, kind, *, stop=None, log=print):
     best_iou = -float("inf")
     stale = 0
     epoch = 0
+    cfg['_optimizer_steps'] = 0
     metadata = dict(
         cfg,
         dataset_path=data["root"],
@@ -449,6 +518,8 @@ def run_training(params, kind, *, stop=None, log=print):
     try:
         for epoch in range(1, cfg["epochs"] + 1):
             stop_check(stop)
+            cfg['_epoch'] = epoch
+            log(f'[EPOCH START] {epoch}/{cfg["epochs"]}; train batches={len(loader)}; val batches={len(eval_loaders["val"]) if eval_loaders["val"] else 0}')
             if frozen and epoch == cfg["freeze_epochs"] + 1:
                 frozen = False
                 cfg["_frozen"] = False
@@ -472,10 +543,11 @@ def run_training(params, kind, *, stop=None, log=print):
                 ema=ema,
                 poly=scheduler if isinstance(scheduler, PolyLRSchedulerIter) else None,
                 scaler=scaler,
+                status=status,
             )
             eval_model = ema.ema if ema else model
             val_loss, metrics, _, _ = (
-                evaluate(eval_model, eval_loaders["val"], criterion, device, cfg, stop)
+                evaluate(eval_model, eval_loaders["val"], criterion, device, cfg, stop, status=status)
                 if eval_loaders["val"]
                 else (None, None, None, None)
             )
@@ -492,12 +564,14 @@ def run_training(params, kind, *, stop=None, log=print):
                 accuracy=metrics["Accuracy"] if metrics else None,
             )
             history.append(row)
+            status.stage(f'Сохранение весов и метрик эпохи {epoch}')
             checkpoint_meta = dict(
                 metadata,
                 epoch=epoch,
                 epochs_completed=epoch,
                 status="completed_epoch",
                 epoch_complete=True,
+                optimizer_steps=cfg['_optimizer_steps'],
                 validation_metrics=metrics,
                 best_val_loss=val_loss,
                 best_iou=metrics["IoU"] if metrics else None,
@@ -558,11 +632,12 @@ def run_training(params, kind, *, stop=None, log=print):
                 cfg,
                 stop,
                 retain_samples=cfg["plots"],
+                status=status, phase='val-final',
             )
         log("METRICS: " + __import__("json").dumps(final_metrics))
         if eval_loaders["test"]:
             _, test_metrics, _, _ = evaluate(
-                model, eval_loaders["test"], criterion, device, cfg, stop
+                model, eval_loaders["test"], criterion, device, cfg, stop, status=status, phase='test'
             )
             write_json_atomic(
                 root / "test_metrics.json", dict(test_metrics, checkpoint=str(selected))
@@ -571,6 +646,7 @@ def run_training(params, kind, *, stop=None, log=print):
             save_model_meta(selected_meta, selected)
             log("TEST_METRICS: " + __import__("json").dumps(test_metrics))
         if cfg["plots"]:
+            status.stage('Построение итоговых отчётов')
             try:
                 sample = (
                     (retained.scores, retained.labels) if retained is not None else None
@@ -616,15 +692,19 @@ def run_training(params, kind, *, stop=None, log=print):
             epochs_completed=len(history),
             status="stopped",
             epoch_complete=False,
+            optimizer_steps=cfg['_optimizer_steps'],
             validation_metrics=None,
             best_val_loss=None,
             best_iou=None,
         )
-        save_weights(
-            weights / f"interrupted_epoch_{epoch}.pth",
-            ema.ema if ema else model,
-            interrupted,
-        )
+        status.stage('Безопасная остановка: сохранение текущих весов')
+        if cfg['_optimizer_steps']:
+            target = weights / f"interrupted_epoch_{epoch}.pth"
+            save_weights(target, ema.ema if ema else model, interrupted)
+            log(f'CHECKPOINT:{target}')
+        else:
+            log('CANCELLED: ни один шаг оптимизатора не завершён; обученных весов ещё нет.')
+        write_json_atomic(root / 'status.json', interrupted)
         save_training_history(root, history)
-        log("CANCELLED: лучшие веса и последние полные эпохи сохранены.")
+        log(f'CANCELLED: завершённых эпох={len(history)}; шагов оптимизатора={cfg["_optimizer_steps"]}.')
         return CANCELLED

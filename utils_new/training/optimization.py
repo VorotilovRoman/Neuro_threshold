@@ -265,8 +265,9 @@ def resolve_device(value):
     return device
 
 
-def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print):
+def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print, *, check=lambda:None):
     """Probe a real forward/backward without changing weights, BN buffers or RNG."""
+    check()
     if device.type != "cuda":
         return min(2, len(dataset))
     original = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -279,8 +280,10 @@ def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print):
     try:
         image, mask = dataset[0]
         for batch in (1, 2, 4, 8, 16, 32, 64):
+            check()
             if batch > min(maximum, len(dataset)):
                 break
+            log(f'[AUTOBATCH] Проверка batch={batch} (FP32, forward/backward)')
             try:
                 model.train()
                 model.zero_grad(set_to_none=True)
@@ -293,6 +296,7 @@ def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print):
                     )
                     loss = criterion(output, mask[None].repeat(batch, 1, 1).to(device))
                 loss.backward()
+                check()
                 selected = batch
                 del output, loss
             except torch.OutOfMemoryError:

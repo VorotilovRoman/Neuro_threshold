@@ -1,0 +1,180 @@
+"""Semantic worker diagnostics/cancellation with simulated epochs, no training."""
+from concurrent.futures import CancelledError
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+import torch
+from torch import nn
+
+from runtime_test_support import ROOT, run_process
+from utils_new.configuration.training import semantic_config
+from utils_new.import_export.images import write_image
+from utils_new.import_export.training import read_model_meta
+from utils_new.training.optimization import probe_batch_size
+from utils_new.training.protocol import StopRequest, TrainingStatus
+from utils_new.training.semantic import optimize_epoch, evaluate, run_training
+
+
+class SemanticProgressTests(unittest.TestCase):
+    def test_batch_logs_and_validation_run_with_simulated_updates_without_training(self):
+        class Model(nn.Module):
+            def __init__(self):
+                super().__init__(); self.encoder=nn.Conv2d(3,2,1)
+            def forward(self, inputs): return self.encoder(inputs)
+        previous=torch.get_num_threads();torch.set_num_threads(1)
+        self.addCleanup(torch.set_num_threads,previous)
+        model,stop,lines=Model(),StopRequest(),[]
+        initial={key:value.clone() for key,value in model.state_dict().items()}
+        loader=[(torch.zeros(1,3,4,4),torch.zeros(1,4,4,dtype=torch.long))]*2
+        cfg=semantic_config(dict(pretrained=False,use_amp=False,epochs=300), 'unet')
+        optimizer=Mock()
+        with TrainingStatus(lines.append,stop=stop) as status, patch.object(torch.Tensor,'backward') as backward:
+            loss=optimize_epoch(model,loader,nn.CrossEntropyLoss(),optimizer,torch.device('cpu'),cfg,stop,status=status)
+            value,metrics,matrix,_=evaluate(model,loader,nn.CrossEntropyLoss(),torch.device('cpu'),cfg,stop,status=status)
+        self.assertTrue(np.isfinite([loss,value]).all())
+        self.assertEqual(backward.call_count,2)
+        self.assertEqual(optimizer.step.call_count,2)
+        self.assertEqual(cfg['_optimizer_steps'],2)
+        self.assertEqual(int(matrix.sum()),32)
+        for key,value in model.state_dict().items():torch.testing.assert_close(value,initial[key],atol=0,rtol=0)
+        for marker in ('[TRAIN]','[EVAL]','BATCH:0:train:1:300:1:2','BATCH:0:val:1:300:2:2'):
+            self.assertTrue(any(line.startswith(marker) for line in lines),marker)
+
+    def test_long_stage_heartbeat_is_joined_and_batch_protocol_is_explicit(self):
+        lines, pulse, stop = [], Event(), StopRequest()
+        stop.set()
+        def log(text):
+            lines.append(text)
+            if text.startswith('[WAIT]'): pulse.set()
+        with TrainingStatus(log, stop=stop, interval=.01) as status:
+            status.stage('forward первого батча')
+            status.batch('train', 1, 300, 1, 26)
+            self.assertTrue(pulse.wait(1))
+        self.assertFalse(status._thread.is_alive())
+        self.assertTrue(any('Запрошена остановка' in line for line in lines))
+        self.assertIn('BATCH:0:train:1:300:1:26', lines)
+        self.assertTrue(any('forward первого батча' in line for line in lines))
+
+    def test_stop_after_loading_never_runs_forward_and_autobatch_checks_before_cuda(self):
+        stop = StopRequest()
+        class Loader:
+            def __len__(self): return 1
+            def __iter__(self):
+                stop.set()
+                yield torch.zeros(1,3,4,4), torch.zeros(1,4,4,dtype=torch.long)
+        model = Mock()
+        cfg = semantic_config(dict(pretrained=False,use_amp=False), 'unet')
+        with self.assertRaises(CancelledError):
+            optimize_epoch(model, Loader(), Mock(), Mock(), torch.device('cpu'), cfg, stop)
+        model.assert_not_called()
+        def check():
+            if stop.is_set(): raise CancelledError()
+        with patch('torch.cuda.get_rng_state_all', side_effect=AssertionError('CUDA touched')):
+            with self.assertRaises(CancelledError):
+                probe_batch_size(model, Mock(), [], torch.device('cuda'), check=check)
+
+    def test_interrupted_checkpoint_requires_a_completed_step_and_has_honest_metadata(self):
+        class Model(nn.Module):
+            def __init__(self):
+                super().__init__(); self.encoder=nn.Conv2d(3,2,1)
+        with TemporaryDirectory() as directory:
+            root=Path(directory); data=root/'data'
+            for split in ('train','val','test'):
+                write_image(data/'images'/split/'a.png', np.zeros((8,8,3),np.uint8))
+                write_image(data/'masks'/split/'a.png', np.zeros((8,8),np.uint8))
+            for steps in (0,1):
+                stop,lines=StopRequest(),[]
+                cfg=dict(dataset_path=str(data),project_path=str(root/f'run{steps}'),
+                         input_size=32,num_classes=2,batch_size=1,device='cpu',pretrained=False,
+                         epochs=1,plots=False,use_amp=False)
+                def simulate(model,loader,criterion,optimizer,device,config,request,**kwargs):
+                    config['_optimizer_steps']=steps
+                    # This is a lifecycle test: no forward/backward/optimizer step.
+                    request.set(); raise CancelledError()
+                with patch('utils_new.training.semantic.build_model', return_value=Model()), \
+                     patch('utils_new.training.semantic.get_loss_function', return_value=Mock()), \
+                     patch('utils_new.training.semantic.optimize_epoch', side_effect=simulate):
+                    self.assertEqual(run_training(cfg,'unet',stop=stop,log=lines.append),130)
+                folder=root/f'run{steps}'
+                status=json.loads((folder/'status.json').read_text())
+                self.assertEqual(status['optimizer_steps'],steps)
+                self.assertEqual(status['epochs_completed'],0)
+                self.assertFalse(status['epoch_complete'])
+                interrupted=folder/'weights/interrupted_epoch_1.pth'
+                self.assertEqual(interrupted.exists(),bool(steps))
+                self.assertFalse((folder/'weights/last.pth').exists())
+                if steps:
+                    self.assertEqual(read_model_meta(interrupted)['optimizer_steps'],1)
+                else:
+                    self.assertTrue(any('обученных весов ещё нет' in line for line in lines))
+                self.assertTrue(any(line.startswith('[EPOCH START]') for line in lines))
+
+    def test_gui_batch_progress_safe_timeout_explicit_force_and_real_weight_count(self):
+        code=r'''
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from PyQt5.QtWidgets import QApplication,QMessageBox
+from PyQt5.QtCore import QProcess
+from tabs.deep_learning_training import YoloTrainWindow
+app=QApplication([]);owner=YoloTrainWindow()
+class Process:
+ def __init__(self):self.running=True;self.killed=False;self.output=b'STAGE:Loading batch\nBATCH:0:train:1:300:1:26\n'
+ def readAllStandardOutput(self):data=self.output;self.output=b'';return data
+ def state(self):return QProcess.Running if self.running else QProcess.NotRunning
+ def kill(self):self.running=False;self.killed=True
+ def start(self,*args):pass
+try:
+ # Starting a new run cannot report the old run's checkpoints after an early stop.
+ process=Process();owner.unet_process=process
+ owner._training_run_dirs['unet']='old-run'
+ with patch('ui.operation_progress.track_task'):owner._start_worker('unet',process,{})
+ assert 'unet' not in owner._training_run_dirs
+ owner._cleanup_worker('unet');owner.unet_process=None
+ for has_weights in (False,True):
+  temporary=TemporaryDirectory();root=Path(temporary.name);(root/'weights').mkdir()
+  if has_weights:(root/'weights/last.pth').write_bytes(b'previous-checkpoint')
+  process=Process();owner.unet_process=process
+  owner._worker_artifacts['unet']=(temporary,root/'stop')
+  owner._training_run_dirs['unet']=str(root)
+  owner._training_stop_requested.discard('unet')
+  owner._read_training_output('unet')
+  assert 'batch 1/26' in owner.unet_train_widget.progress_bar.format()
+  timers=[]
+  with patch('tabs.deep_learning_training.QTimer.singleShot',side_effect=lambda ms,fn:timers.append(fn)):
+   owner._request_training_stop('unet')
+  assert (root/'stop').is_file() and not process.killed
+  timers[0]()  # Simulate 30 seconds passing, without sleeping.
+  assert not process.killed
+  with patch.object(QMessageBox,'question',return_value=QMessageBox.No):owner._request_training_stop('unet')
+  assert not process.killed
+  with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):owner._request_training_stop('unet')
+  assert process.killed and 'unet' in owner._training_force_stopped
+  owner._semantic_finished('unet',-1,QProcess.CrashExit)
+  text=owner.log_text.toPlainText()
+  assert ('Найдены файлы весов: 1' if has_weights else 'Файлы весов не созданы') in text,text
+  assert 'незаписанные результаты текущего шага потеряны' in text
+  assert owner.unet_process is None and not owner._worker_artifacts
+ # A close request made after an earlier safe-stop timeout still has a deadline.
+ process=Process();owner.unet_process=process
+ owner._training_stop_requested.add('unet');owner._closing_training=True
+ callbacks=[]
+ with patch('tabs.deep_learning_training.QTimer.singleShot',side_effect=lambda ms,fn:callbacks.append(fn)):
+  owner._request_training_stop('unet');owner._request_training_stop('unet')
+ assert len(callbacks)==1
+ callbacks[0]();assert process.killed
+ owner.unet_process=None
+finally:
+ owner._closing_training=False;owner.autoencoder_train_widget.close_jobs();owner.close()
+'''
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,
+                           env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),
+                           capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)

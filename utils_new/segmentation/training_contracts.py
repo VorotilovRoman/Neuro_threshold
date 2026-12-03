@@ -4,9 +4,10 @@ import numpy as np
 from utils_new.import_export.images import read_index_mask
 
 
-def validate_mask_files(paths, num_classes, ignore_index=None):
+def validate_mask_files(paths, num_classes, ignore_index=None, *, check=lambda:None):
     """Read EVERY source mask before training; never silently relabel bad IDs."""
     for path in paths:
+        check()
         mask = read_index_mask(path, ignore_index=ignore_index)
         if mask.ndim != 2 or mask.dtype.kind not in "bui":
             raise ValueError(f"{path}: нужна одноканальная индексная маска, не RGB.")

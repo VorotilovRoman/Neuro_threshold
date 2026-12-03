@@ -190,7 +190,7 @@ class BaseTrainWidget(QWidget):
         self.stop_btn = QPushButton("Остановить обучение")
         self.stop_btn.setEnabled(False)
         self.run_btn.setToolTip("Запустить обучение с параметрами всех страниц и выбранного пресета.")
-        self.stop_btn.setToolTip("Запросить безопасную остановку. Дождитесь завершения записи результатов; сохранённые чекпоинты остаются.")
+        self.stop_btn.setToolTip("Запросить безопасную остановку и дождаться записи результатов. Повторное нажатие позволяет подтвердить принудительное завершение без сохранения текущего шага.")
         self.open_folder_btn = QPushButton("Открыть папку проекта")
         # Кнопка активна, если указан путь к папке проекта
         self.open_folder_btn.setEnabled(bool(self.project_path.text().strip()))

@@ -7,7 +7,7 @@ from pathlib import Path
 import traceback
 
 from utils_new.configuration.training import semantic_config
-from utils_new.training.protocol import StopRequest, CANCELLED
+from utils_new.training.protocol import StopRequest, TrainingStatus, CANCELLED
 
 
 def semantic_main(kind, argv=None):
@@ -29,15 +29,14 @@ def semantic_main(kind, argv=None):
         stop = StopRequest(args.stop_file)
         if stop.is_set():
             return CANCELLED
-        from runtime_torch import require_torch
-
-        require_torch()
-        from utils_new.training.semantic import run_training
-
-        with stop.signals():
+        with stop.signals(), TrainingStatus(lambda message: print(message, flush=True), stop=stop) as status:
             print("WORKER STARTED", flush=True)
+            status.stage('Загрузка PyTorch и модулей обучения')
+            from runtime_torch import require_torch
+            require_torch()
+            from utils_new.training.semantic import run_training
             return run_training(
-                params, kind, stop=stop, log=lambda message: print(message, flush=True)
+                params, kind, stop=stop, log=lambda message: print(message, flush=True), status=status
             )
     except CancelledError:
         return CANCELLED
