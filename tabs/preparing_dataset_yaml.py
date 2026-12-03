@@ -149,6 +149,16 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         except Exception:
             pass
 
+        from ui.task_dataset_preparation import PreparationTaskModes
+        self.task_modes = PreparationTaskModes(self)
+
+    def closeEvent(self, event):
+        self.shutdown_processing()
+        super().closeEvent(event)
+
+    def shutdown_processing(self):
+        self.task_modes.close_jobs()
+
     # ==================================================================
     # Хуки DatasetLoaderMixin
     # ==================================================================
@@ -536,49 +546,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         self.update_split_counts()
 
     def update_split(self, value, source):
-        self.train_slider.blockSignals(True)
-        self.val_slider.blockSignals(True)
-        self.test_slider.blockSignals(True)
-        try:
-            train = self.train_slider.value()
-            val = self.val_slider.value()
-            test = self.test_slider.value()
-            if source == "train":
-                if val + test == 0:
-                    new_val = 100 - train
-                    new_test = 0
-                else:
-                    total_remaining = val + test
-                    new_val = int(val * (100 - train) / total_remaining)
-                    new_test = (100 - train) - new_val
-                new_val = max(0, min(100, new_val))
-                new_test = max(0, min(100, new_test))
-                if new_val + new_test != 100 - train:
-                    new_val = (100 - train) - new_test
-                self.val_slider.setValue(new_val)
-                self.test_slider.setValue(new_test)
-            elif source == "val":
-                new_test = 100 - train - value
-                if new_test < 0:
-                    new_test = 0
-                    value = 100 - train
-                self.test_slider.setValue(new_test)
-                self.val_slider.setValue(value)
-            elif source == "test":
-                new_val = 100 - train - value
-                if new_val < 0:
-                    new_val = 0
-                    value = 100 - train
-                self.val_slider.setValue(new_val)
-                self.test_slider.setValue(value)
-        finally:
-            self.train_slider.blockSignals(False)
-            self.val_slider.blockSignals(False)
-            self.test_slider.blockSignals(False)
-        self.train_label.setText(f"{self.train_slider.value()}%")
-        self.val_label.setText(f"{self.val_slider.value()}%")
-        self.test_label.setText(f"{self.test_slider.value()}%")
-        self.update_split_counts()
+        self.split_controls.set_percent(source, value)
 
     def update_split_counts(self):
         if self.pairs and not self._dataset_ready():

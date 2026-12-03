@@ -110,7 +110,7 @@ python dependency_health.py --load --extra all
 | [Анализ отчётов](docs/reports.md) | Выбор методов по ручной эталонной разметке |
 | [Добавить аннотации](docs/labeler.md) | BBox/OBB/Segment, Pose, Classification; авторазметка YOLO и SAM |
 | [Просмотр аннотаций](docs/test.md) | Просмотр геометрии, Pose и классов снимка; удаление меток и сохранение; маски и дубли |
-| [Подготовка датасета](docs/dataset.md) | Отбор, аугментации, split и экспорт |
+| [Подготовка датасета](docs/dataset.md) | Отбор, аугментации объектов, split Pose/Classification и экспорт |
 | [Анализ датасета](docs/dataset_analysis.md) | Качество, классы, повторы и утечки |
 | [SAHI](docs/sahi.md) | Нарезка BBox для YOLO Detect; сохранение split, контроль фрагментов, манифест |
 | [Обучение модели](docs/yolo_train.md) | YOLO, U-Net, DeepLab, SAM/SAM2, AE/VAE, MAE/FCMAE; экспорт ONNX/NCNN |

@@ -364,41 +364,15 @@ def setup_preparing_dataset_yaml_ui(parent):
     group, group_layout = _section(
         "Train / Validation / Test", "Суммарная доля всегда составляет 100%."
     )
-    parent.train_slider = QSlider(Qt.Horizontal)
-    parent.train_slider.setRange(0, 100)
-    parent.train_slider.setValue(70)
-    parent.train_slider.setTickInterval(10)
-    parent.val_slider = QSlider(Qt.Horizontal)
-    parent.val_slider.setRange(0, 100)
-    parent.val_slider.setValue(20)
-    parent.test_slider = QSlider(Qt.Horizontal)
-    parent.test_slider.setRange(0, 100)
-    parent.test_slider.setValue(10)
-    parent.train_label = QLabel("70%")
-    parent.val_label = QLabel("20%")
-    parent.test_label = QLabel("10%")
-    parent.train_count_label = QLabel("0")
-    parent.val_count_label = QLabel("0")
-    parent.test_count_label = QLabel("0")
+    from ui.dataset_generation import DatasetSplitWidget
+    parent.split_controls = DatasetSplitWidget()
+    for name in parent.split_controls.names:
+        setattr(parent, f'{name}_slider', parent.split_controls.sliders[name])
+        setattr(parent, f'{name}_label', parent.split_controls.labels[name])
+        setattr(parent, f'{name}_count_label', parent.split_controls.counts[name])
     parent.total_count_label = QLabel("Общее кол-во: 0")
-    form = QFormLayout()
-    form.setSpacing(17)
-    for name, slider, label, count in (
-        ("Train", parent.train_slider, parent.train_label, parent.train_count_label),
-        ("Validation", parent.val_slider, parent.val_label, parent.val_count_label),
-        ("Test", parent.test_slider, parent.test_label, parent.test_count_label),
-    ):
-        row = QHBoxLayout()
-        row.addWidget(slider, 1)
-        row.addWidget(label)
-        row.addWidget(QLabel("("))
-        row.addWidget(count)
-        row.addWidget(QLabel("снимков)"))
-        form.addRow(name, row)
-    group_layout.addLayout(form)
-    parent.train_slider.valueChanged.connect(lambda v: parent.update_split(v, "train"))
-    parent.val_slider.valueChanged.connect(lambda v: parent.update_split(v, "val"))
-    parent.test_slider.valueChanged.connect(lambda v: parent.update_split(v, "test"))
+    group_layout.addWidget(parent.split_controls)
+    parent.split_controls.changed.connect(parent.update_split_counts)
     page_layout.addWidget(group)
     group, group_layout = _section("Разделение по исходным изображениям")
     parent.group_augmentations_by_source = QCheckBox(

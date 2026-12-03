@@ -406,7 +406,8 @@ def save_task_project(dataset, path, *, cancel=None, progress=None):
 
 
 def export_task_dataset(
-    dataset, destination, *, cancel=None, progress=None, coco=False
+    dataset, destination, *, cancel=None, progress=None, coco=False,
+    require_training_splits=True, preparation=None,
 ):
     destination = Path(destination).resolve()
     if destination.exists():
@@ -420,7 +421,9 @@ def export_task_dataset(
         if dataset.task == "pose"
         else [s for s in dataset.samples if s.classification.class_id is not None]
     )
-    if not all(any(s.split == split for s in usable) for split in ("train", "val")):
+    if not usable:
+        raise ValueError('Нет размеченных снимков для экспорта.')
+    if require_training_splits and not all(any(s.split == split for s in usable) for split in ("train", "val")):
         raise ValueError(
             "Для экспорта обучающего датасета назначьте train и val. Неразмеченные cls не экспортируются."
         )
@@ -437,7 +440,7 @@ def export_task_dataset(
     )
     mapping = {old: new for new, old in enumerate(order)}
     names = {mapping[i]: dataset.classes[i] for i in order}
-    if dataset.task == "classify" and any(
+    if require_training_splits and dataset.task == "classify" and any(
         not any(s.split == "train" and s.classification.class_id == cls for s in usable)
         for cls in order
     ):
@@ -550,15 +553,14 @@ def export_task_dataset(
                 )
             else:
                 cfg = dict(
-                    train="images/train",
-                    val="images/val",
                     names=names,
                     kpt_shape=[len(dataset.schema.names), dataset.schema.dims],
                     kpt_names={i: list(dataset.schema.names) for i in names},
                     neuro_pose_edges=dataset.schema.edges,
                 )
-                if any(s.split == "test" for s in usable):
-                    cfg["test"] = "images/test"
+                for split in ('train', 'val', 'test'):
+                    if any(s.split == split for s in usable):
+                        cfg[split] = f'images/{split}'
                 if dataset.schema.flip_idx is not None:
                     cfg["flip_idx"] = list(dataset.schema.flip_idx)
                 write_text_atomic(
@@ -572,6 +574,8 @@ def export_task_dataset(
                 unlabelled_excluded=len(dataset.samples) - len(usable),
             ),
         )
+        if preparation is not None:
+            write_json_atomic(out / 'generation_manifest.json', preparation)
         check(cancel)
         out.rename(destination)
     return str(destination)

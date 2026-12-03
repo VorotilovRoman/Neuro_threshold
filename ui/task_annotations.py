@@ -407,13 +407,9 @@ class TaskAnnotationWidget(QWidget):
         self.review = QCheckBox("Разметка проверена")
         panel.addWidget(self.review)
         self.review.setEnabled(editable)
-        self.split = QComboBox()
-        self.split.addItems(["train", "val", "test"])
-        panel.addWidget(QLabel("Split выбранных снимков"))
-        panel.addWidget(self.split)
-        self.assign_split = QPushButton("Назначить split")
-        panel.addWidget(self.assign_split)
-        self.assign_split.setVisible(editable)
+        self.split_info = QLabel('Выборка источника: —')
+        self.split_info.setToolTip('Распределение train/val/test задаётся на вкладке подготовки датасета.')
+        panel.addWidget(self.split_info)
         self.filter = QComboBox()
         panel.addWidget(self.filter)
         self.filter.currentIndexChanged.connect(self.apply_filter)
@@ -495,7 +491,6 @@ class TaskAnnotationWidget(QWidget):
         self.images.currentRowChanged.connect(self.navigate)
         self.assign.clicked.connect(self.assign_class)
         self.clear_class.clicked.connect(lambda: self.assign_class(None, True))
-        self.assign_split.clicked.connect(self.set_split)
         self.review.toggled.connect(self.set_review)
         self.objects.currentRowChanged.connect(self.select_object)
         self.table.cellChanged.connect(self.point_edited)
@@ -612,10 +607,8 @@ class TaskAnnotationWidget(QWidget):
         for w in (
             self.assign,
             self.clear_class,
-            self.assign_split,
             self.review,
             self.class_combo,
-            self.split,
             self.box,
             self.points,
             self.bbox_edit,
@@ -796,7 +789,6 @@ class TaskAnnotationWidget(QWidget):
             return
         paths = [paths] if isinstance(paths, str) else paths
         approved_paths = []
-        coco = False
         try:
             for path in paths:
                 suffix = Path(path).suffix.lower()
@@ -807,7 +799,6 @@ class TaskAnnotationWidget(QWidget):
                     with open(path, encoding="utf-8-sig") as stream:
                         if "neuro-task-dataset-v1" not in stream.read(256):
                             source_kind = "coco"
-                            coco = True
                 approved = sources.confirm_dataset_import(self, [path], source_kind) if source_kind and kind != "coco" else [path]
                 if not approved:
                     return
@@ -815,15 +806,9 @@ class TaskAnnotationWidget(QWidget):
         except (OSError, ValueError) as error:
             self.error(error)
             return
-        split = None
-        if coco:
-            split, ok = QInputDialog.getItem(self, "Split COCO", "Назначить снимкам загружаемого COCO:",
-                                            ["train", "val", "test"], 0, False)
-            if not ok:
-                return
-        self.load_source(approved_paths, split)
+        self.load_source(approved_paths)
 
-    def load_source(self, path, split=None):
+    def load_source(self, path):
         paths = list(path) if isinstance(path, (list, tuple)) else [path]
         append = self.append.isChecked() and bool(self.dataset.samples)
         if not append and not self.discard_ok():
@@ -835,9 +820,6 @@ class TaskAnnotationWidget(QWidget):
             for source in paths:
                 incoming = load_task_dataset(source, self.task, cancel=cancel, progress=self.progress.emit)
                 data = merge_task_datasets(data, incoming, cancel=cancel) if data else incoming
-            if split is not None:
-                for sample in data.samples:
-                    sample.split = split
             return (
                 merge_task_datasets(current, data, cancel=cancel) if current else data
             )
@@ -970,7 +952,7 @@ class TaskAnnotationWidget(QWidget):
             self.review.blockSignals(True)
             self.review.setChecked(sample.classification.reviewed)
             self.review.blockSignals(False)
-            self.split.setCurrentText(sample.split)
+            self.split_info.setText(f"Выборка источника: {sample.split}")
             if sample.classification.class_id is not None:
                 self.class_combo.setCurrentIndex(
                     self.class_combo.findData(sample.classification.class_id)
@@ -1229,15 +1211,6 @@ class TaskAnnotationWidget(QWidget):
                 s.classification = replace(s.classification, reviewed=value)
             self.refresh_images()
 
-    def set_split(self):
-        if not self._can_edit() or self.job:
-            return
-        for s in self.selected_samples():
-            self.remember(s)
-            s.split = self.split.currentText()
-        self.refresh_images()
-        self.dirty = True
-
     def edit_classes(self):
         if not self._can_edit() or self.job:
             return
@@ -1365,7 +1338,8 @@ class TaskAnnotationWidget(QWidget):
         self.run_job(
             "Проверка и экспорт…",
             lambda cancel: export_task_dataset(
-                snapshot, path, cancel=cancel, progress=self.progress.emit, coco=coco
+                snapshot, path, cancel=cancel, progress=self.progress.emit, coco=coco,
+                require_training_splits=False
             ),
             lambda value: self.status.setText(f"Экспорт завершён: {value}"),
         )

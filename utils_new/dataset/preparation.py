@@ -3,7 +3,7 @@
 
 The class with source mask pixel 0 is always background, never a trainable
 class. Positive source pixels selected in the GUI become dense class ids.
-This module deliberately has no Qt, filesystem or legacy utility imports.
+Task preparation also validates source files; all computation remains Qt-free.
 """
 
 from __future__ import annotations
@@ -195,3 +195,120 @@ def plan_source_splits(records, fractions, *, seed=None, strategy='stratified', 
     return {'assignments': assignments, 'counts': {n: counts[n] for n in names},
             'class_counts': {n: dict(class_counts[n]) for n in names},
             'groups': len(units), 'warnings': warnings, 'strategy': strategy}
+
+
+def prepare_task_split(dataset, fractions, *, seed=2026, strategy='stratified',
+                       include_empty=False, preserve_existing=False, groups=(), cancel=None, progress=None):
+    """Validate a detached Pose/CLS snapshot and allocate indivisible image families.
+
+    No resizing or augmentation: coordinates and source pixels are preserved.
+    Exact byte copies are always grouped; callers may supply additional families.
+    """
+    from copy import deepcopy
+    import hashlib
+    import os
+    from pathlib import Path
+    from utils_new.import_export.images import image_size_from_file
+    from utils_new.import_export.task_datasets import check, encode_pose
+    from utils_new.annotations.model import ImageSize
+
+    check(cancel)
+    allocate_split_counts(len(dataset.samples), fractions)
+    snapshot = deepcopy(dataset)
+    records, samples, signatures, digests = [], [], {}, {}
+    excluded = dict(unlabelled=0, empty=0)
+    key_for = lambda path: os.path.normcase(str(Path(path).resolve()))
+    def signature(path):
+        stat = Path(path).stat()
+        return [stat.st_size, stat.st_mtime_ns]
+    for i, sample in enumerate(snapshot.samples):
+        check(cancel)
+        if progress:
+            progress(i, len(snapshot.samples))
+        if dataset.task == 'pose':
+            if not sample.has_pose_labels:
+                excluded['unlabelled'] += 1
+                continue
+            label_source = sample.label_path if sample.poses is None else None
+            label_signature = signature(label_source) if label_source else None
+            actual = image_size_from_file(sample.path)
+            if sample.size is not None and actual != (sample.size.width, sample.size.height):
+                raise ValueError(f'Размер снимка отличается от проекта/COCO: {sample.path}. Проверьте координаты разметки.')
+            sample.size = ImageSize(*actual)
+            poses = snapshot.load_poses(sample)
+            encode_pose(poses, sample.size, snapshot.schema)
+            classes = {pose.bbox.class_id for pose in poses}
+            if not classes <= set(snapshot.classes):
+                raise ValueError(f'В разметке неизвестный класс: {sample.path}')
+            if label_source:
+                if label_signature != signature(label_source):
+                    raise ValueError(f'Метки изменились во время проверки: {label_source}')
+                signatures[key_for(label_source)] = label_signature
+            if not poses and not include_empty:
+                excluded['empty'] += 1
+                continue
+        else:
+            if sample.classification.class_id is None:
+                excluded['unlabelled'] += 1
+                continue
+            classes = {sample.classification.class_id}
+            image_size_from_file(sample.path)
+        key = key_for(sample.path)
+        if key in signatures:
+            raise ValueError(f'Повторный путь снимка: {sample.path}')
+        before = signature(sample.path)
+        digest = hashlib.sha256()
+        with open(sample.path, 'rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                check(cancel)
+                digest.update(chunk)
+        if before != signature(sample.path):
+            raise ValueError(f'Снимок изменился во время проверки: {sample.path}')
+        signatures[key] = before
+        digests.setdefault(digest.hexdigest(), []).append(key)
+        records.append(dict(source=key, classes=classes))
+        samples.append(sample)
+        if progress:
+            progress(i + 1, len(snapshot.samples))
+    if not samples:
+        raise ValueError('Нет размеченных снимков для подготовки. Проверьте метки и включение пустой разметки Pose.')
+    if progress:
+        progress(len(snapshot.samples), len(snapshot.samples))
+    families = [[key_for(path) for path in group] for group in groups]
+    families.extend(values for values in digests.values() if len(values) > 1)
+    pinned = {key_for(s.path): s.split for s in samples} if preserve_existing else None
+    if preserve_existing:
+        fractions = tuple(sum(s.split == name for s in samples) / len(samples) for name in ('train', 'val', 'test'))
+    plan = plan_source_splits(records, fractions, seed=seed, strategy=strategy, groups=families,
+                              pinned=pinned, cancelled=lambda: bool(cancel and cancel.is_set()))
+    for sample in samples:
+        sample.split = plan['assignments'][key_for(sample.path)]
+    snapshot.samples = samples
+    training_errors = []
+    if not plan['counts']['train'] or not plan['counts']['val']:
+        training_errors.append('Для обучения нужны непустые train и val. Измените доли или добавьте независимые размеченные снимки.')
+    if dataset.task == 'classify':
+        missing = [name for cls, name in dataset.classes.items() if not plan['class_counts']['train'].get(cls)]
+        if missing:
+            training_errors.append('В train нет классов: ' + ', '.join(missing) + '. Используйте стратификацию или добавьте снимки.')
+    manifest = dict(schema='neuro.task_preparation.v1', task=dataset.task, seed=seed,
+                    fractions=list(fractions), preserve_existing=preserve_existing,
+                    include_empty=include_empty, excluded=excluded, source_classes=deepcopy(dataset.classes),
+                    training_ready=not training_errors, training_errors=training_errors, **plan)
+    return dict(dataset=snapshot, manifest=manifest, signatures=signatures)
+
+
+def export_task_split(prepared, destination, *, coco=False, cancel=None, progress=None):
+    """Export exactly the accepted plan; reject changed inputs, publish atomically."""
+    from pathlib import Path
+    from utils_new.import_export.task_datasets import check, export_task_dataset
+    check(cancel)
+    if not prepared['manifest']['training_ready']:
+        raise ValueError(' '.join(prepared['manifest']['training_errors']))
+    for path, signature in prepared['signatures'].items():
+        check(cancel)
+        stat = Path(path).stat()
+        if [stat.st_size, stat.st_mtime_ns] != signature:
+            raise ValueError(f'Источник изменился после расчёта. Пересчитайте распределение: {path}')
+    return export_task_dataset(prepared['dataset'], destination, coco=coco, cancel=cancel,
+                               progress=progress, preparation=prepared['manifest'])
