@@ -6,6 +6,29 @@ from utils_new.import_export.json_objects import read_json_object, write_json_at
 
 SETTINGS_VERSION = 1
 
+# Colours use BGR, matching annotation/class settings and OpenCV.
+DISPLAY_DEFAULTS = {
+    'interface': {'font_family': '', 'font_size_pt': 0},
+    'annotation_display': {'font_family': '', 'marker_radius_px': 5, 'label_background_alpha': 160},
+    'pose_display': {
+        'point_radius_px': 4, 'line_width_px': 2, 'font_size_px': 11,
+        'visible_color': [212, 188, 0], 'occluded_color': [7, 193, 255],
+        'active_color': [82, 82, 255], 'link_color': [212, 188, 0],
+    },
+    'prompt_display': {
+        'positive_color': [75, 216, 38], 'negative_color': [88, 72, 255],
+        'box_color': [255, 200, 0], 'point_radius_px': 5,
+        'stroke_width_px': 3, 'line_width_px': 2, 'preview_alpha': 50,
+    },
+}
+DISPLAY_INT_RANGES = {
+    'interface': {'font_size_pt': (0, 32)},
+    'annotation_display': {'marker_radius_px': (2, 16), 'label_background_alpha': (0, 255)},
+    'pose_display': {'point_radius_px': (2, 16), 'line_width_px': (1, 12), 'font_size_px': (8, 48)},
+    'prompt_display': {'point_radius_px': (2, 16), 'stroke_width_px': (1, 12),
+                       'line_width_px': (1, 12), 'preview_alpha': (0, 255)},
+}
+
 
 def normalize_settings(data, defaults):
     if not isinstance(data, dict) or data.get("schema_version") != SETTINGS_VERSION:
@@ -29,6 +52,19 @@ def normalize_settings(data, defaults):
         value = result[field]
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"{field}: требуется целое число {minimum}..{maximum} px.")
+    for section, fields in DISPLAY_INT_RANGES.items():
+        if section not in result:
+            continue
+        for key, (minimum, maximum) in fields.items():
+            value = result[section][key]
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f'{section}.{key}: требуется целое число {minimum}..{maximum}.')
+        for key, value in result[section].items():
+            if key.endswith('_color') and (not isinstance(value, (list, tuple)) or len(value) != 3
+                    or any(type(channel) is not int or not 0 <= channel <= 255 for channel in value)):
+                raise ValueError(f'{section}.{key}: требуется три целых канала BGR 0..255.')
+            if key == 'font_family' and (not isinstance(value, str) or len(value) > 120):
+                raise ValueError(f'{section}.font_family: требуется имя шрифта или пустая строка.')
     return result
 
 

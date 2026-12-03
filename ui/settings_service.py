@@ -4,10 +4,10 @@ import os
 from copy import deepcopy
 
 from PyQt5.QtCore import QObject, pyqtSignal
-from PyQt5.QtGui import QColor, QPalette
+from PyQt5.QtGui import QColor, QPalette, QFont
 
 from path_setup import get_project_root
-from utils_new.configuration.settings_store import load_settings, save_settings
+from utils_new.configuration.settings_store import DISPLAY_DEFAULTS, load_settings, save_settings
 
 # Общая начальная BGR-палитра классов для всех графических компонентов.
 DEFAULT_DATASET_CLASS_PALETTE_BGR = [
@@ -63,6 +63,7 @@ class SettingsManager(QObject):
                 "next": "Num+6"
             }
         }
+        self.defaults.update(deepcopy(DISPLAY_DEFAULTS))
         self.current = self.load()
 
 
@@ -100,6 +101,12 @@ class SettingsManager(QObject):
 
     def get_theme(self):
         return self.current.get("theme", "dark")
+
+    def get_display(self, section):
+        """Shared appearance only; no inference parameters or annotation data."""
+        result = deepcopy(DISPLAY_DEFAULTS[section])
+        result.update(deepcopy(self.current.get(section, {})))
+        return result
 
     @staticmethod
     def _safe_int(value, fallback, low, high):
@@ -235,11 +242,22 @@ def generate_palette_for_theme(theme, primary_color):
 
 
 def apply_theme(app):
+    if app is None:
+        return
     theme = settings.get_theme()
     primary_color = settings.get_primary_color()
     palette = generate_palette_for_theme(theme, primary_color)
     app.setStyle("Fusion")
     app.setPalette(palette)
+    if not hasattr(app, '_neuro_system_font'):
+        app._neuro_system_font = QFont(app.font())
+    font = QFont(app._neuro_system_font)
+    options = settings.get_display('interface')
+    if options['font_family']:
+        font.setFamily(options['font_family'])
+    if options['font_size_pt']:
+        font.setPointSize(options['font_size_pt'])
+    app.setFont(font)
 
 
 settings = SettingsManager()

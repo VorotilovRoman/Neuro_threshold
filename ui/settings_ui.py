@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Общие настройки проекта: обычные аннотации и палитра классов датасета.
+"""Shared appearance editor with draft previews for annotations, Pose and SAM.
 
-Один settings/settings.json для старых и новых утилит. Цвета сохраняются
-в BGR (OpenCV), в QColorDialog и UI отображаются в RGB/HEX.
+Annotation colours are stored as BGR; the theme accent uses RGB.
 """
 from __future__ import annotations
 
@@ -14,11 +13,12 @@ setup_project_path()
 
 from ui.data_controls import DataControlsWidget
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor
+from PyQt5.QtCore import Qt, QPointF, QRectF
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PyQt5.QtWidgets import (
     QApplication,
     QColorDialog,
+    QComboBox,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -30,9 +30,11 @@ from PyQt5.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
+from utils_new.configuration.settings_store import DISPLAY_DEFAULTS, DISPLAY_INT_RANGES
 
 from ui.settings_service import (
     DEFAULT_DATASET_CLASS_PALETTE_BGR,
@@ -45,8 +47,77 @@ from ui.settings_service import (
 )
 
 
+class AppearancePreview(QWidget):
+    """Draft-only examples; never changes a dataset, model or application settings."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.owner = owner
+        self.setMinimumHeight(120)
+        self.setMinimumWidth(280)
+
+    def paintEvent(self, event):
+        owner = self.owner
+        if not owner._draft_palette:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        width = self.width() / 3
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        painter.setFont(font)
+        for i, title in enumerate(('Аннотация', 'Точки Pose', 'Подсказки SAM')):
+            painter.setPen(self.palette().text().color())
+            painter.drawText(QRectF(i * width, 0, width, 20), Qt.AlignCenter, title)
+        annotation = owner._draft_display['annotation_display']
+        pose = owner._draft_display['pose_display']
+        prompt = owner._draft_display['prompt_display']
+        frame = owner._to_qcolor(owner._draft_palette[0])
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(frame, owner.thickness_spin.value()))
+        painter.drawRect(QRectF(12, 52, width - 24, 51))
+        label_font = QFont(annotation['font_family']) if annotation['font_family'] else QFont(self.font())
+        label_font.setPixelSize(owner.font_spin.value())
+        painter.setFont(label_font)
+        painter.setPen(Qt.NoPen)
+        background = QColor(frame)
+        background.setAlpha(annotation['label_background_alpha'])
+        painter.setBrush(background)
+        painter.drawRect(QRectF(12, 24, width - 24, 26))
+        painter.setPen(owner._to_qcolor(owner._draft_colors['label_text']))
+        painter.drawText(QRectF(15, 24, width - 30, 26), Qt.AlignVCenter, 'Класс 0')
+        points = [QPointF(width + width * x, y) for x, y in ((.2, 89), (.5, 45), (.8, 89))]
+        painter.setPen(QPen(owner._to_qcolor(pose['link_color']), pose['line_width_px']))
+        painter.drawLine(points[0], points[1]); painter.drawLine(points[1], points[2])
+        for point, key in zip(points, ('visible_color', 'active_color', 'occluded_color')):
+            color = owner._to_qcolor(pose[key])
+            painter.setPen(QPen(color, pose['line_width_px']))
+            painter.setBrush(Qt.NoBrush if key == 'occluded_color' else color)
+            painter.drawEllipse(point, pose['point_radius_px'], pose['point_radius_px'])
+        pose_font = QFont(label_font)
+        pose_font.setPixelSize(pose['font_size_px'])
+        painter.setFont(pose_font)
+        painter.setPen(owner._to_qcolor(pose['visible_color']))
+        painter.drawText(QRectF(width + 8, 99, width - 16, 22), Qt.AlignCenter, '1: Точка')
+        box = owner._to_qcolor(prompt['box_color'])
+        painter.setPen(QPen(box, prompt['line_width_px'], Qt.DashLine))
+        fill = QColor(box); fill.setAlpha(prompt['preview_alpha'])
+        painter.setBrush(fill)
+        painter.drawRect(QRectF(2 * width + 12, 32, width - 24, 71))
+        for offset, key in ((.3, 'positive_color'), (.7, 'negative_color')):
+            color = owner._to_qcolor(prompt[key])
+            painter.setPen(QPen(color, prompt['stroke_width_px'], Qt.SolidLine, Qt.RoundCap))
+            painter.setBrush(color)
+            painter.drawEllipse(QPointF(2 * width + width * offset, 68),
+                                prompt['point_radius_px'], prompt['point_radius_px'])
+            if key == 'positive_color':
+                painter.drawLine(QPointF(2 * width + width * .2, 90),
+                                 QPointF(2 * width + width * .4, 95))
+        painter.end()
+
+
 class SettingsWidget(QWidget):
-    """Редактор единого конфига с отдельной палитрой разметки датасета."""
+    """A shared settings draft; save applies, reload discards, reset stays a draft."""
 
     COLOR_LABELS = {
         'annotation': 'Обычная аннотация (без классов)',
@@ -61,6 +132,11 @@ class SettingsWidget(QWidget):
         self._draft_primary = None
         self._draft_colors = {}
         self._draft_palette = []
+        self._draft_display = deepcopy(DISPLAY_DEFAULTS)
+        self.display_spins = {}
+        self.display_color_buttons = {}
+        self.font_combos = {}
+        self._loading = True
         self.color_buttons = {}
         self.palette_buttons = {}
         self.setup_ui()
@@ -71,29 +147,23 @@ class SettingsWidget(QWidget):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(14)
-
         heading = QLabel('Настройки системы')
         heading.setStyleSheet('font-size: 19px; font-weight: 700;')
-        layout.addWidget(heading)
-        hint = QLabel('Настройки сохраняются в общем settings/settings.json и применяются к открытым вкладкам.')
+        root.addWidget(heading)
+        hint = QLabel('Изменения применяются после сохранения.')
+        hint.setToolTip('Общий файл: settings/settings.json. Оформление обновляется на открытых вкладках.')
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        root.addWidget(hint)
+        self.pages = QTabWidget()
+        self.pages.setUsesScrollButtons(True)
+        root.addWidget(self.pages, 1)
+        layout = self._add_page('Интерфейс')
 
         # --- Тема ---
         appearance = QGroupBox('Оформление приложения')
         appearance_layout = QVBoxLayout(appearance)
         theme_row = QHBoxLayout()
         theme_row.addWidget(QLabel('Тема:'))
-        from PyQt5.QtWidgets import (
-            QComboBox,  # локально, чтобы не расширять публичный API
-        )
         self.theme_combo = QComboBox()
         self.theme_combo.addItems(['тёмная', 'светлая'])
         theme_row.addWidget(self.theme_combo, 1)
@@ -106,7 +176,16 @@ class SettingsWidget(QWidget):
         primary_row.addWidget(self.primary_btn)
         primary_row.addStretch()
         appearance_layout.addLayout(primary_row)
+        self._add_font_row(appearance_layout, 'Шрифт интерфейса', 'interface')
+        self._add_display_spin(appearance_layout, 'Размер шрифта интерфейса', 'interface',
+                               'font_size_pt', ' pt', special='Системный')
+        info = QLabel('«Системный» сохраняет исходный шрифт и размер Qt. '
+                      'Размер интерфейса задаётся в пунктах, размеры разметки — в пикселях окна.')
+        info.setWordWrap(True)
+        appearance_layout.addWidget(info)
         layout.addWidget(appearance)
+        layout.addStretch()
+        layout = self._add_page('Аннотации')
 
         # --- Цвета обычных аннотаций и общих элементов управления ---
         general = QGroupBox('Обычные аннотации и общие элементы')
@@ -179,6 +258,9 @@ class SettingsWidget(QWidget):
             LINE_THICKNESS_PX_MAX,
             'Логические пиксели Qt для обычной рамки; выделение рисуется толще.'
         )
+        self._add_font_row(size_layout, 'Шрифт подписей', 'annotation_display')
+        self._add_display_spin(size_layout, 'Радиус маркеров редактирования', 'annotation_display', 'marker_radius_px', ' px')
+        self._add_display_spin(size_layout, 'Непрозрачность подложки подписей', 'annotation_display', 'label_background_alpha', ' / 255')
         size_hint = QLabel(
             'Для старых OpenCV-вкладок прежние функции используют эти значения '
             'как коэффициенты относительно своего базового масштаба.'
@@ -187,19 +269,55 @@ class SettingsWidget(QWidget):
         size_layout.addWidget(size_hint)
         layout.addWidget(size_group)
 
-        # --- Предпросмотр ---
-        preview_group = QGroupBox('Предпросмотр разметки')
-        preview_layout = QVBoxLayout(preview_group)
-        self.preview_box = QLabel('Класс 0  ·  пример подписи')
-        self.preview_box.setAlignment(Qt.AlignCenter)
-        self.preview_box.setMinimumHeight(82)
-        self.preview_box.setWordWrap(True)
-        preview_layout.addWidget(self.preview_box)
-        layout.addWidget(preview_group)
+        layout.addStretch()
+        layout = self._add_page('Поза')
+        pose_group = QGroupBox('Точки и скелет Pose')
+        pose_layout = QVBoxLayout(pose_group)
+        self._add_display_spin(pose_layout, 'Радиус точки', 'pose_display', 'point_radius_px', ' px')
+        self._add_display_spin(pose_layout, 'Толщина связей и контура точек', 'pose_display', 'line_width_px', ' px')
+        self._add_display_spin(pose_layout, 'Размер подписей точек', 'pose_display', 'font_size_px', ' px')
+        self._add_display_colors(pose_layout, 'pose_display', {
+            'visible_color': 'Видимая точка (v=2)', 'occluded_color': 'Скрытая точка (v=1)',
+            'active_color': 'Активная точка', 'link_color': 'Связи скелета'})
+        pose_hint = QLabel('Скрытые точки рисуются без заливки; v=0 не отображается. '
+                           'Шрифт берётся из раздела «Аннотации». Имена, число точек и связи '
+                           'остаются в схеме датасета Pose.')
+        pose_hint.setWordWrap(True)
+        pose_layout.addWidget(pose_hint)
+        layout.addWidget(pose_group)
+        layout.addStretch()
+        layout = self._add_page('SAM и интерактивные методы')
+        prompt_group = QGroupBox('Подсказки SAM и интерактивных методов')
+        prompt_layout = QVBoxLayout(prompt_group)
+        self._add_display_colors(prompt_layout, 'prompt_display', {
+            'positive_color': 'Объект: точки и штрихи', 'negative_color': 'Фон: точки и штрихи',
+            'box_color': 'Область и предварительный результат'})
+        self._add_display_spin(prompt_layout, 'Радиус одиночной точки', 'prompt_display', 'point_radius_px', ' px')
+        self._add_display_spin(prompt_layout, 'Толщина штриха без кисти', 'prompt_display', 'stroke_width_px', ' px')
+        self._add_display_spin(prompt_layout, 'Толщина контура области', 'prompt_display', 'line_width_px', ' px')
+        self._add_display_spin(prompt_layout, 'Непрозрачность предварительной маски', 'prompt_display', 'preview_alpha', ' / 255')
+        prompt_hint = QLabel('Эти параметры меняют только отображение подсказок. '
+                             'Рабочий радиус кисти, выбранная область, точки и параметры модели сохраняются в своих инструментах.')
+        prompt_hint.setWordWrap(True)
+        prompt_layout.addWidget(prompt_hint)
+        layout.addWidget(prompt_group)
+        layout.addStretch()
+
+        # Common draft preview stays visible while switching sections.
+        self.preview_group = QGroupBox('Предпросмотр разметки')
+        self.preview_group.setCheckable(True)
+        self.preview_group.setChecked(True)
+        self.preview_group.setToolTip('Снимите галочку, чтобы освободить место для параметров.')
+        preview_layout = QVBoxLayout(self.preview_group)
+        self.sample_preview = AppearancePreview(self)
+        preview_layout.addWidget(self.sample_preview)
+        self.preview_group.toggled.connect(self.sample_preview.setVisible)
+        root.addWidget(self.preview_group)
         self.font_slider.valueChanged.connect(self._refresh_preview)
         self.thickness_slider.valueChanged.connect(self._refresh_preview)
 
         # --- Навигация ---
+        layout = self._add_page('Навигация')
         navigation = QGroupBox('Горячие клавиши навигации')
         navigation_layout = QGridLayout(navigation)
         navigation_layout.addWidget(QLabel('Предыдущий снимок:'), 0, 0)
@@ -215,16 +333,22 @@ class SettingsWidget(QWidget):
         navigation_layout.addWidget(navigation_help, 2, 0, 1, 2)
         layout.addWidget(navigation)
         layout.addStretch()
-
-        scroll.setWidget(content)
-        root.addWidget(scroll, 1)
+        self.theme_combo.currentIndexChanged.connect(self._refresh_preview)
+        self.nav_prev_edit.textChanged.connect(self._refresh_preview)
+        self.nav_next_edit.textChanged.connect(self._refresh_preview)
 
         footer = QHBoxLayout()
-        reset_btn = QPushButton('Сбросить все настройки')
-        reset_btn.setToolTip('Восстановить и сразу записать все настройки по умолчанию, включая тему и палитру.')
+        reset_btn = QPushButton('По умолчанию')
+        reset_btn.setToolTip('Восстановить черновик. Для записи нажмите «Сохранить изменения».')
         reset_btn.clicked.connect(self.reset_settings)
         footer.addWidget(reset_btn)
+        self.reload_btn = QPushButton('Отменить правки')
+        self.reload_btn.clicked.connect(self.load_current_settings)
+        footer.addWidget(self.reload_btn)
         footer.addStretch()
+        self.status_label = QLabel('')
+        self.status_label.setWordWrap(True)
+        footer.addWidget(self.status_label, 1)
         self.data_controls = DataControlsWidget(())
         save_btn = self.data_controls.add_output("settings", callback=self.save_settings)
         save_btn.setToolTip('Записать параметры в settings/settings.json и применить к открытым вкладкам.')
@@ -234,6 +358,66 @@ class SettingsWidget(QWidget):
         root.addLayout(footer)
         self.data_controls.setProperty("headerMounted", True)
         self.data_controls.collect_file_actions(self)
+
+    def _add_page(self, title):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(12)
+        scroll.setWidget(content)
+        self.pages.addTab(scroll, title)
+        return layout
+
+    def _add_font_row(self, layout, title, section):
+        row = QHBoxLayout()
+        row.addWidget(QLabel(title))
+        combo = QComboBox()
+        combo.addItem('Системный шрифт', '')
+        for family in QFontDatabase().families():
+            combo.addItem(family, family)
+        combo.currentIndexChanged.connect(lambda _: self._display_changed(section, 'font_family', combo.currentData()))
+        row.addWidget(combo, 1)
+        self.font_combos[section] = combo
+        layout.addLayout(row)
+
+    def _add_display_spin(self, layout, title, section, key, suffix, special=None):
+        row = QHBoxLayout()
+        label = QLabel(title)
+        label.setWordWrap(True)
+        row.addWidget(label, 1)
+        spin = QSpinBox()
+        spin.setRange(*DISPLAY_INT_RANGES[section][key])
+        spin.setSuffix(suffix)
+        if special:
+            spin.setSpecialValueText(special)
+        spin.valueChanged.connect(lambda value: self._display_changed(section, key, value))
+        self.display_spins[section, key] = spin
+        row.addWidget(spin)
+        layout.addLayout(row)
+
+    def _add_display_colors(self, layout, section, labels):
+        for key, title in labels.items():
+            row = QHBoxLayout()
+            row.addWidget(QLabel(title), 1)
+            button = QPushButton()
+            button.clicked.connect(lambda checked=False, s=section, k=key, t=title: self._edit_display_color(s, k, t))
+            self.display_color_buttons[section, key] = button
+            row.addWidget(button)
+            layout.addLayout(row)
+
+    def _display_changed(self, section, key, value):
+        self._draft_display[section][key] = value
+        self._refresh_preview()
+
+    def _edit_display_color(self, section, key, title):
+        chosen = self._choose_color(self._draft_display[section][key], title)
+        if chosen is not None:
+            self._draft_display[section][key] = chosen
+            self._paint_swatch(self.display_color_buttons[section, key], chosen)
+            self._refresh_preview()
 
     @staticmethod
     def _add_slider_row(layout, title, lo, hi, tooltip):
@@ -350,39 +534,49 @@ class SettingsWidget(QWidget):
         self._rebuild_palette_grid()
 
     def _refresh_preview(self, *_):
-        if not self._draft_palette:
+        if not hasattr(self, 'sample_preview'):
             return
-        frame = self._to_qcolor(self._draft_palette[0]).name()
-        label_color = self._to_qcolor(
-            self._draft_colors.get('label_text', settings.get_color('label_text'))
-        ).name()
-        size = self.font_slider.value()
-        width = self.thickness_slider.value()
-        self.preview_box.setStyleSheet(
-            'QLabel { border: %dpx solid %s; border-radius: 9px; '
-            'font-size: %dpx; font-weight: 600; color: %s; padding: 12px; }'
-            % (width, frame, size, label_color)
-        )
+        self.sample_preview.update()
+        if not self._loading and hasattr(self, 'status_label'):
+            self.status_label.setText('Есть изменения.')
 
-    def load_current_settings(self):
+    def load_current_settings(self, *_args, data=None):
         """Данные с диска не изменяются до нажатия «Сохранить»."""
-        curr = settings.current
-        self._draft_primary = list(settings.get_primary_color())
+        self._loading = True
+        curr = settings.current if data is None else data
+        self._draft_primary = list(curr['primary_color'])
         self._draft_colors = {
-            name: list(settings.get_color(name)) for name in self.COLOR_LABELS
+            name: list(curr['colors'].get(name, settings.defaults['colors'][name])) for name in self.COLOR_LABELS
         }
-        self._draft_palette = settings.get_dataset_class_palette()
+        self._draft_palette = deepcopy(curr['dataset_class_palette'])
+        self._draft_display = {
+            section: {**deepcopy(defaults), **deepcopy(curr.get(section, {}))}
+            for section, defaults in DISPLAY_DEFAULTS.items()
+        }
+        for (section, key), spin in self.display_spins.items():
+            spin.setValue(self._draft_display[section][key])
+        for (section, key), button in self.display_color_buttons.items():
+            self._paint_swatch(button, self._draft_display[section][key])
+        for section, combo in self.font_combos.items():
+            family = self._draft_display[section]['font_family']
+            index = combo.findData(family)
+            if index < 0:
+                combo.addItem(family + ' (недоступен на этом компьютере)', family)
+                index = combo.count() - 1
+            combo.setCurrentIndex(index)
         self.theme_combo.setCurrentText('тёмная' if curr.get('theme', 'dark') == 'dark' else 'светлая')
         self._paint_swatch(self.primary_btn, list(reversed(self._draft_primary)))
         for name, button in self.color_buttons.items():
             self._paint_swatch(button, self._draft_colors[name])
-        self.font_spin.setValue(settings.get_font_size_px())
-        self.thickness_spin.setValue(settings.get_line_thickness_px())
+        self.font_spin.setValue(curr['font_size_px'])
+        self.thickness_spin.setValue(curr['line_thickness_px'])
         nav = curr.get('navigation_shortcuts', {}) or {}
         self.nav_prev_edit.setText(str(nav.get('prev', 'Num+4')))
         self.nav_next_edit.setText(str(nav.get('next', 'Num+6')))
         self._rebuild_palette_grid()
         self._refresh_preview()
+        self._loading = False
+        self.status_label.setText('Без изменений.')
 
     def on_primary_color_clicked(self):
         bgr = list(reversed(self._draft_primary))
@@ -390,6 +584,7 @@ class SettingsWidget(QWidget):
         if chosen is not None:
             self._draft_primary = list(reversed(chosen))
             self._paint_swatch(self.primary_btn, chosen)
+            self._refresh_preview()
 
     def on_color_clicked(self):
         button = self.sender()
@@ -403,13 +598,11 @@ class SettingsWidget(QWidget):
             self._refresh_preview()
 
     def reset_settings(self):
-        settings.save(deepcopy(settings.defaults))
-        self.load_current_settings()
-        apply_theme(QApplication.instance())
-        QMessageBox.information(self, 'Настройки', 'Значения по умолчанию восстановлены.')
+        self.load_current_settings(data=deepcopy(settings.defaults))
+        self.status_label.setText('Сброшен черновик.')
 
     def save_settings(self):
-        # Сохраняем все неизвестные дополнительные поля конфига.
+        # Retain all supported sections, including those not edited here.
         new_settings = deepcopy(settings.current)
         new_settings['theme'] = 'dark' if self.theme_combo.currentText() == 'тёмная' else 'light'
         new_settings['primary_color'] = list(self._draft_primary)  # RGB, как раньше
@@ -419,6 +612,7 @@ class SettingsWidget(QWidget):
         new_settings['dataset_class_palette'] = deepcopy(self._draft_palette)  # BGR
         new_settings['font_size_px'] = int(self.font_spin.value())
         new_settings['line_thickness_px'] = int(self.thickness_spin.value())
+        new_settings.update(deepcopy(self._draft_display))
         nav = dict(new_settings.get('navigation_shortcuts', {}) or {})
         nav.update({
             'prev': self.nav_prev_edit.text().strip() or 'Num+4',
@@ -429,4 +623,4 @@ class SettingsWidget(QWidget):
             QMessageBox.critical(self, 'Настройки', 'Не удалось сохранить настройки. Проверьте путь и параметры файла.')
             return
         apply_theme(QApplication.instance())
-        QMessageBox.information(self, 'Настройки', 'Настройки сохранены.')
+        self.status_label.setText('Сохранено.')

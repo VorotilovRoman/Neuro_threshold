@@ -1,0 +1,143 @@
+"""Small settings roundtrips and real Qt rendering, without models or datasets."""
+from copy import deepcopy
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from runtime_test_support import ROOT, run_process
+from utils_new.configuration.settings_store import (
+    DISPLAY_DEFAULTS, load_settings, save_settings,
+)
+
+
+class DisplaySettingsTests(unittest.TestCase):
+    def test_existing_settings_receive_display_defaults_and_invalid_saves_are_atomic(self):
+        previous = dict(schema_version=1, font_size_px=26, line_thickness_px=6,
+                        colors={'annotation': [1, 2, 3]})
+        defaults = {**deepcopy(previous), **deepcopy(DISPLAY_DEFAULTS)}
+        with TemporaryDirectory() as directory:
+            path = Path(directory)/'settings.json'
+            import json
+            path.write_text(json.dumps(previous), encoding='utf-8')
+            loaded = load_settings(path, defaults)
+            self.assertEqual(loaded['font_size_px'], 26)
+            self.assertEqual(loaded['line_thickness_px'], 6)
+            for section, values in DISPLAY_DEFAULTS.items():
+                self.assertEqual(loaded[section], values)
+            save_settings(path, loaded, defaults)
+            before = path.read_bytes()
+            for section, key, value in (
+                ('pose_display', 'point_radius_px', True),
+                ('pose_display', 'visible_color', [255, -1, 0]),
+                ('prompt_display', 'preview_alpha', 256),
+                ('interface', 'font_size_pt', -1),
+                ('annotation_display', 'font_family', []),
+            ):
+                invalid = deepcopy(loaded)
+                invalid[section][key] = value
+                with self.assertRaises(ValueError):
+                    save_settings(path, invalid, defaults)
+                self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(load_settings(path, defaults), loaded)
+
+    def test_drafts_apply_live_to_pose_prompts_and_fonts_without_changing_data(self):
+        code = r'''
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import numpy as np
+from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtGui import QImage, QPainter
+from PyQt5.QtWidgets import QApplication
+from ui.settings_service import settings, apply_theme
+from ui.settings_ui import SettingsWidget
+from ui.image_view import SmartGraphicsViewNew
+from ui.task_annotations import PoseGraphicsView
+from ui.segmentation.prompt_view import PromptInputView
+from utils_new.annotations.model import Annotation, PoseAnnotation, PoseSchema
+from utils_new.annotations.geometry import rectangle_points
+app=QApplication([])
+apply_theme(app)
+original_font=app.font()
+plain=SmartGraphicsViewNew();pose=PoseGraphicsView();prompt=PromptInputView()
+for view in (plain,pose,prompt):view.set_annotations([],160,100)
+plain.set_display_style(label_mode='all')
+plain.set_annotation_visibility(show_frames=False,show_labels=False,fill_white=True,fill_color='#123456')
+pose.schema=PoseSchema(('a','b','c'),((0,1),))
+points=np.array([[30,30,2],[70,30,2],[110,30,1]],float)
+pose.pose_data=[PoseAnnotation(Annotation('detect',0,rectangle_points(10,10,140,80)),points)]
+pose.selected_index=0;pose.active_point=0;pose.show_names=False
+prompt.region_percent=None;prompt.prompt_box=(10,10,150,90)
+prompt.prompt_points=[(40,40),(90,40)];prompt.prompt_labels=[1,0]
+prompt.prompt_strokes=[{'label':1,'radius':0,'points':[(40,40)]},
+                       {'label':0,'radius':0,'points':[(90,40)]}]
+saved_points=deepcopy(prompt.prompt_points)
+def rendered(view):
+    image=QImage(160,100,QImage.Format_RGB32);image.fill(Qt.black)
+    painter=QPainter(image)
+    try:view.drawForeground(painter,QRectF(0,0,160,100))
+    finally:painter.end()
+    return image
+assert rendered(pose).pixelColor(50,30).name()=='#00bcd4'
+assert rendered(pose).pixelColor(30,30).name()=='#ff5252'
+assert rendered(pose).pixelColor(110,30).name()=='#000000'  # Occluded point stays hollow.
+assert rendered(prompt).pixelColor(40,40).name()=='#26d84b'
+with tempfile.TemporaryDirectory() as directory:
+    settings.settings_file=str(Path(directory)/'settings.json');assert settings.save()
+    before=Path(settings.settings_file).read_bytes();current=deepcopy(settings.current)
+    editor=SettingsWidget();editor.resize(960,740);editor.show();app.processEvents()
+    assert editor.pages.count()==5
+    for index in range(editor.pages.count()):
+        editor.pages.setCurrentIndex(index);app.processEvents()
+        assert editor.width()<=960,editor.width()
+    editor.display_spins['pose_display','point_radius_px'].setValue(9)
+    editor.display_spins['prompt_display','point_radius_px'].setValue(8)
+    editor.display_spins['annotation_display','marker_radius_px'].setValue(10)
+    editor.display_spins['annotation_display','label_background_alpha'].setValue(77)
+    editor.display_spins['interface','font_size_pt'].setValue(17)
+    family=editor.font_combos['annotation_display'].itemData(1)
+    editor.font_combos['annotation_display'].setCurrentIndex(1)
+    editor._draft_display['pose_display']['link_color']=[30,20,10]
+    editor._draft_display['prompt_display']['positive_color']=[60,50,40]
+    assert Path(settings.settings_file).read_bytes()==before
+    assert settings.current==current and plain.DRAW_DETECT_POINT_PX==5
+    editor.save_settings();app.processEvents()
+    assert plain.DRAW_DETECT_POINT_PX==10 and plain.HIT_POINT_PX>=10
+    assert plain.display_style.label_background_alpha==77
+    assert plain.display_style.font_family==family
+    assert not plain.display_style.show_frames and not plain.display_style.show_labels
+    assert plain.display_style.fill_white and plain.display_style.fill_color=='#123456'
+    assert plain.display_style.label_mode=='all'
+    assert app.font().pointSize()==17
+    assert settings.load()==settings.current
+    assert rendered(pose).pixelColor(50,30).name()=='#0a141e'
+    assert rendered(prompt).pixelColor(40,40).name()=='#28323c'
+    np.testing.assert_array_equal(pose.pose_data[0].keypoints,points)
+    assert prompt.prompt_points==saved_points and prompt.prompt_box==(10,10,150,90)
+    persisted=Path(settings.settings_file).read_bytes()
+    editor.display_spins['pose_display','point_radius_px'].setValue(3)
+    editor.reload_btn.click()
+    assert editor.display_spins['pose_display','point_radius_px'].value()==9
+    editor.reset_settings()
+    assert Path(settings.settings_file).read_bytes()==persisted
+    assert settings.get_display('pose_display')['point_radius_px']==9
+    assert editor.display_spins['pose_display','point_radius_px'].value()==4
+    editor.save_settings();app.processEvents()
+    assert plain.DRAW_DETECT_POINT_PX==5
+    assert app.font().family()==original_font.family() and app.font().pointSize()==original_font.pointSize()
+    assert rendered(pose).pixelColor(50,30).name()=='#00bcd4'
+    assert rendered(prompt).pixelColor(40,40).name()=='#26d84b'
+    settings.current['interface']['font_size_pt']=24;apply_theme(app)
+    editor.resize(900,600);app.processEvents()
+    assert editor.width()==900
+    editor.preview_group.setChecked(False);app.processEvents()
+    assert not editor.sample_preview.isVisible()
+    editor.close()
+for view in (plain,pose,prompt):view.close()
+'''
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
+                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                            text=True, capture_output=True, timeout=25)
+        self.assertEqual(value.returncode, 0, value.stdout+value.stderr)

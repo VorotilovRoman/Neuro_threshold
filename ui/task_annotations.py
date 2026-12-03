@@ -41,6 +41,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.image_view import SmartGraphicsViewNew
+from ui.settings_service import settings
 from ui.image_conversion import numpy_to_qpixmap
 from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.log_widget import LogWidget
@@ -100,7 +101,8 @@ class PoseGraphicsView(SmartGraphicsViewNew):
                 if v > 0
             ]
             hit = min(hits, default=(float("inf"), 0))
-            self._placing = hit[0] > 10 * self._scene_per_px()
+            radius = settings.get_display('pose_display')['point_radius_px']
+            self._placing = hit[0] > max(10, radius + 3) * self._scene_per_px()
             self._drag_point = self.active_point if self._placing else hit[1]
             self.point_started.emit()
             self.point_moved.emit(self._drag_point, pos.x(), pos.y(), False)
@@ -141,11 +143,19 @@ class PoseGraphicsView(SmartGraphicsViewNew):
         if self.schema is None:
             return
         scale = self._scene_per_px()
-        r = 4 * scale
+        options = settings.get_display('pose_display')
+        r = options['point_radius_px'] * scale
+        painter.save()
+        try:
+            self._draw_pose_layer(painter, scale, r, options)
+        finally:
+            painter.restore()
+
+    def _draw_pose_layer(self, painter, scale, r, options):
         for obj, pose in enumerate(self.pose_data):
-            pen = QPen(QColor("#00bcd4"))
+            pen = QPen(self._color_from_bgr(options['link_color']))
             pen.setCosmetic(True)
-            pen.setWidth(2)
+            pen.setWidth(options['line_width_px'])
             painter.setPen(pen)
             if self.show_links:
                 for a, b in self.schema.edges:
@@ -158,14 +168,14 @@ class PoseGraphicsView(SmartGraphicsViewNew):
             for i, (x, y, v) in enumerate(pose.keypoints):
                 if not v:
                     continue
-                color = QColor(
-                    "#ff5252"
+                color = self._color_from_bgr(
+                    options['active_color']
                     if obj == self.selected_index and i == self.active_point
-                    else "#ffc107" if v == 1 else "#00bcd4"
+                    else options['occluded_color'] if v == 1 else options['visible_color']
                 )
                 pen = QPen(color)
                 pen.setCosmetic(True)
-                pen.setWidth(2)
+                pen.setWidth(options['line_width_px'])
                 painter.setPen(pen)
                 painter.setBrush(QBrush(color) if v == 2 else QBrush(Qt.NoBrush))
                 from PyQt5.QtCore import QRectF, QPointF
@@ -173,7 +183,9 @@ class PoseGraphicsView(SmartGraphicsViewNew):
                 painter.drawEllipse(QRectF(x - r, y - r, 2 * r, 2 * r))
                 if self.show_names:
                     font = painter.font()
-                    font.setPixelSize(max(1, round(11 * scale)))
+                    if self.display_style.font_family:
+                        font.setFamily(self.display_style.font_family)
+                    font.setPixelSize(max(1, round(options['font_size_px'] * scale)))
                     painter.setFont(font)
                     painter.drawText(
                         QPointF(x + r, y - r), f"{i+1}: {self.schema.names[i]}"

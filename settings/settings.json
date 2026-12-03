@@ -90,5 +90,60 @@
     "navigation_shortcuts": {
         "prev": "Left",
         "next": "Right"
+    },
+    "interface": {
+        "font_family": "",
+        "font_size_pt": 0
+    },
+    "annotation_display": {
+        "font_family": "",
+        "marker_radius_px": 5,
+        "label_background_alpha": 160
+    },
+    "pose_display": {
+        "point_radius_px": 4,
+        "line_width_px": 2,
+        "font_size_px": 11,
+        "visible_color": [
+            212,
+            188,
+            0
+        ],
+        "occluded_color": [
+            7,
+            193,
+            255
+        ],
+        "active_color": [
+            82,
+            82,
+            255
+        ],
+        "link_color": [
+            212,
+            188,
+            0
+        ]
+    },
+    "prompt_display": {
+        "positive_color": [
+            75,
+            216,
+            38
+        ],
+        "negative_color": [
+            88,
+            72,
+            255
+        ],
+        "box_color": [
+            255,
+            200,
+            0
+        ],
+        "point_radius_px": 5,
+        "stroke_width_px": 3,
+        "line_width_px": 2,
+        "preview_alpha": 50
     }
 }

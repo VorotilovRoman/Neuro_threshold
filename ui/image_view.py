@@ -56,6 +56,7 @@ class AnnotationDisplayStyle:
     preview_line_width_px: float = 1.25
     handle_outline_width_px: float = 1.0
     font_size_px: int = 11
+    font_family: str = ''
     label_padding_px: float = 2.0
     label_gap_px: float = 3.0
     label_background_alpha: int = 160
@@ -426,12 +427,21 @@ class SmartGraphicsViewNew(QGraphicsView):
         """
         line_px = float(settings.get_line_thickness_px())
         font_px = int(settings.get_font_size_px())
+        options = settings.get_display('annotation_display')
+        factor = options['marker_radius_px'] / 5.0
+        for name in ('DRAW_DETECT_POINT_PX', 'DRAW_SEGMENT_POINT_PX', 'DRAW_OBB_CORNER_PX',
+                     'DRAW_OBB_EDGE_PX', 'DRAW_OBB_ROTATE_PX', 'HIT_POINT_PX',
+                     'HIT_OBB_CORNER_PX', 'HIT_OBB_EDGE_PX', 'HIT_OBB_ROTATE_PX'):
+            base = getattr(SmartGraphicsViewNew, name)
+            setattr(self, name, base * (max(1.0, factor) if name.startswith('HIT_') else factor))
         self.set_display_style(
             line_width_px=line_px,
             selected_line_width_px=max(1.5, line_px * 1.8),
             preview_line_width_px=max(1.0, line_px * 1.25),
             handle_outline_width_px=max(1.0, min(2.0, line_px)),
             font_size_px=font_px,
+            font_family=options['font_family'],
+            label_background_alpha=options['label_background_alpha'],
             use_class_colors=True,
         )
 
@@ -2170,6 +2180,8 @@ class SmartGraphicsViewNew(QGraphicsView):
         style = self.display_style
         spx = self._scene_per_px()
         font = QFont()
+        if style.font_family:
+            font.setFamily(style.font_family)
         font.setPixelSize(style.font_size_px)
         fm = QFontMetricsF(font)
         padding = max(0.0, style.label_padding_px)

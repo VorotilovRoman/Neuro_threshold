@@ -8,6 +8,7 @@ import math
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainterPath, QPen, QPolygonF
 from ui.image_view import SmartGraphicsViewNew
+from ui.settings_service import settings
 from utils_new.annotations.adapters import from_legacy
 from utils_new.annotations.model import ImageSize
 
@@ -208,10 +209,14 @@ class PromptInputView(SmartGraphicsViewNew):
             return
         painter.save()
         try:
-            pen = QPen(QColor('#00c8ff'), 2, Qt.DashLine)
+            options = settings.get_display('prompt_display')
+            box_color = self._color_from_bgr(options['box_color'])
+            pen = QPen(box_color, options['line_width_px'], Qt.DashLine)
             pen.setCosmetic(True)
             painter.setPen(pen)
-            painter.setBrush(QColor(0, 200, 255, 50))
+            fill = QColor(box_color)
+            fill.setAlpha(options['preview_alpha'])
+            painter.setBrush(fill)
             if self.img_width > 0 and self.img_height > 0:
                 size = ImageSize(self.img_width, self.img_height)
                 for ann in self.prompt_preview:
@@ -224,16 +229,17 @@ class PromptInputView(SmartGraphicsViewNew):
                 painter.drawRect(QRectF(x1, y1, x2 - x1, y2 - y1))
             zoom = max(abs(self.transform().m11()), 1e-6)
             for stroke in self.prompt_strokes:
-                color = QColor('#26d84b' if stroke['label'] else '#ff4858')
+                color = self._color_from_bgr(options['positive_color'] if stroke['label'] else options['negative_color'])
                 points, radius = stroke['points'], stroke['radius']
                 if not points:
                     continue
-                pen = QPen(color, 2 * radius + 1 if radius else 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+                pen = QPen(color, 2 * radius + 1 if radius else options['stroke_width_px'], Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
                 pen.setCosmetic(not bool(radius))
                 painter.setPen(pen)
                 painter.setBrush(color)
                 if len(points) == 1:
-                    painter.drawEllipse(QPointF(*points[0]), radius or 5 / zoom, radius or 5 / zoom)
+                    visual_radius = radius or options['point_radius_px'] / zoom
+                    painter.drawEllipse(QPointF(*points[0]), visual_radius, visual_radius)
                 else:
                     painter.setBrush(Qt.NoBrush)
                     path = QPainterPath(QPointF(*points[0]))
