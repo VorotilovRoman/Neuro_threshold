@@ -157,7 +157,7 @@ def summarize_inspection(pairs, rows, dataset_type, validation_cache):
 class PairInspectionJob:
     """File-by-file validation/statistics snapshot; never retain decoded images."""
 
-    def __init__(self, pairs, dataset_type=0, input_format="auto", include_empty=True):
+    def __init__(self, pairs, dataset_type=0, input_format="auto", include_empty=True, previous=None):
         self.pairs = list(pairs)
         self.dataset_type, self.input_format = dataset_type, input_format
         self.include_empty = include_empty
@@ -165,12 +165,22 @@ class PairInspectionJob:
         self.progress = lambda *_: None
         self.log = lambda *_: None
         self.partial = lambda *_: None
+        # Snapshot on task creation: the GUI validator may update its own maps
+        # while this job runs. Values contain metadata only, never image arrays.
+        self.previous = {name: dict((previous or {}).get(name, {}))
+                         for name in ('validation_cache', 'validation_details', 'image_cache')}
 
     def cancel(self):
         self.cancelled = True
 
     def run(self):
         validator = PairValidator(self.dataset_type, self.input_format)
+        keys = {(validator.dataset_type, validator.input_format, pair[0], pair[1] if len(pair)>1 else None)
+                for pair in self.pairs}
+        paths = {pair[0] for pair in self.pairs}
+        validator._cache = {key: value for key, value in self.previous.get('validation_cache', {}).items() if key in keys}
+        validator.details = dict(self.previous.get('validation_details', {}))
+        validator._image_cache = {path: value for path, value in self.previous.get('image_cache', {}).items() if path in paths}
         rows = []
         from utils_new.dataset.streaming import ResultBatches
         batches = ResultBatches(self.partial, len(self.pairs))
@@ -199,4 +209,6 @@ class PairInspectionJob:
         batches.flush()
         if self.cancelled:
             return {"cancelled": True}
-        return summarize_inspection(self.pairs, rows, self.dataset_type, validator._cache)
+        result = summarize_inspection(self.pairs, rows, self.dataset_type, validator._cache)
+        result.update(validation_details=validator.details, image_cache=validator._image_cache)
+        return result

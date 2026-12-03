@@ -368,6 +368,13 @@ class DataControlsWidget(DatasetSourceWidget):
                 view.installEventFilter(self)
         self._sync_bindings()
 
+    def add_file_action(self, caption, callback, *, tooltip='', enabled_when=None):
+        """Add an auxiliary input action to the existing Files menu."""
+        self._bindings.append(dict(role='input', caption=caption, callback=callback,
+                                   tooltip=tooltip, enabled=enabled_when or (lambda: True),
+                                   context=self, scope=self))
+        self._schedule_sync()
+
     def _bind_button(self, button, scope, context, caption=None):
         if button.property('topFileActionBound'): return
         button.setProperty('topFileActionBound', True)
@@ -397,7 +404,7 @@ class DataControlsWidget(DatasetSourceWidget):
             else:
                 action = target.addAction(item['caption'])
                 action.setEnabled(self._binding_enabled(item))
-                action.setToolTip(button.toolTip() if button is not None else 'Сохранить выбранное окно. Исходные данные не изменяются.')
+                action.setToolTip(button.toolTip() if button is not None else item.get('tooltip', 'Сохранить выбранное окно. Исходные данные не изменяются.'))
                 if self._binding_loaded(item):
                     action.setCheckable(True)
                     action.setChecked(True)

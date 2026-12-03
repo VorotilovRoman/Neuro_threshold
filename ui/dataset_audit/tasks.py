@@ -19,6 +19,7 @@ class ScanController(QObject):
         self.owner = owner
         self.worker = None
         self.kind = None
+        self.quality_rows = {}
 
     def cancel(self):
         if self.worker:
@@ -76,7 +77,8 @@ class ScanController(QObject):
                 input_format=owner.input_format,
                 grid_size=owner.heatmap_grid_spin.value(),
             )
-            self.worker = ScanWorker(kind, pairs, options)
+            self.worker = ScanWorker(job=ScanJob(kind, pairs, options,
+                quality_rows=self.quality_rows, object_cache=getattr(owner, '_analysis_objects_cache', {})))
             self.worker.revision = owner._dataset_revision
             self.kind = kind
             self.worker.log_signal.connect(owner.log)
@@ -142,6 +144,10 @@ class ScanController(QObject):
             for key, value in results.items():
                 if key.startswith("_"):
                     continue
+                if key == 'quality':
+                    self.quality_rows = {row['path']: row for row in value.get('rows', [])}
+                if key == 'heatmap' and '_object_cache' in value:
+                    self.owner._analysis_objects_cache = value.pop('_object_cache')
                 getattr(self.owner, "present_" + key)(value)
             self.owner.analysis_status.setText(
                 "Проверка завершена. Откройте результаты и проверьте кандидатов перед экспортом."

@@ -19,6 +19,15 @@ _pillow_lock = threading.RLock()
 _decode_lock = threading.RLock()
 
 
+def file_stat_signature(path):
+    """Cheap session-cache revision; full recheck can bypass metadata reuse."""
+    try:
+        stat = Path(path).stat()
+        return stat.st_mtime_ns, stat.st_size
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def open_pillow_image(path):
     from PIL import Image
 

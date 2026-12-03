@@ -220,6 +220,11 @@ class DatasetLoaderMixin:
     def _dataset_task_manager(self):
         from ui.dataset_loading import dataset_tasks
         tasks = dataset_tasks(self)
+        if not getattr(self, '_recheck_action_added', False) and hasattr(self, 'dataset_source'):
+            self._recheck_action_added = True
+            self.dataset_source.add_file_action('Перепроверить датасет полностью', self.recheck_dataset,
+                tooltip='Повторно прочитать снимки и разметку загруженного списка без кеша сеанса. Для поиска новых файлов загрузите источник заново.',
+                enabled_when=self._can_recheck_dataset)
         if not getattr(self, '_dataset_tasks_connected', False):
             tasks.settled.connect(self._on_dataset_task_settled)
             self._dataset_tasks_connected = True
@@ -326,6 +331,9 @@ class DatasetLoaderMixin:
         source_label="",
         source_yaml=None,
     ):
+        self._analysis_objects_cache = {}
+        if hasattr(self, 'scans'):
+            self.scans.quality_rows = {}
         self._source_yaml_path = source_yaml
         self.dataset_type, self.input_format = input_type, input_format
         self.validator.set_dataset_type(input_type)
@@ -352,7 +360,33 @@ class DatasetLoaderMixin:
         self.log(f'Список загружен: {len(self.pairs)} снимков. {source_label}. Проверки выполняются в фоне.')
         self._start_pair_inspection()
 
-    def _start_pair_inspection(self):
+    def _can_recheck_dataset(self):
+        if not self.pairs or getattr(self, '_loading_source', False):
+            return False
+        if hasattr(self, '_dataset_tasks') and self._dataset_tasks.busy():
+            return False
+        for name in ('worker', 'generator_thread'):
+            worker = getattr(self, name, None)
+            if worker is not None and worker.isRunning():
+                return False
+        return not (hasattr(self, '_is_running') and self._is_running())
+
+    def recheck_dataset(self):
+        if not self._can_recheck_dataset():
+            return
+        self.validator.clear_cache()
+        self._analysis_objects_cache = {}
+        from utils_new.dataset_audit.analysis import clear_brightness_cache
+        clear_brightness_cache([pair[0] for pair in self.pairs])
+        if hasattr(self, 'scans'):
+            self.scans.quality_rows = {}
+        if hasattr(self, '_invalidate_analysis_results'):
+            self._invalidate_analysis_results()
+        self.log('Полная перепроверка загруженного списка: кеш сеанса не используется.')
+        self._start_pair_inspection(force=True)
+
+    def _start_pair_inspection(self, *, force=False):
+        previous = None if force else getattr(self, '_inspection_result', None)
         self._inspection_result = None
         self._inspection_partial = None
         self._inspection_display_pending = False
@@ -374,6 +408,8 @@ class DatasetLoaderMixin:
             self._inspection_result = result
             self._pair_display_cache = {tuple(pair): info for pair, info in zip(result['pairs'], result['rows'])}
             self.validator._cache = result['validation_cache']
+            self.validator.details = result.get('validation_details', {})
+            self.validator._image_cache = result.get('image_cache', {})
             self.color_type_stats = result['colors']
             self.bit_type_stats = result['bits']
             self.annotation_types_stats = result['types']
@@ -387,7 +423,7 @@ class DatasetLoaderMixin:
             self._finish_inspection_display()
             self._after_loading_state_changed()
         worker = tasks.start('inspect', PairInspectionJob, list(self.pairs), self.dataset_type, self.input_format,
-                    self._is_include_empty(), label='Проверка пар, классы и свойства снимков…', finished=inspected,
+                    self._is_include_empty(), previous, label='Проверка пар, классы и свойства снимков…', finished=inspected,
                     partial=self._receive_pair_inspection)
         if worker is not None and hasattr(self, 'dataset_summary'):
             def progress(done, total):

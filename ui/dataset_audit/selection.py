@@ -86,6 +86,7 @@ class DatasetSelectionController:
         self.btn_export_filtered.setEnabled(False)
         dataset_tasks(self).start('filters', DatasetFilterJob, list(self.pairs), self.dataset_type,
             self.input_format, included_class_ids, total_classes, params, include_empty,
+            getattr(self, '_analysis_objects_cache', {}),
             label='Фильтрация и расчёт статистики…', finished=self._filters_finished)
 
     def _filters_finished(self, result, *, cached=False, render=True):
@@ -94,6 +95,8 @@ class DatasetSelectionController:
         self.progress_bar.setVisible(False)
         if result.get('cancelled'):
             return
+        if not result.get('error') and '_object_cache' in result:
+            self._analysis_objects_cache = result.pop('_object_cache')
         self._filters_applied = True
         self._filter_result_cache = result if not result.get("error") else None
         self._pair_class_cache = result.get('dominant_classes', {})
@@ -437,6 +440,9 @@ class DatasetSelectionController:
         self._pair_class_cache = {p: cls for p, cls in self._pair_class_cache.items() if p[0] not in removed}
         self.validator._cache = {k: v for k, v in self.validator._cache.items() if k[2] not in removed}
         self.validator.details = {k: v for k, v in self.validator.details.items() if k[0] not in removed}
+        self.validator._image_cache = {path: value for path, value in self.validator._image_cache.items() if path not in removed}
+        self._analysis_objects_cache = {key: value for key, value in getattr(self, '_analysis_objects_cache', {}).items() if key[2][0] not in removed}
+        self.scans.quality_rows = {path: value for path, value in self.scans.quality_rows.items() if path not in removed}
         inspection = inspection_without_images(getattr(self, '_inspection_result', None), removed, self.dataset_type)
         if inspection is not None:
             self._inspection_result = inspection

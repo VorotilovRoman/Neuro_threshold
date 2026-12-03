@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from utils_new.annotations import ImageSize
-from utils_new.import_export.images import _read_with_fallback, read_mask_with_fallback
+from utils_new.import_export.images import _read_with_fallback, read_mask_with_fallback, file_stat_signature
 from utils_new.images.processing import ImageStats
 from utils_new.import_export.yolo_labels import read_yolo_labels, decode_yolo_row
 
@@ -47,6 +47,7 @@ class PairValidator:
         )
         self._cache = {}
         self.details = {}
+        self._image_cache = {}
 
     def set_dataset_type(self, dataset_type):
         self.dataset_type = dataset_type
@@ -61,6 +62,7 @@ class PairValidator:
     def clear_cache(self):
         self._cache.clear()
         self.details.clear()
+        self._image_cache.clear()
 
     def validate_full(self, pair):
         key = (
@@ -70,14 +72,7 @@ class PairValidator:
             pair[1] if len(pair) > 1 else None,
         )
 
-        def signature(path):
-            try:
-                stat = os.stat(path)
-                return stat.st_mtime_ns, stat.st_size
-            except (OSError, TypeError):
-                return None
-
-        versions = signature(pair[0]), signature(pair[1] if len(pair) > 1 else None)
+        versions = file_stat_signature(pair[0]), file_stat_signature(pair[1] if len(pair) > 1 else None)
         if key in self._cache and self._cache[key][0] == versions:
             return self._cache[key][1]
         self.details[tuple(pair[:2])] = {}
@@ -90,8 +85,7 @@ class PairValidator:
         return ok, err
 
     def validate_all(self, pairs, progress_cb=None):
-        self._cache.clear()
-        self.details.clear()
+        self.clear_cache()
         total = len(pairs)
         if total == 0:
             return 0, 0
@@ -124,16 +118,23 @@ class PairValidator:
         if not os.path.exists(img_path):
             return False, "Image file not found", "unknown", "unknown"
         try:
-            img = _read_with_fallback(str(img_path), cv2.IMREAD_UNCHANGED)
-            if img is None:
-                return False, "Cannot decode image", "unknown", "unknown"
-            img_h, img_w = img.shape[:2]
-            if img_h == 0 or img_w == 0:
-                return False, "Zero-size image", "unknown", "unknown"
+            revision = file_stat_signature(img_path)
+            cached = self._image_cache.get(img_path)
+            if revision is not None and cached is not None and cached[0] == revision:
+                img_w, img_h, color_type, bit_type = cached[1]
+            else:
+                img = _read_with_fallback(str(img_path), cv2.IMREAD_UNCHANGED)
+                if img is None:
+                    return False, "Cannot decode image", "unknown", "unknown"
+                img_h, img_w = img.shape[:2]
+                if img_h == 0 or img_w == 0:
+                    return False, "Zero-size image", "unknown", "unknown"
+                color_type = ImageStats.detect_color_type(img)
+                bit_type = ImageStats.detect_bit_type(img, img_path)
+                if revision is not None and file_stat_signature(img_path) == revision:
+                    self._image_cache[img_path] = revision, (img_w, img_h, color_type, bit_type)
             detail = self.details.setdefault(tuple(pair[:2]), {})
             detail["size"] = (img_w, img_h)
-            color_type = ImageStats.detect_color_type(img)
-            bit_type = ImageStats.detect_bit_type(img, img_path)
         except Exception as e:
             return False, f"Image read error: {e}", "unknown", "unknown"
 

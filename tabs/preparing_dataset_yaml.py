@@ -400,7 +400,6 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         self.validation_progress_label.setText("")
         self.log(f"Конвертация завершена: перезаписано {converted}, ошибок {errors}")
 
-        self.validator.clear_cache()
         self._start_pair_inspection()
 
     def convert_to_8bit_png(self):
@@ -460,7 +459,6 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         if path_map:
             self.pairs = [(path_map.get(str(pair[0]), pair[0]), *pair[1:]) for pair in self.pairs]
 
-        self.validator.clear_cache()
         self._start_pair_inspection()
 
     # ==================================================================

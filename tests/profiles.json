@@ -7,6 +7,7 @@
     "targets": [
       "test_test_runner",
       "test_dataset_streaming",
+      "test_dataset_session",
       "test_processing_smoke.ProcessingSmokeTests.test_image_threshold_and_gradient",
       "test_processing_smoke.ProcessingSmokeTests.test_geometry_and_generated_formats",
       "test_import_architecture.ArchitectureTests.test_explicit_imports",
@@ -27,6 +28,7 @@
     "targets": [
       "test_test_runner",
       "test_dataset_streaming",
+      "test_dataset_session",
       "test_import_architecture",
       "test_dependency_installation",
       "test_dependency_coverage.DependencyCoverageTests",

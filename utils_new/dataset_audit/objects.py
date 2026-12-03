@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import cv2
 import numpy as np
-from utils_new.import_export.images import image_size_from_file
+from utils_new.import_export.images import image_size_from_file, file_stat_signature
 from utils_new.annotations import ImageSize, to_legacy
 from utils_new.annotations.geometry import polygon_area
 from utils_new.import_export.images import read_index_mask
@@ -22,6 +22,24 @@ class DatasetObject:
 
 def image_size(path):
     return image_size_from_file(path)
+
+
+def read_objects_cached(pair, dataset_type=0, input_format='auto', cache=None):
+    """Reuse current-session measurements, never retain decoded masks/contours."""
+    if cache is None:
+        return read_objects(pair, dataset_type, input_format)
+    key = (dataset_type, input_format, tuple(pair))
+    def revision():
+        return file_stat_signature(pair[0]), file_stat_signature(pair[1] if len(pair)>1 else None)
+    versions = revision()
+    previous = cache.get(key)
+    if versions[0] is not None and previous is not None and previous[0] == versions:
+        return previous[1]
+    size, objects = read_objects(pair, dataset_type, input_format)
+    measurements = (size, [DatasetObject(obj.class_id, obj.area_px, obj.center, None, obj.bounds) for obj in objects])
+    if revision() == versions:
+        cache[key] = versions, measurements
+    return measurements
 
 
 def load_pair_annotations(image_path, label_path, format_hint="auto"):

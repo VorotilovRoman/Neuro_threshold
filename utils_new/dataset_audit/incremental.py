@@ -76,4 +76,9 @@ def inspection_without_images(snapshot, removed, dataset_type):
     pairs, rows = [p for p, _ in kept], [r for _, r in kept]
     from utils_new.dataset.pairs import summarize_inspection
     cache = {key: value for key, value in snapshot['validation_cache'].items() if key[2] not in removed}
-    return dict(snapshot, **summarize_inspection(pairs, rows, dataset_type, cache))
+    result = dict(snapshot, **summarize_inspection(pairs, rows, dataset_type, cache))
+    if 'image_cache' in result:
+        result['image_cache'] = {path: value for path, value in result['image_cache'].items() if path not in removed}
+    if 'validation_details' in result:
+        result['validation_details'] = {pair: value for pair, value in result['validation_details'].items() if pair[0] not in removed}
+    return result

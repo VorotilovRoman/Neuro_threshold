@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 _brightness_cache = {}
-from utils_new.dataset_audit.objects import read_objects
+from utils_new.dataset_audit.objects import read_objects, read_objects_cached
 from utils_new.import_export.dataset_export import export_subset
 from utils_new.import_export.images import read_image_with_fallback
 from utils_new.images.processing import ImageStats
@@ -146,9 +146,10 @@ class FilterParams:
 
 
 class DatasetAnalyzer:
-    def __init__(self, dataset_type=0, input_format="auto"):
+    def __init__(self, dataset_type=0, input_format="auto", object_cache=None):
         self.dataset_type = dataset_type
         self.input_format = input_format
+        self.object_cache = object_cache
 
     def set_dataset_type(self, dt):
         self.dataset_type = dt
@@ -157,7 +158,9 @@ class DatasetAnalyzer:
         self.input_format = fmt
 
     def read_objects(self, pair):
-        return read_objects(pair, self.dataset_type, self.input_format)
+        if self.object_cache is None:
+            return read_objects(pair, self.dataset_type, self.input_format)
+        return read_objects_cached(pair, self.dataset_type, self.input_format, self.object_cache)
 
     def filter_pairs(
         self,
@@ -516,19 +519,22 @@ class TrainingResultsLoader:
 
 class DatasetFilterJob:
     """Filter/statistics snapshot independent of widgets and mutable UI analyzers."""
-    def __init__(self, pairs, dataset_type, input_format, included_ids, total_classes, params, include_empty):
+    def __init__(self, pairs, dataset_type, input_format, included_ids, total_classes, params, include_empty, object_cache=None):
         self.pairs, self.dataset_type, self.input_format = list(pairs), dataset_type, input_format
         self.included_ids, self.total_classes, self.params = set(included_ids), total_classes, params
         self.include_empty = include_empty
         self.cancelled = False
         self.progress = lambda *_: None
         self.log = lambda *_: None
+        self.object_cache = dict(object_cache or {})
 
     def cancel(self):
         self.cancelled = True
 
     def run(self):
-        analyzer = DatasetAnalyzer(self.dataset_type, self.input_format)
-        return analyzer.filter_pairs(self.pairs, self.included_ids, self.total_classes, self.params,
+        analyzer = DatasetAnalyzer(self.dataset_type, self.input_format, self.object_cache)
+        result = analyzer.filter_pairs(self.pairs, self.included_ids, self.total_classes, self.params,
             progress_cb=self.progress, include_empty=self.include_empty,
             cancel_check=lambda: self.cancelled)
+        result['_object_cache'] = self.object_cache
+        return result

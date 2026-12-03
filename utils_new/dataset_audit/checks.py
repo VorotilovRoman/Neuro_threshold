@@ -213,6 +213,7 @@ class ObjectDistributionHeatmap:
         progress_cb=None,
         cancel_check=None,
         input_format="auto",
+        object_cache=None,
     ):
         grid_size = max(2, min(128, int(grid_size)))
         heatmap = np.zeros((grid_size, grid_size), np.float32)
@@ -225,7 +226,11 @@ class ObjectDistributionHeatmap:
                 cancelled = True
                 break
             try:
-                _, objects = read_objects(pair, dataset_type, input_format)
+                if object_cache is None:
+                    _, objects = read_objects(pair, dataset_type, input_format)
+                else:
+                    from utils_new.dataset_audit.objects import read_objects_cached
+                    _, objects = read_objects_cached(pair, dataset_type, input_format, object_cache)
                 bins = []
                 for obj in objects:
                     x, y = obj.center

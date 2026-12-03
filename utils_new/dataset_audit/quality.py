@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from utils_new.import_export.images import read_image_with_fallback
+from utils_new.import_export.images import read_image_with_fallback, file_stat_signature
 from utils_new.images.processing import ImageStats
 
 
@@ -33,12 +33,13 @@ class QualityOptions:
 
 
 class QualityJob:
-    def __init__(self, pairs, options=None):
+    def __init__(self, pairs, options=None, previous=None):
         self.pairs = pairs
         self.options = QualityOptions(**(options or {}))
         self._cancelled = False
         self.progress = lambda *args: None
         self.log = lambda message: None
+        self.previous = previous or {}
 
     def cancel(self):
         self._cancelled = True
@@ -51,25 +52,23 @@ class QualityJob:
             path = str(pair[0])
             row = dict(path=path, issues=[], error=None)
             try:
-                image = read_image_with_fallback(path)
-                if image is None or not image.size or not np.isfinite(image).all():
-                    raise ValueError(
-                        "Изображение не читается или содержит некорректные значения."
-                    )
-                gray = ImageStats.to_gray(image)
-                if gray is None or not gray.size or not np.isfinite(gray).all():
-                    raise ValueError("Не удалось получить grayscale.")
-                # The same 0..255 conversion as dataset brightness filters.
-                h, w = gray.shape
-                row.update(
-                    width=w,
-                    height=h,
-                    brightness=float(gray.mean()),
-                    contrast=float(gray.std()),
-                    sharpness=float(
-                        cv2.Laplacian(gray.astype(np.float32), cv2.CV_32F).var()
-                    ),
-                )
+                revision = file_stat_signature(path)
+                previous = self.previous.get(path)
+                if revision is not None and previous and not previous.get('error') and previous.get('_revision') == revision:
+                    row.update(previous, issues=[], error=None)
+                else:
+                    image = read_image_with_fallback(path)
+                    if image is None or not image.size or not np.isfinite(image).all():
+                        raise ValueError("Изображение не читается или содержит некорректные значения.")
+                    gray = ImageStats.to_gray(image)
+                    if gray is None or not gray.size or not np.isfinite(gray).all():
+                        raise ValueError("Не удалось получить grayscale.")
+                    # The same 0..255 conversion as dataset brightness filters.
+                    h, w = gray.shape
+                    row.update(width=w, height=h, brightness=float(gray.mean()), contrast=float(gray.std()),
+                               sharpness=float(cv2.Laplacian(gray.astype(np.float32), cv2.CV_32F).var()))
+                    if revision is not None and file_stat_signature(path) == revision:
+                        row['_revision'] = revision
                 if row["brightness"] < self.options.dark:
                     row["issues"].append("Тёмный")
                 if row["brightness"] > self.options.bright:
