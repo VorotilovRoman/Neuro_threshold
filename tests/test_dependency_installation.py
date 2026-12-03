@@ -56,6 +56,8 @@ class InstallationTests(unittest.TestCase):
         with patch.object(dependency_health, 'installed_opencv',
                           return_value={'opencv-python-headless': '4.13.0.92'}), \
                 patch.object(dependency_health, 'direct_requirement_errors', return_value=[]), \
+                patch.object(dependency_health, 'inherited_opencv', return_value={}), \
+                patch.object(dependency_health, 'installed_xgboost', return_value={}), \
                 patch.object(dependency_health.subprocess, 'run', return_value=result):
             errors, notes = dependency_health.check_environment()
         self.assertEqual(len(errors), 1)
@@ -68,6 +70,8 @@ class InstallationTests(unittest.TestCase):
             'sahi 0.14.1 requires pillow, which is not installed.\n', '')
         with patch.object(dependency_health, 'installed_opencv', return_value={'opencv-python-headless': '4.13.0.92'}), \
                 patch.object(dependency_health, 'direct_requirement_errors', return_value=[]), \
+                patch.object(dependency_health, 'inherited_opencv', return_value={}), \
+                patch.object(dependency_health, 'installed_xgboost', return_value={}), \
                 patch.object(dependency_health.subprocess, 'run', return_value=result):
             errors, notes = dependency_health.check_environment()
         self.assertEqual(len(notes), 1)

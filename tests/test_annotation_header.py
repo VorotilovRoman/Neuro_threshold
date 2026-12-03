@@ -1,4 +1,5 @@
 """Shared annotation headers and the viewer's immutable editing policy."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -38,7 +39,7 @@ with patch.object(QMessageBox,'question',return_value=QMessageBox.Discard):
 QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 app.processEvents()
 '''
-        result = subprocess.run([sys.executable, '-c', header + body + cleanup],
+        result = run_process([sys.executable, '-c', header + body + cleanup],
                                 cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

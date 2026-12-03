@@ -14,6 +14,7 @@ import time
 import traceback
 import unittest
 import uuid
+from runtime_test_support import test_environment, environment_report, prepare_gui_process
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
@@ -84,7 +85,7 @@ def child_environment(profile, run_dir, *, parent=None, root=ROOT, tests=TESTS, 
         path = run_dir / folder
         path.mkdir(parents=True, exist_ok=True)
         env[name] = str(path)
-    return env
+    return test_environment(env)
 
 
 def write_json(path, value):
@@ -160,6 +161,8 @@ def worker(request_path):
     result = None
     interrupted = False
     try:
+        if os.environ.get('NEURO_RUN_GUI_TESTS') == '1':
+            prepare_gui_process()
         suite = unittest.defaultTestLoader.loadTestsFromNames(request["targets"])
         runner = unittest.TextTestRunner(verbosity=2, failfast=request["failfast"],
                                         resultclass=RecordedResult)
@@ -241,6 +244,9 @@ def execute(mode, profile, targets, reports, *, root=ROOT, tests=TESTS,
                "result": str(run_dir / "test_results.json")}
     write_json(run_dir / "request.json", request)
     env = child_environment(profile, run_dir, root=root, tests=tests, weights=weights)
+    runtime_info = environment_report()
+    runtime_info['qt_fonts'] = env.get('QT_QPA_FONTDIR')
+    write_json(run_dir / 'environment.json', runtime_info)
     summary = {"mode": mode, "targets": targets, "python": sys.executable,
                "python_version": sys.version, "platform": sys.platform,
                "git": git_revision(root), "started_utc": started.isoformat(),

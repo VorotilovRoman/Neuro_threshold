@@ -1,4 +1,5 @@
 """Before/after plots must describe the source and exact displayed raster independently."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -93,5 +94,5 @@ with TemporaryDirectory() as directory:
   assert len(w.hist_ax.patches)==len(w.hist_after_ax.patches)==0
   w.close();app.processEvents()
 '''
-        run=subprocess.run([sys.executable,'-c',code],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
+        run=run_process([sys.executable,'-c',code],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

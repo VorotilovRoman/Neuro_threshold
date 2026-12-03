@@ -1,4 +1,5 @@
 """User cancellation must be non-destructive; resize preserves in-memory labels."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -33,7 +34,7 @@ for widget in app.topLevelWidgets():widget.deleteLater()
 QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 app.processEvents()
 '''
-        run=subprocess.run([sys.executable,'-c',header+code+cleanup],cwd=ROOT,capture_output=True,text=True,timeout=60)
+        run=run_process([sys.executable,'-c',header+code+cleanup],cwd=ROOT,capture_output=True,text=True,timeout=60)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
     def test_resize_cancel_preserve_annotations_and_close_save_failure_and_success(self):

@@ -1,4 +1,5 @@
 """Training migration: real gradients, raw mask IDs, isolated workers and safe stop."""
+from runtime_test_support import run_process
 
 from copy import deepcopy
 import os
@@ -174,7 +175,7 @@ class TrainingContracts(unittest.TestCase):
             )
             result = load_training_sources(path)
             self.assertEqual(len(result["splits"]["train"]), 1)
-            self.assertTrue(result["splits"]["train"][0][0].endswith("train/0.png"))
+            self.assertEqual(Path(result['splits']['train'][0][0]).parts[-2:], ('train','0.png'))
             data = yaml.safe_load(path.read_text())
             data.update(val_images="images/train", val_masks="masks/train")
             path.write_text(yaml.safe_dump(data))
@@ -498,7 +499,7 @@ import utils_new.training.unet,utils_new.training.deeplab,utils_new.training.yol
 assert before==(signal.getsignal(signal.SIGINT),signal.getsignal(signal.SIGTERM),sys.stdout)
 assert 'torch' not in sys.modules and 'PyQt5' not in sys.modules
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -518,7 +519,7 @@ assert 'torch' not in sys.modules and 'PyQt5' not in sys.modules
         ] + ["utils_new.import_export.voc"]
         for module in modules:
             with self.subTest(module=module):
-                result = subprocess.run(
+                result = run_process(
                     [sys.executable, "-m", module, "--help"],
                     cwd=ROOT,
                     env=dict(os.environ, PYTHONIOENCODING="ascii"),
@@ -544,7 +545,7 @@ class TrainingGui(unittest.TestCase):
                 YOLO_CONFIG_DIR=directory,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

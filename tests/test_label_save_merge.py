@@ -1,4 +1,5 @@
 """Regression coverage for master 5043de7's shared label-save workflow."""
+from runtime_test_support import run_process
 import os
 import subprocess
 import sys
@@ -114,7 +115,7 @@ for cls, save_method, storage in [(Labeler, 'save_labels', 'all_annotations'),
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 '''
-            result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
+            result = run_process([sys.executable, '-c', code], cwd=ROOT, env=env,
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

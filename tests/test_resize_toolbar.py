@@ -1,4 +1,5 @@
 """Resize cancellation and shared histogram disclosure preserve workspace state."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -27,7 +28,7 @@ def wait(condition):
  while not condition() and timer.elapsed()<15000:QTest.qWait(10)
  assert condition()
 '''
-        result = subprocess.run([sys.executable, '-c', header + body], cwd=ROOT,
+        result = run_process([sys.executable, '-c', header + body], cwd=ROOT,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

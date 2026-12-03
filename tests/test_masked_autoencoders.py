@@ -1,4 +1,5 @@
 """Blind masked pretraining contracts, native lifecycle and exact resume."""
+from runtime_test_support import run_process
 from concurrent.futures import CancelledError
 import json
 import os
@@ -172,7 +173,7 @@ with TemporaryDirectory() as directory:
   viewer.close();app.processEvents()
  owner.close();app.processEvents()
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=180)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=180)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 

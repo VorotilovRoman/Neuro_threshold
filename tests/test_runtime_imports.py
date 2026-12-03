@@ -1,4 +1,5 @@
 """Opt-in GUI/process integration checks: NEURO_RUN_GUI_TESTS=1 python -m unittest discover -s tests."""
+from runtime_test_support import run_process
 import concurrent.futures
 import os
 import subprocess
@@ -23,7 +24,7 @@ class RuntimeImportTests(unittest.TestCase):
         self.env.pop('PYTHONPATH', None)
 
     def run_python(self, args, cwd=ROOT):
-        result = subprocess.run([sys.executable, *args], cwd=cwd, env=self.env,
+        result = run_process([sys.executable, *args], cwd=cwd, env=self.env,
                                 capture_output=True, text=True, timeout=90)
         return result.returncode, result.stdout + result.stderr
 

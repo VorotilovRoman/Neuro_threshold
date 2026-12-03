@@ -1,4 +1,5 @@
 """Gradient research parity, finite search spaces and mixed report/preset routing."""
+from runtime_test_support import run_process
 
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -257,7 +258,7 @@ w.close();app.processEvents()
                 YOLO_CONFIG_DIR=config,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

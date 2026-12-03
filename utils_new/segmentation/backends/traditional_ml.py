@@ -10,8 +10,6 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
-XGBOOST_AVAILABLE = find_spec("xgboost") is not None
-
 def extract_pixel_features(image, use_intensity=True, use_texture=False, use_spatial=False):
     h, w = image.shape[:2]
     features = []
@@ -100,7 +98,7 @@ def train_random_forest(X, y, n_estimators=100):
     return rf
 
 def train_xgboost(X, y, n_estimators=100):
-    if not XGBOOST_AVAILABLE:
+    if find_spec('xgboost') is None:
         raise ImportError("XGBoost не установлен. Обновите базовые зависимости: python install.py")
     try:
         import xgboost as xgb

@@ -1,4 +1,5 @@
 """Dataset-level recommendations, geometry, coverage and explicit reference workflow."""
+from runtime_test_support import run_process
 
 import json
 import os
@@ -359,7 +360,7 @@ class ReportEvaluationGuiTests(unittest.TestCase):
                 YOLO_CONFIG_DIR=directory,
                 PYTHONFAULTHANDLER="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

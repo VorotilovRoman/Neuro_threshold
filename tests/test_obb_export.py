@@ -1,4 +1,5 @@
 """Rounded YOLO OBB must survive augmentation, export and strict re-import."""
+from runtime_test_support import run_process
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -213,5 +214,5 @@ with patch.object(QMessageBox,'warning') as warning,patch.object(QMessageBox,'in
  warning.assert_called_once();success.assert_not_called()
 window.generator_thread=None;window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=45)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=45)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

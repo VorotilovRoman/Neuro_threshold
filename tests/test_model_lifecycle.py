@@ -1,4 +1,5 @@
 """Model metadata, native geometry, class identities and compiled export options."""
+from runtime_test_support import run_process
 from importlib.util import find_spec
 import json
 import os
@@ -200,7 +201,7 @@ with TemporaryDirectory() as directory:
  assert len(text.strip().split())==9,text
  owner.close();app.processEvents()
 '''
-        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
+        result = run_process([sys.executable, '-c', code], capture_output=True, text=True,
                                 cwd=Path(__file__).resolve().parents[1], timeout=90,
                                 env=dict(os.environ, QT_QPA_PLATFORM='offscreen'))
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)

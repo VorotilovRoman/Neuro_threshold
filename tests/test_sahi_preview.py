@@ -1,4 +1,5 @@
 """Before-export examples use actual slicing geometry and bounded temporary IO."""
+from runtime_test_support import run_process
 from concurrent.futures import CancelledError
 from importlib.util import find_spec
 from pathlib import Path
@@ -146,7 +147,7 @@ with TemporaryDirectory() as temporary:
  worker(automatic,path,visualize=2)._pipeline()
  assert len(list((automatic/'result/visualization').rglob('*.png')))==2
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,
             env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
@@ -185,5 +186,5 @@ with TemporaryDirectory() as temporary:
  assert window.btn_preview.isEnabled() and not window.btn_generate.isEnabled()
  window.close()
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

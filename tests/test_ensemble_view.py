@@ -1,4 +1,5 @@
 """Ensemble display migration: clean pixels, vector annotations and read-only input."""
+from runtime_test_support import run_process
 
 import os
 import subprocess
@@ -73,7 +74,7 @@ class EnsembleViewGuiTests(unittest.TestCase):
                 MPLCONFIGDIR=directory,
                 YOLO_CONFIG_DIR=directory,
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

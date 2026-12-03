@@ -1,4 +1,5 @@
 """Large local radiographs: header policy, allocation bounds and Qt geometry."""
+from runtime_test_support import run_process
 import os
 import struct
 import subprocess
@@ -110,7 +111,7 @@ assert view.img_width==3000 and view.img_height==2000
 assert image.shape==(2000,3000,3)
 view.close()
 '''
-        run = subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=30)
+        run = run_process([sys.executable,'-c',code],capture_output=True,text=True,timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     @unittest.skipUnless(os.environ.get('NEURO_RUN_LARGE_IMAGE_TESTS') == '1', '216MP memory integration')

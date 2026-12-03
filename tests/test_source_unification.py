@@ -1,4 +1,5 @@
 """Source capabilities, shared import dialogs and real cross-tab input actions."""
+from runtime_test_support import run_process
 
 import ast
 import textwrap
@@ -135,7 +136,7 @@ assert widget._page_spin.text()=='1000000' and widget._total_label.text()=='/ 12
                 + "\nfinally:\n"
                 + textwrap.indent(cleanup, " ")
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", script],
                 cwd=ROOT,
                 env=env,

@@ -21,8 +21,9 @@ class ProcessingSmokeTests(unittest.TestCase):
         image[16:48, 16:48] = 220
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'изображение.png'
-            self.assertTrue(cv2.imwrite(str(path), image))
-            np.testing.assert_array_equal(cv2.imread(str(path), cv2.IMREAD_GRAYSCALE), image)
+            from utils_new.import_export.images import write_image, _read_with_fallback
+            write_image(path, image)
+            np.testing.assert_array_equal(_read_with_fallback(path, cv2.IMREAD_GRAYSCALE), image)
         for name in ('Simple Threshold', 'Otsu', 'Adaptive Mean', 'Niblack', 'Sauvola'):
             mask, _ = apply_threshold_method(image, name, {})
             self.assertEqual(mask.shape, image.shape)

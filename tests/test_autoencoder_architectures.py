@@ -1,4 +1,5 @@
 """Modern spatial backbones: latent topology, true VAE loss and native lifecycle."""
+from runtime_test_support import run_process
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -130,7 +131,7 @@ class ModernApplicationUI(unittest.TestCase):
     def test_new_models_load_in_existing_inference_tab(self):
         import subprocess
         import sys
-        result = subprocess.run([sys.executable, '-c', r'''
+        result = run_process([sys.executable, '-c', r'''
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory

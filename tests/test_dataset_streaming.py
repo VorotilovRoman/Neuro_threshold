@@ -1,4 +1,5 @@
 """Small incremental loading checks; no large dataset, training or model weights."""
+from runtime_test_support import run_process
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,6 +89,7 @@ from PyQt5.QtWidgets import QApplication,QMainWindow
 from PyQt5.QtCore import QElapsedTimer,Qt,QThread
 from PyQt5.QtTest import QTest
 from utils_new.import_export.images import write_image
+from dataset_test_support import close_dataset
 app=QApplication([])
 def wait(predicate):
  timer=QElapsedTimer();timer.start()
@@ -98,7 +100,7 @@ def fixture(root,name):
  write_image(image,np.zeros((12,20,3),np.uint8));label.write_text('0 .5 .5 .2 .2\\n')
  return str(image),str(label)
 '''+textwrap.dedent(body)
-        value = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True, text=True, timeout=30)
         self.assertEqual(value.returncode, 0, value.stdout+value.stderr)
 
@@ -136,7 +138,7 @@ for cls in (DatasetPreparationWindow,DatasetAnalysisWindow,SahiSlicerWindow):
      assert owner.file_list.currentItem() is item and owner.file_list.item(0) is item
      review._records={second[0]:{0:'candidate'}};review._decorate_images([1])
      assert not item.icon().isNull() and owner.file_list.item(1).icon().isNull()
-  finally:release.set();owner.close()
+  finally:release.set();close_dataset(owner)
 ''')
 
     def test_editor_and_viewer_load_labels_lazily_and_keep_navigation_available(self):
@@ -179,7 +181,7 @@ for cls in (editor.Labeler,ViewingDataset):
     owner._validation_per_image[1]=[(False,'newer local validation')]
     release.set();wait(lambda:not owner._dataset_tasks.busy('validation'))
     assert owner._validation_per_image[1]==[(False,'newer local validation')]
-  finally:release.set();owner.close()
+  finally:release.set();close_dataset(owner)
 ''')
 
     def test_partial_delivery_is_on_gui_thread_and_old_jobs_cannot_update_new_source(self):
@@ -225,5 +227,5 @@ with TemporaryDirectory() as directory:
   summary=DatasetSummary()
   summary.update_summary(305,0,dict(owner._inspection_result,complete=False),checking=False)
   assert 'не завершена' in summary.status.text()
- finally:owner.close()
+ finally:close_dataset(owner)
 ''')

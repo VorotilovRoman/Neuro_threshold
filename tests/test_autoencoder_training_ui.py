@@ -1,4 +1,5 @@
 """Unlabelled YAML sources, AE training artifacts and real Qt worker integration."""
+from runtime_test_support import run_process
 from concurrent.futures import CancelledError
 import json
 import os
@@ -123,7 +124,7 @@ class AETrainingArtifacts(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS')=='1','opt-in Qt')
 class AETrainingGui(unittest.TestCase):
     def gui(self, code, timeout=120):
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=timeout,
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=timeout,
                               env=dict(os.environ,QT_QPA_PLATFORM='offscreen'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 

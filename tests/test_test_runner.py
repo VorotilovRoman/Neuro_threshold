@@ -1,4 +1,5 @@
 """Fast tests of the test launcher itself; only synthetic suites are executed."""
+from runtime_test_support import run_process
 from contextlib import redirect_stdout
 import io
 import json
@@ -150,7 +151,7 @@ class LauncherResults(unittest.TestCase):
         with patch.object(run, "execute", return_value=0) as execute:
             self.assertEqual(run.main([]), 0)
             self.assertEqual(execute.call_args.args[0], "quick")
-        result = subprocess.run([sys.executable, str(Path(run.__file__)), "quick",
+        result = run_process([sys.executable, str(Path(run.__file__)), "quick",
                                  "--target", "test_does_not_exist"],
                                 capture_output=True, text=True, encoding="utf-8")
         self.assertNotEqual(result.returncode, 0)

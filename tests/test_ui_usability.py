@@ -1,4 +1,5 @@
 """Presentation changes must preserve actions, data, selection and processing defaults."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -21,7 +22,7 @@ app=QApplication([])
 for widget in app.topLevelWidgets():widget.close();widget.deleteLater()
 QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
-        result = subprocess.run([sys.executable, '-c', header + body + cleanup],
+        result = run_process([sys.executable, '-c', header + body + cleanup],
                                 cwd=ROOT, capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

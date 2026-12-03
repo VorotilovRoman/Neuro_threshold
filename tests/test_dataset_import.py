@@ -1,4 +1,5 @@
 """Reviewed sources: explicit labels, missing annotations, real dialogs and native YOLO."""
+from runtime_test_support import run_process
 
 from copy import deepcopy
 import json
@@ -105,7 +106,7 @@ class ImportPlans(unittest.TestCase):
             logs = []
             pairs = load_yolo_yaml(path, logs.append)[0]
             self.assertEqual(len(pairs), 2)
-            self.assertTrue(pairs[0][1].endswith("labels/train/nested/a.txt"))
+            self.assertEqual(Path(pairs[0][1]).parts[-4:], ('labels','train','nested','a.txt'))
             self.assertIsNone(pairs[1][1])
             self.assertTrue(any("без разметки=1" in line for line in logs))
             truth = load_ground_truth(path)
@@ -137,9 +138,7 @@ class ImportPlans(unittest.TestCase):
             spec["rows"][0]["annotations"] = [str(custom.parent)]
             plan = preview(spec, "other")
             self.assertIsNone(plan["entries"][0]["annotation"])
-            self.assertTrue(
-                plan["entries"][1]["annotation"].endswith("custom/nested/b.txt")
-            )
+            self.assertEqual(Path(plan['entries'][1]['annotation']).parts[-3:], ('custom','nested','b.txt'))
 
     def test_unet_keeps_unlabelled_images_but_training_uses_only_real_masks(self):
         with TemporaryDirectory() as directory:
@@ -270,7 +269,7 @@ class ImportDialogTests(unittest.TestCase):
                 MKL_NUM_THREADS="1",
             )
             prefix = "import sys;sys.path.insert(0,'tests')\nfrom test_dataset_import import fixture\n"
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", prefix + code],
                 cwd=ROOT,
                 env=env,
@@ -304,7 +303,7 @@ with TemporaryDirectory() as directory:
  assert dialog.table.item(0,5).text()=='1'
  dialog.mode.setCurrentIndex(dialog.mode.findData('beside'));ready(dialog)
  assert dialog.table.item(0,4).text()=='2'
- assert 'images/train' in dialog.annotation_fields[0].text()
+ assert 'images/train' in Path(dialog.annotation_fields[0].text()).as_posix()
  other=root/'relocated';other.mkdir();fixture(other)
  dialog.root.setText(str(other));ready(dialog)
  assert str(other) in dialog.image_fields[0].text()

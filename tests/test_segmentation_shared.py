@@ -1,4 +1,5 @@
 """Common-service migration contracts; unique auto research is explicitly frozen."""
+from runtime_test_support import run_process
 
 import os
 import subprocess
@@ -204,7 +205,7 @@ for name in ('threshold','gradient','interactive','traditional_ml','deep_learnin
 legacy = [name for name in sys.modules if name.startswith('utils.')]
 assert not legacy, legacy
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code],
             cwd=ROOT,
             capture_output=True,
@@ -227,7 +228,7 @@ import utils_new.annotations.modes
 import utils_new.configuration.settings_store
 assert not any(n.startswith(('PyQt5','torch','ultralytics','matplotlib')) for n in sys.modules)
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code],
             cwd=ROOT,
             capture_output=True,
@@ -252,7 +253,7 @@ class SegmentationSharedGuiTests(unittest.TestCase):
                 MPLCONFIGDIR=directory,
                 YOLO_CONFIG_DIR=directory,
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

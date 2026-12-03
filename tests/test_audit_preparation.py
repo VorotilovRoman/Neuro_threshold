@@ -1,4 +1,5 @@
 """Audit interchange and class/group-aware preparation: real files and exports."""
+from runtime_test_support import run_process
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ class AuditPreparationTests(unittest.TestCase):
             self.assertEqual(load_report(path),json.loads(path.with_suffix('.json').read_text()))
             bound=bind_report(load_report(path),pairs,0)
             self.assertEqual(len(bound['matched']),10)
-            self.assertEqual(bound['groups'],dup['exact'])
+            self.assertEqual(bound['groups'],[[source_key(path) for path in group] for group in dup['exact']])
             Path(pairs[2][1]).write_text('0 0.5 0.5 0.1 0.1\n')
             self.assertEqual(bind_report(report,pairs,0)['stale'],[source_key(pairs[2][0])])
             other=root/'other'; other.mkdir(); unknown=make_data(other,1)
@@ -158,10 +159,10 @@ class AuditPreparationTests(unittest.TestCase):
             ok,msg=gen.execute(); self.assertTrue(ok,msg)
             manifest=json.loads((root/'out'/'generation_manifest.json').read_text())
             assignments=manifest['source_split_plan']['assignments']
-            self.assertEqual(assignments[pairs[0][0]],assignments[pairs[1][0]])
+            self.assertEqual(assignments[source_key(pairs[0][0])],assignments[source_key(pairs[1][0])])
             for split,rows in manifest['splits'].items():
                 for image,label in pairs:
-                    variants=[r for r in rows if r['source']==image]
+                    variants=[r for r in rows if r['source']==source_key(image)]
                     if not variants: continue
                     cid=int(Path(label).read_text().split()[0])
                     expected=2 if split=='train' and cid==1 else 1
@@ -290,7 +291,7 @@ with TemporaryDirectory() as tmp:
  assert not adviser.use_groups.isChecked()
  w.close();app.processEvents()
 '''
-        result=subprocess.run([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],
+        result=run_process([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],
                               capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 

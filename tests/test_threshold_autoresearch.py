@@ -1,4 +1,5 @@
 """Numerical parity, report integrity and GUI isolation of threshold research."""
+from runtime_test_support import run_process
 
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -235,7 +236,7 @@ owner.close();app.processEvents()
                 YOLO_CONFIG_DIR=config,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,
@@ -275,7 +276,7 @@ with tempfile.TemporaryDirectory() as directory:
                 YOLO_CONFIG_DIR=config,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

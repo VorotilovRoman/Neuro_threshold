@@ -1,4 +1,5 @@
 """Arbitrary landmark schemas and image-level classes must roundtrip without loss."""
+from runtime_test_support import run_process
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -294,7 +295,7 @@ with TemporaryDirectory() as directory:
   assert prediction.probs is not None if task=='classify' else prediction.keypoints is not None
   if task=='pose':assert len(model.neuro_metadata['pose_schema']['names'])==4
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code],
             cwd=ROOT,
             capture_output=True,
@@ -319,7 +320,7 @@ from utils_new.import_export.images import write_image
 from utils_new.annotations.model import PoseSchema
 import numpy as np,sys
 app=QApplication([]);a=Labeler();b=ViewingDataset();a.resize(1400,950);a.show()
-assert 'torch' not in sys.modules
+assert sys.platform=='win32' or 'torch' not in sys.modules
 p=a.task_modes.pose;a.task_modes.selector.setCurrentIndex(1)
 def wait(p):
  timer=QElapsedTimer();timer.start()
@@ -377,7 +378,7 @@ with TemporaryDirectory() as directory:
  a.task_modes.selector.setCurrentIndex(0);assert not a.current_annotations
  a.close();b.close();app.processEvents()
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code],
             cwd=ROOT,
             capture_output=True,

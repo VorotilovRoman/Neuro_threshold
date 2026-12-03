@@ -1,4 +1,5 @@
 """Transformed copies versus distinct scenes, clustering and leak-free export."""
+from runtime_test_support import run_process
 import json
 import os
 from pathlib import Path
@@ -151,7 +152,7 @@ class TransformedDuplicates(unittest.TestCase):
             ok,message=gen.execute();self.assertTrue(ok,message)
             manifest=json.loads((root/'out'/'generation_manifest.json').read_text())
             membership={r['source']:name for name,rows in manifest['splits'].items() for r in rows}
-            self.assertEqual(len({membership[p[0]] for p in pairs[:3]}),1)
+            self.assertEqual(len({membership[os.path.normcase(os.path.realpath(p[0]))] for p in pairs[:3]}),1)
 
     def test_cancellation_cleanup_and_sift_unavailable_are_explicit(self):
         with TemporaryDirectory() as tmp:
@@ -288,14 +289,14 @@ with TemporaryDirectory() as tmp:
  manifest=json.loads((root/'export'/'generation_manifest.json').read_text())
  assert manifest['audit_report']['similarity_options']['mode']=='transformed'
  membership={row['source']:split for split,rows in manifest['splits'].items() for row in rows}
- assert len({membership[p[0]] for p in pairs[:3]})==1,membership
+ assert len({membership[os.path.normcase(os.path.realpath(p[0]))] for p in pairs[:3]})==1,membership
  # New search settings invalidate both the displayed groups and report inputs.
  audit.similarity_score.setValue(98)
  assert audit._last_dup is None and audit.dup_table.rowCount()==0
  prep.close();audit.close();prep.deleteLater();audit.deleteLater()
  QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
-        result=subprocess.run([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],
+        result=run_process([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],
                               capture_output=True,text=True,timeout=100)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 

@@ -1,4 +1,5 @@
 """Opt-in calculation preprocessing and exact bounded-memory histogram contracts."""
+from runtime_test_support import run_process
 import json
 import os
 from pathlib import Path
@@ -154,5 +155,5 @@ with TemporaryDirectory() as directory:
  np.testing.assert_array_equal(w._lazy_cache.get(0)['image'],raw)
  w.close();app.processEvents()
 '''
-        run=subprocess.run([sys.executable,'-c',code],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
+        run=run_process([sys.executable,'-c',code],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

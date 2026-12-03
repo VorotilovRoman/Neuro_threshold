@@ -1,4 +1,5 @@
 """Native MiT training/checkpoints, semantic decoding, GUI process boundaries."""
+from runtime_test_support import run_process
 from concurrent.futures import CancelledError
 import gc
 import json
@@ -58,7 +59,7 @@ class SegFormerContracts(unittest.TestCase):
             del model,output;gc.collect()
         for values in (dict(encoder='resnet50'),dict(decoder_segmentation_channels=0),dict(architecture='unet')):
             with self.assertRaises(ValueError):semantic_config(values,'segformer')
-        result=subprocess.run([sys.executable,'-c',
+        result=run_process([sys.executable,'-c',
             "import sys;import utils_new.training.segformer;assert 'torch' not in sys.modules;assert 'PyQt5' not in sys.modules"],
             cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
@@ -144,7 +145,7 @@ from PyQt5.QtTest import QTest
 from tabs.deep_learning_training import YoloTrainWindow
 from tabs.deep_learning_methods import DeepLearningWindow
 app=QApplication([]);window=YoloTrainWindow();dl=DeepLearningWindow()
-assert 'torch' not in sys.modules,'UI must stay lazy'
+assert sys.platform=='win32' or 'torch' not in sys.modules,'UI must stay lazy'
 sys.path.insert(0,str(Path.cwd()/'tests'))
 from test_segformer import make_data
 from utils_new.import_export.images import read_image
@@ -193,7 +194,7 @@ with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
 assert not window._worker_artifacts
 dl.close();app.processEvents()
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=100)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=100)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 if __name__=='__main__':unittest.main()

@@ -1,4 +1,5 @@
 """Contracts of common annotation kinds, masks, presentation and task lifecycle."""
+from runtime_test_support import run_process
 import os
 import subprocess
 import sys
@@ -49,7 +50,7 @@ class UnifiedGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env=dict(os.environ,QT_QPA_PLATFORM='offscreen',NO_ALBUMENTATIONS_UPDATE='1',
                      XDG_CONFIG_HOME=directory,XDG_CACHE_HOME=directory,MPLCONFIGDIR=directory,YOLO_CONFIG_DIR=directory)
-            result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,env=env,capture_output=True,text=True,timeout=90)
+            result=run_process([sys.executable,'-c',code],cwd=ROOT,env=env,capture_output=True,text=True,timeout=90)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_modes_list_focus_and_visual_settings_are_identical_in_all_tabs(self):

@@ -1,4 +1,5 @@
 """Responsive Qt loading, bounded decoding, cancellation and stale-result regressions."""
+from runtime_test_support import run_process
 
 import os
 from pathlib import Path
@@ -116,7 +117,7 @@ class DiscoveryTests(unittest.TestCase):
             job = DatasetImportJob('folder', [str(images)], dict(dataset_type=0, annotations=str(labels)))
             job.log = logs.append
             result = job.run()
-            self.assertTrue(result['catalog'].pairs[0][1].endswith('first/one.txt'))
+            self.assertEqual(Path(result['catalog'].pairs[0][1]).parts[-2:], ('first','one.txt'))
             self.assertTrue(any('с разметкой: 1' in line for line in logs))
 
     def test_folder_discovery_reads_names_only_and_keeps_images_without_labels(self):
@@ -189,7 +190,7 @@ def fixture(root,name='one'):
  label=image.with_suffix('.txt');label.write_text('0 .5 .5 .5 .5\\n')
  return str(image),str(label)
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", header + body],
             cwd=ROOT,
             env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
@@ -244,7 +245,7 @@ with TemporaryDirectory() as temporary:
  with patch('ui.dataset_loader.source_dialogs.get_directory',return_value=str(labels)):
   owner.btn_labels.click();wait_dataset(owner)
  assert '[detect]' in owner.file_list.item(0).text(),owner.file_list.item(0).text()
- assert owner.file_list.item(0).data(Qt.UserRole+1)[1].endswith('train/part.with.dots.TXT')
+ assert Path(owner.file_list.item(0).data(Qt.UserRole+1)[1]).parts[-2:]==('train','part.with.dots.TXT')
  assert owner.original_ids==[3],owner.original_ids
  assert owner.input_format=='detect'
  assert owner._dataset_ready()

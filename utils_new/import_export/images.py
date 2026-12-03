@@ -78,10 +78,14 @@ def _read_with_fallback(path, flags):
     try:
         # OpenCV filename APIs on Windows cannot reliably open Unicode paths.
         import os
-        image = None if os.name == "nt" and not path.isascii() else cv2.imread(path, flags)
-    except cv2.error:
+        # Ultralytics may replace cv2.imread globally and force (H,W,1).
+        # On Windows decode bytes directly: Unicode paths and native flags agree.
+        image = None if os.name == "nt" else cv2.imread(path, flags)
+    except (OSError, ValueError, cv2.error):
         image = None
     if image is not None:
+        if flags in (cv2.IMREAD_GRAYSCALE, cv2.IMREAD_UNCHANGED) and image.ndim == 3 and image.shape[2] == 1:
+            image = image[:, :, 0]
         return image
     try:
         raw = np.fromfile(path, dtype=np.uint8)

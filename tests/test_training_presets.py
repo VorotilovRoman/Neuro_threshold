@@ -1,4 +1,5 @@
 """Complete training recipes: cross-page state, persistence and backend payloads."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -95,7 +96,7 @@ with TemporaryDirectory() as directory:
  assert count==23,count
  assert not errors,errors
 '''
-        result = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -125,7 +126,7 @@ for cls in (UNetTrainWidget,DeepLabV3TrainWidget):
   del output,model;gc.collect()
  widget.close()
 '''
-        result = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

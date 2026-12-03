@@ -1,4 +1,5 @@
 """Guided report workflow, removed tools, responsive IO and read-only result views."""
+from runtime_test_support import run_process
 
 import ast
 import os
@@ -192,7 +193,7 @@ class WorkflowGuiTests(unittest.TestCase):
                 YOLO_CONFIG_DIR=config,
                 PYTHONFAULTHANDLER="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

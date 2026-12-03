@@ -1,4 +1,5 @@
 """Stage navigation must preserve worker payloads and live widget behavior."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -63,7 +64,7 @@ with TemporaryDirectory() as directory:
   before.close();widget.close();app.processEvents()
  assert not errors,errors
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=90)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_deeplab_preset_and_two_phase_connections_work_across_stages(self):
@@ -83,7 +84,7 @@ for name,stage in [('scheduler','training'),('num_classes','model'),('use_amp','
  assert widget.stage_widgets[stage].isAncestorOf(getattr(widget,name)),name
 widget.close()
 '''
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 if __name__=='__main__':unittest.main()

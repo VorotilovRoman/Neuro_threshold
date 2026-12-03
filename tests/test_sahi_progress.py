@@ -1,4 +1,5 @@
 """Cancellation preserves SAHI's atomic output and normal slicing results."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -38,7 +39,7 @@ def fixture(root):
  source=root/'source.json';source.write_text(json.dumps(dict(images=records,annotations=annotations,categories=[dict(id=1,name='object')])) )
  return source,images
 '''
-        run = subprocess.run([sys.executable, '-c', header + body], cwd=ROOT,
+        run = run_process([sys.executable, '-c', header + body], cwd=ROOT,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 

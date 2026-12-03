@@ -1,4 +1,5 @@
 """Inspector geometry, stable identity through sorting/filtering, and real UI clicks."""
+from runtime_test_support import run_process
 
 import os
 import subprocess
@@ -91,7 +92,7 @@ if app:
                 YOLO_CONFIG_DIR=config,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

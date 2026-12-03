@@ -1,4 +1,6 @@
 """Regression checks for dependency boundaries; run with unittest discover."""
+from runtime_test_support import run_process
+from runtime_test_support import project_sources
 import ast
 import importlib.util
 import os
@@ -14,9 +16,7 @@ FACADES = {'import_libs_external', 'import_libs_internal', 'import_libs_methods_
 
 def python_sources():
     # Only project sources, never virtual environments or generated output.
-    import subprocess
-    paths = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '*.py'], cwd=ROOT, text=True)
-    return [ROOT / p for p in sorted(set(paths.rstrip('\0').split('\0'))) if not p.startswith('docs/')]
+    return project_sources(ROOT)
 
 
 def eager_imports(nodes):
@@ -60,7 +60,9 @@ import utils_new.segmentation.backends
 assert not ({'cv2','numpy','torch','PyQt5'} & sys.modules.keys())
 for name in ('gradient','interactive','traditional_ml','deep_learning','sam','grounding_dino'):
     importlib.import_module('utils_new.segmentation.backends.' + name)
-assert not ({'torch','torchvision','ultralytics','onnxruntime','PyQt5'} & sys.modules.keys())
+blocked={'torchvision','ultralytics','onnxruntime','PyQt5'}
+if sys.platform!='win32':blocked.add('torch')
+assert not (blocked & sys.modules.keys())
 ''')
 
     def run_python(self, code):
@@ -68,7 +70,7 @@ assert not ({'torch','torchvision','ultralytics','onnxruntime','PyQt5'} & sys.mo
             env = dict(os.environ, QT_QPA_PLATFORM='offscreen',
                        XDG_CONFIG_HOME=config, XDG_CACHE_HOME=config, MPLCONFIGDIR=config,
                        YOLO_CONFIG_DIR=config, NO_ALBUMENTATIONS_UPDATE='1')
-            result = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+            result = run_process([sys.executable, '-c', code], cwd=ROOT,
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -83,7 +85,7 @@ assert not ({'torch','torchvision','ultralytics','onnxruntime','PyQt5'} & sys.mo
                                          f'{path}:{node.lineno}: internal facade use')
 
     def test_no_eager_project_cycles(self):
-        modules = {str(p.relative_to(ROOT).with_suffix('')).replace('/', '.'): p
+        modules = {'.'.join(p.relative_to(ROOT).with_suffix('').parts): p
                    for p in python_sources() if p.stem not in FACADES}
         graph = {}
         for name, path in modules.items():
@@ -143,6 +145,7 @@ for name in ('import_libs_external', 'import_libs_internal', 'import_libs_method
     def test_basic_modules_do_not_import_ml(self):
         self.run_python('''import builtins, sys
 blocked = {'torch','torchvision','ultralytics','onnxruntime','albumentations'}
+if sys.platform=='win32':blocked.remove('torch')  # Application's deliberate Windows DLL preload.
 original_import = builtins.__import__
 def guarded(name, *args, **kwargs):
     if name.split('.')[0] in blocked:

@@ -1,4 +1,5 @@
 """Worker failure paths and parameter forwarding without a GPU or downloaded weights."""
+from runtime_test_support import run_process
 
 import contextlib
 import io
@@ -304,7 +305,7 @@ class YOLO:
     def add_callback(self, event, callback): pass
     def train(self, **kwargs):
         import sys
-        assert "torch" not in sys.modules
+        assert sys.platform == "win32" or "torch" not in sys.modules
         assert not any(name.startswith("PyQt5") for name in sys.modules)
         raise RuntimeError("CUDA out of memory: исходная ошибка")
 """,
@@ -312,7 +313,7 @@ class YOLO:
         )
         path = self.root / "params.json"
         path.write_text(json.dumps(self.params), encoding="utf-8")
-        result = subprocess.run(
+        result = run_process(
             [
                 sys.executable,
                 str(ROOT / "utils_new/training/yolo.py"),
@@ -407,7 +408,7 @@ window.close();app.processEvents()
                 YOLO_CONFIG_DIR=directory,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=environment,

@@ -1,4 +1,5 @@
 """Small in-memory reuse checks: count real file reads, no persistent cache."""
+from runtime_test_support import run_process
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -130,6 +131,7 @@ from test_dataset_session import fixture
 import utils_new.dataset_audit.objects as objects
 import utils_new.dataset_audit.quality as quality
 import utils_new.dataset.validation as validation
+from dataset_test_support import close_dataset
 app=QApplication([])
 def wait(predicate):
  timer=QElapsedTimer();timer.start()
@@ -156,8 +158,8 @@ with TemporaryDirectory() as directory:
    action.trigger();wait(lambda:owner._dataset_ready() and not owner._dataset_tasks.busy())
    assert read.call_count==2,read.call_count
   assert not owner.scans.quality_rows
- finally:owner.close()
+ finally:close_dataset(owner)
 '''
-        value = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True, text=True, timeout=25)
         self.assertEqual(value.returncode, 0, value.stdout+value.stderr)

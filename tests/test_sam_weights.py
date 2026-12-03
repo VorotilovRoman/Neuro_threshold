@@ -1,4 +1,5 @@
 """Offline regression checks for checkpoint integrity, retry and authentication."""
+from runtime_test_support import run_process
 
 from contextlib import redirect_stdout, redirect_stderr
 from concurrent.futures import CancelledError
@@ -469,7 +470,7 @@ class SAMDownloadTests(unittest.TestCase):
             self.assertNotIn("huggingface.co", opener.requests[0].full_url)
 
     def test_cli_works_without_site_packages(self):
-        result = subprocess.run([sys.executable, "-S", "-m", "utils_new.import_export.sam_weights", "--list"],
+        result = run_process([sys.executable, "-S", "-m", "utils_new.import_export.sam_weights", "--list"],
                                 cwd=ROOT, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sam2.1-tiny", result.stdout)

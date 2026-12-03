@@ -1,4 +1,6 @@
 """AE migration contracts, real CPU optimization, resume and anomaly calibration."""
+from runtime_test_support import run_process
+from runtime_test_support import project_sources
 
 import ast
 from concurrent.futures import CancelledError
@@ -9,7 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -124,7 +126,7 @@ class AutoencoderContracts(unittest.TestCase):
     def test_profiles_validate_without_torch_and_bad_configs_are_rejected(self):
         for path in (ROOT / "settings/autoencoders").glob("*.json"):
             TrainConfig.from_dict(json.loads(path.read_text()))
-        subprocess.run(
+        run_process(
             [
                 sys.executable,
                 "-c",
@@ -449,7 +451,7 @@ class AutoencoderContracts(unittest.TestCase):
     def test_workers_are_lazy_and_old_modules_have_no_consumers(self):
         self.assertFalse((ROOT / "utils_aeb").exists())
         self.assertFalse((ROOT / "utils_new/segmentation/autoencoder.py").exists())
-        result = subprocess.run(
+        result = run_process(
             [
                 sys.executable,
                 "-c",
@@ -460,19 +462,19 @@ class AutoencoderContracts(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run(
+        result = run_process(
             [
                 sys.executable,
                 str(ROOT / "utils_new/training/autoencoder.py"),
                 "--help",
             ],
-            cwd="/tmp",
+            cwd=gettempdir(),
             capture_output=True,
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--resume", result.stdout)
-        for path in ROOT.rglob("*.py"):
+        for path in project_sources(ROOT):
             if ".git" in path.parts:
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
@@ -500,8 +502,8 @@ from PyQt5.QtCore import QElapsedTimer
 from PyQt5.QtTest import QTest
 from tabs.yolo_test_aeb import YoloInspectWindow
 app=QApplication([]);window=YoloInspectWindow();window.show()
-assert 'torch' not in sys.modules
-window.clear_ae_model();assert 'torch' not in sys.modules
+assert sys.platform=='win32' or 'torch' not in sys.modules
+window.clear_ae_model();assert sys.platform=='win32' or 'torch' not in sys.modules
 import torch
 from utils_new.autoencoders.models import build_ae_model_from_cfg
 from utils_new.configuration.autoencoder import normalize_model_config
@@ -546,7 +548,7 @@ window.close();app.processEvents()
                 YOLO_CONFIG_DIR=directory,
                 NO_ALBUMENTATIONS_UPDATE="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=environment,

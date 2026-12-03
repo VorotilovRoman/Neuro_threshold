@@ -1,4 +1,5 @@
 """Display adjustments must not alter scientific inputs, histogram counts or exports."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -71,7 +72,7 @@ with TemporaryDirectory() as directory:
   window.clear_images();app.processEvents();assert c.input_range is None
   window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete);app.processEvents()
 """
-        run=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=60)
+        run=run_process([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=60)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
     def test_six_tabs_preserve_inputs_results_histogram_prompts_and_source_export(self):
@@ -141,5 +142,5 @@ with TemporaryDirectory() as directory:
  assert pixels(w.image_view)==original and path.read_bytes()==original_file
  w.close();app.processEvents()
 '''
-        run = subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=90)
+        run = run_process([sys.executable,'-c',code],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1],timeout=90)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)

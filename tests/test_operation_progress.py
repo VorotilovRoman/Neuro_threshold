@@ -1,4 +1,5 @@
 """The common toolbar must show real operations and stop only the selected job."""
+from runtime_test_support import run_process
 import os
 from pathlib import Path
 import subprocess
@@ -30,7 +31,7 @@ def wait(predicate):
 def close(widget):
  widget.close();widget.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
-        result = subprocess.run([sys.executable, '-c', header + body], cwd=ROOT,
+        result = run_process([sys.executable, '-c', header + body], cwd=ROOT,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

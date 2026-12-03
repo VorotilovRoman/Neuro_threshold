@@ -1,4 +1,5 @@
 """Executable conversion contracts, publishing, shared loading and Qt lifecycle."""
+from runtime_test_support import run_process
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -286,7 +287,7 @@ with TemporaryDirectory() as directory:
  assert not widget.buttons['ONNX'].isEnabled()
  widget.close()
 '''
-        result = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
+        result = run_process([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
                                 capture_output=True, text=True, timeout=150,
                                 env=dict(os.environ, QT_QPA_PLATFORM='offscreen'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -327,7 +328,7 @@ with TemporaryDirectory() as directory:
  assert widget.workspace is None
 owner.close();app.processEvents()
 '''
-        result = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
+        result = run_process([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
                                 capture_output=True, text=True, timeout=100,
                                 env=dict(os.environ, QT_QPA_PLATFORM='offscreen'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

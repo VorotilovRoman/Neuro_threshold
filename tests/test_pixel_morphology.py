@@ -1,4 +1,6 @@
 """Pixel units, current preset schemas and live method pipelines."""
+from runtime_test_support import run_process
+from runtime_test_support import project_sources
 
 import ast
 import copy
@@ -99,7 +101,7 @@ class PixelPresetTests(unittest.TestCase):
     def test_removed_utilities_have_no_code_or_registry_consumers(self):
         for module in REMOVED:
             self.assertFalse((ROOT / (module.replace(".", "/") + ".py")).exists())
-        for path in ROOT.rglob("*.py"):
+        for path in project_sources(ROOT):
             if path.relative_to(ROOT).parts[0] in ("tests", "docs", ".git"):
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
@@ -151,7 +153,7 @@ class PixelMorphologyGuiTests(unittest.TestCase):
                 MPLCONFIGDIR=directory,
                 YOLO_CONFIG_DIR=directory,
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

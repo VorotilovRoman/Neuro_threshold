@@ -1,4 +1,6 @@
 """Regression coverage for the final utils consumers and real background UI actions."""
+from runtime_test_support import run_process
+from runtime_test_support import project_sources
 
 import ast
 import os
@@ -157,7 +159,7 @@ class EnsembleAndSearchTests(unittest.TestCase):
         removed = {"utils.image_io", "utils.ensemble_utils", "utils_aeb.yolo_aeb_utils"}
         for name in removed:
             self.assertFalse((ROOT / (name.replace(".", "/") + ".py")).exists())
-        for path in ROOT.rglob("*.py"):
+        for path in project_sources(ROOT):
             if path.relative_to(ROOT).parts[0] in ("tests", "docs", ".git"):
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
@@ -244,7 +246,7 @@ class MigratedTabsGuiTests(unittest.TestCase):
                 NO_ALBUMENTATIONS_UPDATE="1",
                 PYTHONFAULTHANDLER="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [
                     sys.executable,
                     "-c",
@@ -338,7 +340,7 @@ from PyQt5.QtCore import QElapsedTimer
 from PyQt5.QtTest import QTest
 from tabs.yolo_test_aeb import YoloInspectWindow
 app=QApplication([]);w=YoloInspectWindow();w.show()
-assert 'torch' not in sys.modules,'opening AE tab eagerly loaded Torch'
+assert sys.platform=='win32' or 'torch' not in sys.modules,'opening AE tab eagerly loaded Torch'
 import torch
 class Identity(torch.nn.Module):
  def forward(self,x):return x,None

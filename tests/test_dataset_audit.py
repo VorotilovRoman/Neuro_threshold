@@ -1,4 +1,6 @@
 """Regression coverage for strict objects, safe export and dataset audit lifecycle."""
+from runtime_test_support import run_process
+from utils_new.import_export.images import write_image
 
 import os, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -54,7 +56,7 @@ class DatasetAuditTests(unittest.TestCase):
     def image(self, name="image.png", value=30, shape=(40, 80)):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(path), np.full(shape, value, np.uint8))
+        write_image(path, np.full(shape, value, np.uint8))
         return path
 
     def pair(self, name="image.png", text="0 .5 .5 .5 .5\n"):
@@ -73,7 +75,7 @@ for name in ('dataset_export','atomic'):
 for prefix in ('PyQt5', 'torch', 'ultralytics', 'open_clip', 'transformers', 'matplotlib.pyplot'):
     assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), prefix
 """
-        result = subprocess.run(
+        result = run_process(
             [sys.executable, "-c", code],
             cwd=ROOT,
             capture_output=True,
@@ -136,7 +138,7 @@ for prefix in ('PyQt5', 'torch', 'ultralytics', 'open_clip', 'transformers', 'ma
     def test_brightness_unicode_depth_cache_and_zero_count_class_ids(self):
         image = self.image("снимок.png", 0)
         self.assertEqual(get_image_brightness(str(image)), 0)
-        cv2.imwrite(str(image), np.full((40, 80), 200, np.uint8))
+        write_image(image, np.full((40, 80), 200, np.uint8))
         os.utime(image, None)
         self.assertEqual(get_image_brightness(str(image)), 200)
         deep = self.root / "deep.tiff"
@@ -469,7 +471,7 @@ class DatasetAuditGuiTests(unittest.TestCase):
                 NO_ALBUMENTATIONS_UPDATE="1",
                 PYTHONFAULTHANDLER="1",
             )
-            result = subprocess.run(
+            result = run_process(
                 [sys.executable, "-c", code],
                 cwd=ROOT,
                 env=env,

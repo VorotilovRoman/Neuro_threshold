@@ -1,4 +1,5 @@
 """SAHI readiness, explicit background, class safety and application UI."""
+from runtime_test_support import run_process
 from concurrent.futures import CancelledError
 from importlib.util import find_spec
 from pathlib import Path
@@ -149,7 +150,7 @@ def wait(predicate):
  while not predicate() and timer.elapsed()<12000:QTest.qWait(10)
  assert predicate()
 '''+body
-        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=75)
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,timeout=75)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_generator_explains_readiness_and_saves_examples_automatically(self):

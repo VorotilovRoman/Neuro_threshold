@@ -1,4 +1,5 @@
 """Deletion updates completed snapshots without image/annotation rescans."""
+from runtime_test_support import run_process
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -226,7 +227,7 @@ with TemporaryDirectory() as tmp:
  assert w._last_dup['near']==[] and w._last_quality['checked']==0 and w._last_heatmap['total_objects']==0
  w.close();card.close();w.deleteLater();card.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
-        result=subprocess.run([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
+        result=run_process([sys.executable,'-c',body],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def gui(self, body):
@@ -248,7 +249,7 @@ QMessageBox.warning=lambda *a:QMessageBox.Ok
 QMessageBox.information=lambda *a:QMessageBox.Ok
 '''
         cleanup="\nw.close();w.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)\n"
-        result=subprocess.run([sys.executable,'-c',header+body+cleanup],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
+        result=run_process([sys.executable,'-c',header+body+cleanup],cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_failed_cancelled_shared_and_partially_deleted_files_keep_correct_state(self):

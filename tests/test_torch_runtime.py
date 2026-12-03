@@ -1,4 +1,5 @@
 """Native-loader failure regressions; no Windows DLL needed for fault injection."""
+from runtime_test_support import run_process
 import os
 import subprocess
 import sys
@@ -82,7 +83,7 @@ with patch.object(runtime_torch, '_runtime', None), patch.object(
         window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 '''
-            result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
+            result = run_process([sys.executable, '-c', code], cwd=ROOT, env=env,
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
