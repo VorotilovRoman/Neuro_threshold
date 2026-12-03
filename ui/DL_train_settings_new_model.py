@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, Q
 from ui import dataset_source as source_dialogs
 
 from ui.DL_train_settings_base import BaseTrainWidget, UNetTrainWidget
+from utils_new.configuration.training import VALID_INFERENCE_RESIZE_MODES
 
 
 # =============================================================================
@@ -491,7 +492,8 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
 
         prep_layout.addWidget(QLabel("  Режим ресайза:"))
         self.resize_mode_combo = QComboBox()
-        self.resize_mode_combo.addItems(["hard", "keep_aspect_pad"])
+        self.resize_mode_combo.addItems(VALID_INFERENCE_RESIZE_MODES)
+        self.resize_mode_combo.setToolTip('hard — растяжение; keep_aspect_pad — пропорции + чёрные поля; keep_aspect_pad_white — пропорции + белые поля. Цвет полей маски не меняется.')
         self.resize_mode_combo.setCurrentText("hard")
         prep_layout.addWidget(self.resize_mode_combo)
         prep_layout.addStretch()

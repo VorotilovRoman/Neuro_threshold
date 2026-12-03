@@ -8,6 +8,7 @@ import math
 
 from utils_new.import_export.atomic import atomic_path
 from utils_new.import_export.json_objects import write_json_atomic
+from utils_new.configuration.training import VALID_TRAIN_RESIZE_MODES
 
 
 def json_values(value):
@@ -80,7 +81,7 @@ def read_semantic_checkpoint(path, *, require_metadata=True):
     for key in ('input_size', 'num_classes'):
         if key in metadata and (type(metadata[key]) is not int or metadata[key] < 1):
             raise ValueError(f'{key}: положительное целое число.')
-    if metadata.get('resize_mode', 'hard') not in ('hard', 'keep_aspect_pad', 'random_crop'):
+    if metadata.get('resize_mode', 'hard') not in VALID_TRAIN_RESIZE_MODES:
         raise ValueError('Неизвестный resize_mode в метаданных.')
     return state, metadata
 

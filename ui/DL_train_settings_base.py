@@ -796,6 +796,7 @@ class UNetTrainWidget(BaseTrainWidget):
                 "hard (жёсткий ресайз)",
                 "keep_aspect_pad (AR + padding)",
                 "random_crop (только для обучения)",
+                "keep_aspect_pad_white (AR + белые поля)",
             ]
         )
         self.resize_mode_combo.setCurrentIndex(0)
@@ -803,9 +804,10 @@ class UNetTrainWidget(BaseTrainWidget):
             "Способ приведения кадра к input_size × input_size:\n\n"
             "  • hard — жёсткий ресайз до квадрата (может искажать пропорции);\n"
             "  • keep_aspect_pad — масштаб с сохранением AR + чёрные поля;\n"
+            "  • keep_aspect_pad_white — тот же масштаб с белыми полями;\n"
             "  • random_crop — ТОЛЬКО при обучении: случайный кроп (аугментация).\n"
             "    Валидация использует центральный кроп.\n"
-            "    При инференсе пользователь выбирает hard / keep_aspect_pad отдельно,\n"
+            "    При инференсе отдельно выбираются hard или поля (чёрные/белые),\n"
             "    чтобы не терять информацию о кадре.\n\n"
             "ВАЖНО: значение сохраняется в *_meta.json и применяется при инференсе."
         )
@@ -815,7 +817,7 @@ class UNetTrainWidget(BaseTrainWidget):
             "Эти настройки фиксируются в метаданных модели\n"
             "и автоматически применяются на вкладке инференса.\n"
             "Для random_crop при инференсе пользователь выбирает\n"
-            "hard / keep_aspect_pad вручную."
+            "hard или поля (чёрные/белые) вручную."
         )
         hint_prep.setWordWrap(True)
         hint_prep.setStyleSheet("color: #666; font-size: 11px;")

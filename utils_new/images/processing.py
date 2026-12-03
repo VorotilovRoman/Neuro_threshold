@@ -5,6 +5,7 @@ import os
 
 import cv2
 import numpy as np
+from utils_new.configuration.training import PAD_RESIZE_MODES, VALID_TRAIN_RESIZE_MODES
 
 
 class ImageStats:
@@ -203,12 +204,12 @@ def resize_segmentation_pair(
 
     target_h, target_w = (size, size) if isinstance(size, int) else size
     height, width = image.shape[:2]
-    if mode not in ("hard", "keep_aspect_pad", "random_crop"):
+    if mode not in VALID_TRAIN_RESIZE_MODES:
         raise ValueError("Неизвестный режим ресайза.")
     if mode == "hard":
         nh, nw = target_h, target_w
     else:
-        scale = (min if mode == "keep_aspect_pad" else max)(
+        scale = (min if mode in PAD_RESIZE_MODES else max)(
             target_h / height, target_w / width
         )
         nh, nw = max(1, round(height * scale)), max(1, round(width * scale))
@@ -218,9 +219,11 @@ def resize_segmentation_pair(
         if mask is not None
         else None
     )
-    if mode == "keep_aspect_pad":
+    if mode in PAD_RESIZE_MODES:
         top, left = (target_h - nh) // 2, (target_w - nw) // 2
-        result = np.zeros((target_h, target_w, *image.shape[2:]), dtype=image.dtype)
+        white = np.iinfo(image.dtype).max if image.dtype.kind in 'ui' else 1
+        fill = white if mode == 'keep_aspect_pad_white' else 0
+        result = np.full((target_h, target_w, *image.shape[2:]), fill, dtype=image.dtype)
         result[top : top + nh, left : left + nw] = resized
         if labels is not None:
             padded = np.full((target_h, target_w), mask_fill, dtype=labels.dtype)

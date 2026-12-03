@@ -4,6 +4,10 @@ from copy import deepcopy
 from math import isfinite
 from pathlib import Path
 
+PAD_RESIZE_MODES = ('keep_aspect_pad', 'keep_aspect_pad_white')
+VALID_TRAIN_RESIZE_MODES = ('hard', 'keep_aspect_pad', 'random_crop', 'keep_aspect_pad_white')
+VALID_INFERENCE_RESIZE_MODES = ('hard', *PAD_RESIZE_MODES)
+
 
 def _int(value, name, minimum=1):
     if type(value) is not int or value < minimum:
@@ -158,7 +162,7 @@ def semantic_config(params, kind):
             raise ValueError(f"{key} должен быть bool.")
     if cfg["ignore_index"] is not None and type(cfg["ignore_index"]) is not int:
         raise ValueError("ignore_index должен быть целым или null.")
-    if cfg["resize_mode"] not in ("hard", "keep_aspect_pad", "random_crop"):
+    if cfg["resize_mode"] not in VALID_TRAIN_RESIZE_MODES:
         raise ValueError("Неизвестный resize_mode.")
     if cfg["two_phase_training"]:
         if cfg["freeze_epochs"] + cfg["unfreeze_epochs"] < 1:

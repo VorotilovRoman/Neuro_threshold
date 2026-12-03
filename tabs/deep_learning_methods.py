@@ -33,6 +33,7 @@ from ui.sam.controller import SamController
 from ui.sam.hosts import DeepLearningSamHost
 from ui_tabs.deep_learning_methods_ui import setup_deep_learning_methods_ui
 from utils_new.segmentation.postprocessing import extract_objects
+from utils_new.configuration.training import VALID_INFERENCE_RESIZE_MODES
 
 # Дополнительные Qt-виджеты (на случай, если не подтянуты из import_libs_internal)
 try:
@@ -166,7 +167,7 @@ class DeepLearningWindow(QMainWindow):
         inf_rm = diag['inference_resize_mode']
 
         if diag['train_resize_mode'] == 'random_crop':
-            inf_rm_str = inf_rm if inf_rm in ('hard', 'keep_aspect_pad') \
+            inf_rm_str = inf_rm if inf_rm in VALID_INFERENCE_RESIZE_MODES \
                 else 'keep_aspect_pad (default)'
         else:
             inf_rm_str = '— (не нужен)'
@@ -185,7 +186,7 @@ class DeepLearningWindow(QMainWindow):
                      "Threshold не применяется (argmax).")
         if diag['train_resize_mode'] == 'random_crop':
             self.log("  ℹ️ Обучение было с random_crop. Выберите режим ресайза "
-                     "для инференса (hard / keep_aspect_pad).")
+                     "для инференса (hard / keep_aspect_pad / keep_aspect_pad_white).")
         if diag['missing']:
             self.log(f"  ⚠️ Отсутствуют: {diag['missing']} → "
                      "override-поля активированы")
@@ -209,7 +210,7 @@ class DeepLearningWindow(QMainWindow):
         inf_rm = diag['inference_resize_mode']
 
         if diag['train_resize_mode'] == 'random_crop':
-            inf_rm_str = inf_rm if inf_rm in ('hard', 'keep_aspect_pad') \
+            inf_rm_str = inf_rm if inf_rm in VALID_INFERENCE_RESIZE_MODES \
                 else 'hard (default)'
         else:
             inf_rm_str = '— (не нужен)'
@@ -239,7 +240,7 @@ class DeepLearningWindow(QMainWindow):
 
         if diag['train_resize_mode'] == 'random_crop':
             self.log("  ℹ️ Обучение было с random_crop. Выберите режим ресайза "
-                     "для инференса (hard / keep_aspect_pad).")
+                     "для инференса (hard / keep_aspect_pad / keep_aspect_pad_white).")
         if diag['missing']:
             self.log(f"  ⚠️ Отсутствуют: {diag['missing']} → "
                      "override-поля активированы")

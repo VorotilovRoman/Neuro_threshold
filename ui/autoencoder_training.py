@@ -97,7 +97,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
             ('encoder_heads','MAE encoder heads',(1,32)),
             ('decoder_dim','Masked decoder dim',(4,1024)), ('decoder_depth','Masked decoder depth',(1,16)),
             ('decoder_heads','MAE decoder heads',(1,32)),
-            ('keep_aspect','Сохранять пропорции',bool), ('pad_value','Padding 0–255',(0,255)),
+            ('keep_aspect','Сохранять пропорции',bool), ('pad_value','Цвет полей: 0 — чёрный, 255 — белый',(0,255)),
             ('use_edge_channel','Дополнительный канал границ (V2 / spatial)',bool),
             ('edge_kernel','Оператор границ',['scharr','sobel']), ('median_kernel','Медианный фильтр, px',(1,31)),
             ('edge_lo','Нижний порог границ',(0.,10.)), ('edge_hi','Верхний порог границ',(0.,10.)),

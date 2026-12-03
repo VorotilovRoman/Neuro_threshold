@@ -16,6 +16,7 @@ from utils_new.import_export.images import (
 )
 from utils_new.images.processing import resize_segmentation_pair
 from utils_new.segmentation.training_contracts import validate_mask_files
+from utils_new.configuration.training import VALID_TRAIN_RESIZE_MODES
 
 
 class ImageMaskDataset(Dataset):
@@ -40,7 +41,7 @@ class ImageMaskDataset(Dataset):
         self.normalize = normalize
         self.resize_mode = resize_mode
         self.is_train = is_train
-        if resize_mode not in ("hard", "keep_aspect_pad", "random_crop"):
+        if resize_mode not in VALID_TRAIN_RESIZE_MODES:
             raise ValueError("Неизвестный resize_mode.")
         if not self.pairs:
             raise ValueError("Нет пар изображение-маска.")
@@ -106,6 +107,7 @@ class ImageMaskDataset(Dataset):
         )
         image = Image.fromarray(image)
         mask = Image.fromarray(mask)
+        image_fill = 255 if self.resize_mode == 'keep_aspect_pad_white' else 0
         aug = self.augmentations if self.is_train else {}
         for flag, transform in (("hflip", TF.hflip), ("vflip", TF.vflip)):
             if aug.get(flag) and torch.rand(()) < 0.5:
@@ -113,7 +115,7 @@ class ImageMaskDataset(Dataset):
         if aug.get("rotate"):
             angle = float(torch.empty(()).uniform_(-10, 10))
             image = TF.rotate(
-                image, angle, interpolation=InterpolationMode.BILINEAR, fill=0
+                image, angle, interpolation=InterpolationMode.BILINEAR, fill=image_fill
             )
             mask = TF.rotate(
                 mask, angle, interpolation=InterpolationMode.NEAREST, fill=fill
@@ -127,7 +129,7 @@ class ImageMaskDataset(Dataset):
                 scale,
                 0,
                 interpolation=InterpolationMode.BILINEAR,
-                fill=0,
+                fill=image_fill,
             )
             mask = TF.affine(
                 mask,

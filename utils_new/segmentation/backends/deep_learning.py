@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from utils_new.segmentation.model_output import decode_output
+from utils_new.configuration.training import PAD_RESIZE_MODES, VALID_TRAIN_RESIZE_MODES, VALID_INFERENCE_RESIZE_MODES
 
 
 # ------------------ Логирование с немедленным выводом ------------------
@@ -23,10 +24,7 @@ ONNX_AVAILABLE = find_spec('onnxruntime') is not None
 
 
 # Допустимые режимы ресайза
-# Для ОБУЧЕНИЯ:      hard / keep_aspect_pad / random_crop
-# Для ИНФЕРЕНСА:     hard / keep_aspect_pad  (random_crop не используется — теряет кадр)
-VALID_TRAIN_RESIZE_MODES = ("hard", "keep_aspect_pad", "random_crop")
-VALID_INFERENCE_RESIZE_MODES = ("hard", "keep_aspect_pad")
+# Inference preserves the full frame; centered pads may be black or white.
 
 
 class BaseSegmentor:
@@ -78,11 +76,11 @@ class TorchSegmentor(BaseSegmentor):
     def _resolve_resize_mode(self):
         """
         Возвращает эффективный режим ресайза для ИНФЕРЕНСА.
-        Гарантированно возвращает только 'hard' или 'keep_aspect_pad'.
+        Возвращает hard или padding с чёрным/белым заполнением.
 
         Логика:
           • metadata['resize_mode'] == 'hard'            → 'hard';
-          • metadata['resize_mode'] == 'keep_aspect_pad' → 'keep_aspect_pad';
+          • keep_aspect_pad / keep_aspect_pad_white сохраняют свой цвет полей;
           • metadata['resize_mode'] == 'random_crop'     → берём
             metadata['inference_resize_mode'] (задаётся пользователем в UI);
             если не задано — безопасный дефолт 'keep_aspect_pad'
@@ -91,10 +89,8 @@ class TorchSegmentor(BaseSegmentor):
         """
         mode = self.metadata.get('resize_mode')
 
-        if mode == 'hard':
-            return 'hard'
-        if mode == 'keep_aspect_pad':
-            return 'keep_aspect_pad'
+        if mode in VALID_INFERENCE_RESIZE_MODES:
+            return mode
         if mode == 'random_crop':
             inference_mode = self.metadata.get('inference_resize_mode')
             if inference_mode in VALID_INFERENCE_RESIZE_MODES:
@@ -115,7 +111,7 @@ class TorchSegmentor(BaseSegmentor):
         Ресайз + опциональный padding + опциональная нормализация.
 
         Режим инференса берётся из self._resolve_resize_mode() —
-        только 'hard' или 'keep_aspect_pad'. Никаких кропов —
+        hard или padding (чёрные/белые поля). Никаких кропов —
         информация о кадре не теряется.
 
         Возвращает:
@@ -165,12 +161,12 @@ class TorchSegmentor(BaseSegmentor):
         """
         Приводит маску (H', W') к исходному (orig_h, orig_w).
 
-        Для 'keep_aspect_pad':
+        Для padding с чёрными/белыми полями:
             вырезаем padding-область, затем ресайзим NEAREST.
         Для 'hard':
             просто ресайзим NEAREST.
         """
-        if resize_mode == 'keep_aspect_pad':
+        if resize_mode in PAD_RESIZE_MODES:
             pl, pt, nh, nw = pad_info
             # Обрезаем padding (если рабочая область меньше целевого квадрата)
             mask_np = mask_np[pt:pt + nh, pl:pl + nw]
@@ -194,10 +190,10 @@ class UNetSegmentor(TorchSegmentor):
 
     Препроцессинг:
         normalize           — ImageNet-нормализация (bool)
-        resize_mode         — 'hard' / 'keep_aspect_pad' / 'random_crop'
+        resize_mode         — 'hard' / 'keep_aspect_pad' / 'keep_aspect_pad_white' / 'random_crop'
                               (random_crop на инференсе заменяется на
                                inference_resize_mode, см. _resolve_resize_mode)
-        inference_resize_mode — 'hard' / 'keep_aspect_pad', используется только
+        inference_resize_mode — hard или padding (чёрный/белый), используется только
                                 если обучение шло с random_crop.
     """
     def load(self, weights_path=None, encoder=None, input_size=None):
@@ -297,7 +293,7 @@ class UNetSegmentor(TorchSegmentor):
         # Обратная совместимость: старый bool-ключ keep_aspect_ratio
         if 'resize_mode' in meta and meta['resize_mode'] in VALID_TRAIN_RESIZE_MODES:
             self.metadata['resize_mode'] = meta['resize_mode']
-            self.metadata['keep_aspect_ratio'] = (meta['resize_mode'] == 'keep_aspect_pad')
+            self.metadata['keep_aspect_ratio'] = meta['resize_mode'] in PAD_RESIZE_MODES
         elif 'keep_aspect_ratio' in meta:
             # Старое поле: конвертируем в новый формат
             self.metadata['resize_mode'] = ('keep_aspect_pad'
@@ -433,10 +429,10 @@ class DeepLabV3Segmentor(TorchSegmentor):
 
     Препроцессинг:
         normalize             — ImageNet-нормализация (bool)
-        resize_mode           — 'hard' / 'keep_aspect_pad' / 'random_crop'
+        resize_mode           — 'hard' / 'keep_aspect_pad' / 'keep_aspect_pad_white' / 'random_crop'
                                 (random_crop на инференсе заменяется на
                                  inference_resize_mode, см. _resolve_resize_mode)
-        inference_resize_mode — 'hard' / 'keep_aspect_pad', используется только
+        inference_resize_mode — hard или padding (чёрный/белый), используется только
                                 если обучение шло с random_crop.
 
     Архитектура:
@@ -568,7 +564,7 @@ class DeepLabV3Segmentor(TorchSegmentor):
         # resize_mode: с backward-compat
         if 'resize_mode' in meta and meta['resize_mode'] in VALID_TRAIN_RESIZE_MODES:
             self.metadata['resize_mode'] = meta['resize_mode']
-            self.metadata['keep_aspect_ratio'] = (meta['resize_mode'] == 'keep_aspect_pad')
+            self.metadata['keep_aspect_ratio'] = meta['resize_mode'] in PAD_RESIZE_MODES
         elif 'keep_aspect_ratio' in meta:
             self.metadata['resize_mode'] = ('keep_aspect_pad'
                                             if meta['keep_aspect_ratio'] else 'hard')
@@ -949,7 +945,7 @@ class ONNXSegmentor(BaseSegmentor):
         if mode == 'random_crop':
             mode = self.metadata.get('inference_resize_mode', 'keep_aspect_pad')
         if mode not in VALID_INFERENCE_RESIZE_MODES:
-            raise ValueError('resize_mode инференса: hard или keep_aspect_pad.')
+            raise ValueError('resize_mode инференса: hard, keep_aspect_pad или keep_aspect_pad_white.')
 
     def load(self, model_path):
         from utils_new.import_export.model_load import reject_gguf
@@ -1001,16 +997,9 @@ class ONNXSegmentor(BaseSegmentor):
         if mode == 'random_crop':
             mode = self.metadata.get('inference_resize_mode', 'keep_aspect_pad')
         if mode not in VALID_INFERENCE_RESIZE_MODES:
-            raise ValueError("ONNX resize_mode: hard или keep_aspect_pad.")
-        if mode == 'keep_aspect_pad':
-            scale = min(h_in / original[0], w_in / original[1])
-            nh, nw = max(1, round(original[0] * scale)), max(1, round(original[1] * scale))
-            top, left = (h_in - nh) // 2, (w_in - nw) // 2
-            prepared = np.zeros((h_in, w_in, 3), np.uint8)
-            prepared[top:top + nh, left:left + nw] = cv2.resize(rgb, (nw, nh))
-        else:
-            prepared = cv2.resize(rgb, (w_in, h_in))
-            top, left, nh, nw = 0, 0, h_in, w_in
+            raise ValueError("ONNX resize_mode: hard, keep_aspect_pad или keep_aspect_pad_white.")
+        from utils_new.images.processing import resize_segmentation_pair
+        prepared, _, (left, top, nh, nw) = resize_segmentation_pair(rgb, None, (h_in,w_in), mode)
         prepared = prepared.astype(np.float32) / 255
         if self.metadata['normalize']:
             prepared = (prepared - np.array([.485, .456, .406], np.float32)) / np.array([.229, .224, .225], np.float32)

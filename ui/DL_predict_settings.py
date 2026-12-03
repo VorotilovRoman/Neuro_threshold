@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source as source_dialogs
+from utils_new.configuration.training import VALID_TRAIN_RESIZE_MODES, VALID_INFERENCE_RESIZE_MODES
 
 
 def apply_yolo_export_metadata(metadata, conf, iou, imgsz=None):
@@ -253,12 +254,13 @@ class UNetInferenceSettings(BaseInferenceSettings):
         ov_form.addRow("Нормализация:", self._normalize_override)
 
         self._resize_mode_override = QComboBox()
-        self._resize_mode_override.addItems(["hard", "keep_aspect_pad", "random_crop"])
+        self._resize_mode_override.addItems(VALID_TRAIN_RESIZE_MODES)
         self._resize_mode_override.setEnabled(False)
         self._resize_mode_override.setToolTip(
             "Режим, использованный при ОБУЧЕНИИ:\n"
             "  • hard — жёсткий ресайз;\n"
-            "  • keep_aspect_pad — AR + padding;\n"
+            "  • keep_aspect_pad — AR + чёрные поля;\n"
+            "  • keep_aspect_pad_white — AR + белые поля;\n"
             "  • random_crop — случайный кроп (только обучение).\n\n"
             "Если выбран random_crop — требуется отдельный выбор режима\n"
             "ресайза при инференсе (поле ниже)."
@@ -267,13 +269,14 @@ class UNetInferenceSettings(BaseInferenceSettings):
 
         self._inference_resize_label = QLabel("Режим ресайза при ИНФЕРЕНСЕ:")
         self._inference_resize_override = QComboBox()
-        self._inference_resize_override.addItems(["keep_aspect_pad", "hard"])
+        self._inference_resize_override.addItems(VALID_INFERENCE_RESIZE_MODES)
         self._inference_resize_override.setCurrentText("keep_aspect_pad")
         self._inference_resize_override.setToolTip(
             "Как приводить кадр к input_size при инференсе.\n"
             "Используется только если обучение шло с random_crop\n"
-            "(оба варианта НЕ теряют информацию о кадре):\n"
+            "(все варианты сохраняют кадр):\n"
             "  • keep_aspect_pad — масштаб с сохранением AR + чёрные поля;\n"
+            "  • keep_aspect_pad_white — тот же масштаб + белые поля;\n"
             "  • hard — жёсткий ресайз до input_size × input_size."
         )
         self._inference_resize_label.setVisible(False)
@@ -378,11 +381,7 @@ class UNetInferenceSettings(BaseInferenceSettings):
 
         # --- resize_mode (с backward-compat fallback) ---
         train_rm = None
-        if "resize_mode" in metadata and metadata["resize_mode"] in (
-            "hard",
-            "keep_aspect_pad",
-            "random_crop",
-        ):
+        if "resize_mode" in metadata and metadata["resize_mode"] in VALID_TRAIN_RESIZE_MODES:
             train_rm = metadata["resize_mode"]
             idx = self._resize_mode_override.findText(train_rm)
             if idx >= 0:
@@ -413,7 +412,7 @@ class UNetInferenceSettings(BaseInferenceSettings):
         # 2) Иначе — сбрасываем в дефолт 'keep_aspect_pad',
         #    чтобы не тащить значение от предыдущей модели.
         saved = metadata.get("inference_resize_mode")
-        if saved in ("hard", "keep_aspect_pad"):
+        if saved in VALID_INFERENCE_RESIZE_MODES:
             idx = self._inference_resize_override.findText(saved)
             if idx >= 0:
                 self._inference_resize_override.setCurrentIndex(idx)
@@ -488,10 +487,10 @@ class UNetInferenceSettings(BaseInferenceSettings):
                     "доступно."
                 )
             val = self._inference_resize_override.currentText()
-            if val not in ("hard", "keep_aspect_pad"):
+            if val not in VALID_INFERENCE_RESIZE_MODES:
                 return False, (
                     "Выберите режим ресайза при инференсе:\n"
-                    "  • keep_aspect_pad\n  • hard"
+                    "  • keep_aspect_pad\n  • keep_aspect_pad_white\n  • hard"
                 )
         return True, ""
 
@@ -608,12 +607,13 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
         ov_form.addRow("Нормализация:", self._normalize_override)
 
         self._resize_mode_override = QComboBox()
-        self._resize_mode_override.addItems(["hard", "keep_aspect_pad", "random_crop"])
+        self._resize_mode_override.addItems(VALID_TRAIN_RESIZE_MODES)
         self._resize_mode_override.setEnabled(False)
         self._resize_mode_override.setToolTip(
             "Режим, использованный при ОБУЧЕНИИ:\n"
             "  • hard — жёсткий ресайз;\n"
-            "  • keep_aspect_pad — AR + padding;\n"
+            "  • keep_aspect_pad — AR + чёрные поля;\n"
+            "  • keep_aspect_pad_white — AR + белые поля;\n"
             "  • random_crop — случайный кроп (только обучение).\n\n"
             "Для DeepLab обычно используется hard."
         )
@@ -621,7 +621,7 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
 
         self._inference_resize_label = QLabel("Режим ресайза при ИНФЕРЕНСЕ:")
         self._inference_resize_override = QComboBox()
-        self._inference_resize_override.addItems(["keep_aspect_pad", "hard"])
+        self._inference_resize_override.addItems(VALID_INFERENCE_RESIZE_MODES)
         self._inference_resize_override.setCurrentText("hard")
         self._inference_resize_override.setToolTip(
             "Как приводить кадр к input_size при инференсе.\n"
@@ -773,11 +773,7 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
 
         # --- resize_mode (с backward-compat) ---
         train_rm = None
-        if "resize_mode" in metadata and metadata["resize_mode"] in (
-            "hard",
-            "keep_aspect_pad",
-            "random_crop",
-        ):
+        if "resize_mode" in metadata and metadata["resize_mode"] in VALID_TRAIN_RESIZE_MODES:
             train_rm = metadata["resize_mode"]
             idx = self._resize_mode_override.findText(train_rm)
             if idx >= 0:
@@ -798,7 +794,7 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
 
         # --- inference_resize_mode ---
         saved = metadata.get("inference_resize_mode")
-        if saved in ("hard", "keep_aspect_pad"):
+        if saved in VALID_INFERENCE_RESIZE_MODES:
             idx = self._inference_resize_override.findText(saved)
             if idx >= 0:
                 self._inference_resize_override.setCurrentIndex(idx)
@@ -874,10 +870,10 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
                     "доступно."
                 )
             val = self._inference_resize_override.currentText()
-            if val not in ("hard", "keep_aspect_pad"):
+            if val not in VALID_INFERENCE_RESIZE_MODES:
                 return False, (
                     "Выберите режим ресайза при инференсе:\n"
-                    "  • hard\n  • keep_aspect_pad"
+                    "  • hard\n  • keep_aspect_pad\n  • keep_aspect_pad_white"
                 )
         if not self._num_classes_override.isEnabled():
             # значение известное, ок
