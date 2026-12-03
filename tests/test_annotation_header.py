@@ -111,7 +111,7 @@ with TemporaryDirectory() as directory:
   else:
    pane.navigate(2);wait(lambda:pane.job is None)
    previous=pane.dataset.samples[2].classification.class_id
-   pane.class_combo.setCurrentIndex(1);pane.assign_class();pane.split.setCurrentText('test');pane.set_split()
+   pane.class_combo.setCurrentIndex(1);pane.assign_class();assert not hasattr(pane,'set_split')
    assert pane.dataset.samples[2].classification.class_id==previous and pane.dataset.samples[2].split=='val'
    pane.clear_class.click();assert pane.dataset.samples[2].classification.class_id is None and pane.dirty
   saved=root/f'{task}_edited.json'
@@ -134,11 +134,11 @@ with TemporaryDirectory() as directory:
  y=root/'pose.yaml';y.write_text('kpt_shape: [4, 3]')
  with patch('ui.task_annotations.sources.get_open_file',return_value=(str(y),'')),patch('ui.task_annotations.sources.confirm_dataset_import',return_value=[str(y)]) as confirm,patch.object(p,'load_source') as load:
   p.nav.source_widget.button('yolo_yaml').menu().actions()[0].trigger()
-  confirm.assert_called_once();load.assert_called_once_with([str(y)],None)
+  confirm.assert_called_once();load.assert_called_once_with([str(y)])
  paths=[str(root/'train.json'),str(root/'val.json')]
  for path in paths:Path(path).write_text('{"images": [], "annotations": []}')
- with patch('ui.task_annotations.sources.choose_coco_sources',return_value=paths),patch('ui.task_annotations.sources.confirm_dataset_import') as confirm,patch('ui.task_annotations.QInputDialog.getItem',return_value=('val',True)),patch.object(p,'load_source') as load:
+ with patch('ui.task_annotations.sources.choose_coco_sources',return_value=paths),patch('ui.task_annotations.sources.confirm_dataset_import') as confirm,patch('ui.task_annotations.QInputDialog.getItem') as choose_split,patch.object(p,'load_source') as load:
   p.nav.source_widget.button('coco').click()
-  confirm.assert_not_called();load.assert_called_once_with(paths,'val')
+  confirm.assert_not_called();choose_split.assert_not_called();load.assert_called_once_with(paths)
  w.close()
 ''')
