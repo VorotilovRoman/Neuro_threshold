@@ -1,12 +1,14 @@
 """Dataset analysis: duplicates Qt controller."""
 
 import os
+from html import escape
 
 import cv2
 import numpy as np
 from PyQt5.QtCore import Qt
+from PyQt5 import sip
 from PyQt5.QtGui import QColor, QPixmap
-from PyQt5.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ui.dataset_audit.page_helpers import TrainingImageLabel
 from utils_new.dataset_audit.objects import load_pair_annotations
@@ -75,6 +77,8 @@ class DatasetDuplicatesController:
                          f"Подтверждающих связей: {len(dups.get('matches', []))}; проверок пар: {dups.get('candidate_pairs', 0)}.")
         if dups.get('updated_after_deletion'):
             lines.append('Группы обновлены после удаления по сохранённому анализу, без повторного MD5/SIFT.')
+        if dups.get('updated_after_move'):
+            lines.append('Пути и утечки обновлены после переноса между выборками, без повторного MD5/SIFT.')
         lines.extend(dups.get('warnings', []))
         if dups.get("errors"):
             lines.append(f"Не проверено файлов: {len(dups['errors'])}.")
@@ -232,9 +236,91 @@ class DatasetDuplicatesController:
             container = card_widget.parentWidget()
             header = getattr(container, '_duplicate_header', None)
             if header is not None:
-                remaining = sum(not card.isHidden() for card in container.findChildren(QWidget, 'pair_card', Qt.FindDirectChildrenOnly))
-                header.setText(f"Осталось пар в открытой группе: <b>{remaining}</b>. Остальные снимки не перезагружались.")
-                container.window().setWindowTitle(f"Группа дубликатов #{container._duplicate_group_num} — осталось пар: {remaining}")
+                self._refresh_dup_group_header(container)
+
+    def _refresh_dup_group_header(self, container):
+        from collections import Counter
+        from utils_new.import_export.dataset_export import infer_split
+        cards = [card for card in container.findChildren(QWidget, 'pair_card', Qt.FindDirectChildrenOnly) if not card.isHidden()]
+        counts = Counter(split for card in cards for split in
+                         (self._analysis_splits.get(card._pair_current[0]) or {infer_split(card._pair_current[0])}))
+        assigned = set(counts)-{'unknown'}
+        status = 'Разные выборки' if len(assigned)>1 else 'Выборка не определена' if counts['unknown'] else 'В одной выборке' if cards else 'Группа пуста'
+        container._duplicate_header.setText(f'<b>Группа дубликатов #{container._duplicate_group_num}</b> | Пар: {len(cards)}<br>'
+                                           f"train: {counts['train']} · val: {counts['val']} · test: {counts['test']} | {status}")
+        container.window().setWindowTitle(f'Группа дубликатов #{container._duplicate_group_num} — осталось пар: {len(cards)}')
+
+    def _refresh_dup_card_info(self, card):
+        image, label = card._pair_current
+        from utils_new.import_export.dataset_export import infer_split
+        splits = self._analysis_splits.get(image) or {infer_split(image)}
+        card._pair_info.setText(f'<b>#{card._pair_number}</b> — <code>{escape(os.path.basename(image))}</code><br>'
+                               f'Выборка: <b>{escape(", ".join(sorted(splits)))}</b><br>'
+                               f'Метка: {escape(os.path.basename(label) if label else "—")} | Путь: {escape(image)}')
+
+    def _set_dup_move_busy(self, card, busy):
+        if sip.isdeleted(card): return
+        container = card.parentWidget()
+        if container is None: return
+        for button in container.findChildren(QPushButton):
+            if button.property('pairMutationAction'): button.setEnabled(not busy)
+
+    def _move_pair_from_dup(self, card, split):
+        from ui.dataset_loading import dataset_tasks
+        from utils_new.dataset_audit.splits import PairSplitMoveJob
+        if self._closing or sip.isdeleted(card) or not self._dataset_ready(): return
+        tasks = dataset_tasks(self)
+        if tasks.busy('pair_move_plan') or tasks.busy('pair_move'): return
+        if tasks.busy('export'):
+            QMessageBox.warning(card.window(), 'Перенос пары', 'Дождитесь завершения экспорта датасета.')
+            return
+        pair = tuple(card._pair_current)
+        request = dict(pair=pair, split=split, pairs=list(self.pairs),
+                       yaml_path=getattr(self, '_source_yaml_path', None), dataset_type=self.dataset_type)
+        revision = self._dataset_revision
+        self._set_dup_move_busy(card, True)
+        def finish(result):
+            self._set_dup_move_busy(card, False)
+            self._update_filtered_export_button()
+            if result.get('error'):
+                self._audit_log(result['error'], tag='MOVE', level='ERROR')
+                if not sip.isdeleted(card): QMessageBox.warning(card.window(), 'Перенос пары', result['error'])
+            elif not result.get('cancelled'):
+                self._on_pair_moved_in_state(result)
+                for current in self.findChildren(QWidget, 'pair_card'):
+                    if tuple(getattr(current, '_pair_current', ())) == tuple(result['old_pair']):
+                        current._pair_current = result['new_pair']
+                        self._refresh_dup_card_info(current)
+                        self._refresh_dup_group_header(current.parentWidget())
+                self._audit_log(f"Перенесена пара: {result['old_pair'][0]} → {result['new_pair'][0]}; split={result['split']}", tag='MOVE', level='OK')
+        def planned(result):
+            if result.get('error') or result.get('cancelled'):
+                finish(result); return
+            if sip.isdeleted(card) or not card.window().isVisible() or revision != self._dataset_revision:
+                self._set_dup_move_busy(card, False); return
+            plan = result['plan']
+            changes = '\n'.join(f"{row['source']}\n→ {row['target']}" for row in plan['files'])
+            metadata = '\n'.join(row['path'] for row in plan['metadata'])
+            if not changes and not metadata:
+                self._set_dup_move_busy(card, False)
+                QMessageBox.information(card.window(), 'Перенос пары', 'Пара уже находится в выбранной выборке.')
+                return
+            question = f'Перенести пару в {split}?\n\n{changes}'
+            if metadata: question += '\n\nОбновить YAML (выборки будут сохранены явными списками снимков):\n'+metadata
+            if QMessageBox.question(card.window(), 'Перенос пары', question,
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                self._set_dup_move_busy(card, False); return
+            self._dataset_revision += 1
+            self.btn_export_filtered.setEnabled(False)
+            self.scans.invalidate()
+            tasks.invalidate('filters'); tasks.invalidate('export')
+            for name in ('_audit_thread', '_cluster_thread', '_report_thread', '_val_thread'):
+                worker = getattr(self, name, None)
+                if worker is not None: worker.close()
+            tasks.start('pair_move', PairSplitMoveJob, plan, True, label='Перенос пары между выборками',
+                        finished=finish, deliver_errors=True)
+        tasks.start('pair_move_plan', PairSplitMoveJob, request, label='Проверка путей переноса',
+                    finished=planned, deliver_errors=True)
 
     def _open_dup_group_validation(self, pairs, group_num):
         """Одно окно с прокруткой, показывающее все пары группы
@@ -381,6 +467,16 @@ class DatasetDuplicatesController:
         )
         header.setWordWrap(True)
         v.addWidget(header)
+        from ui.operation_progress import OperationProgressView, progress_hub
+        progress_view = OperationProgressView(dlg)
+        progress_view.bind(progress_hub(self))
+        v.addWidget(progress_view)
+        def cancel_move():
+            tasks = getattr(self, '_dataset_tasks', None)
+            if tasks:
+                for key in ('pair_move_plan', 'pair_move'):
+                    if tasks.busy(key): tasks.jobs[key][0].cancel()
+        dlg.finished.connect(cancel_move)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -396,6 +492,8 @@ class DatasetDuplicatesController:
         for idx, img_path, lbl_path, pix, err in rendered:
             card = QWidget()
             card.setObjectName("pair_card")
+            card._pair_current = (img_path, lbl_path)
+            card._pair_number = idx
             card.setStyleSheet(
                 "QWidget#pair_card {"
                 " background-color: #fafafa;"
@@ -415,6 +513,8 @@ class DatasetDuplicatesController:
             )
             info.setWordWrap(True)
             info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            card._pair_info = info
+            self._refresh_dup_card_info(card)
             card_lay.addWidget(info)
 
             if err:
@@ -441,15 +541,24 @@ class DatasetDuplicatesController:
 
             del_row = QHBoxLayout()
             del_row.addStretch()
+            move_button = QPushButton('Переместить пару…')
+            move_button.setProperty('pairMutationAction', True)
+            move_button.setToolTip('Перенести снимок и TXT/маску в train/val/test; обновить YAML без перезаписи файлов.')
+            move_menu = QMenu(move_button)
+            for split in ('train', 'val', 'test'):
+                move_menu.addAction(split, lambda checked=False, c=card, split=split: self._move_pair_from_dup(c, split))
+            move_button.setMenu(move_menu)
+            del_row.addWidget(move_button)
             btn_del = QPushButton("🗑 Удалить пару")
+            btn_del.setProperty('pairMutationAction', True)
             btn_del.setStyleSheet(
                 "background-color: #d32f2f; color: white; "
                 "font-weight: bold; padding: 4px 14px;"
             )
             btn_del.setToolTip("Удалить изображение и файл разметки/маски с диска.")
             btn_del.clicked.connect(
-                lambda _checked=False, c=card, ip=img_path, lp=lbl_path: (
-                    self._on_delete_pair_from_dup(c, ip, lp)
+                lambda _checked=False, c=card: (
+                    self._on_delete_pair_from_dup(c, *c._pair_current)
                 )
             )
             del_row.addWidget(btn_del)
@@ -468,4 +577,5 @@ class DatasetDuplicatesController:
         btn_row.addWidget(btn_close)
         v.addLayout(btn_row)
 
+        self._refresh_dup_group_header(container)
         dlg.exec_()

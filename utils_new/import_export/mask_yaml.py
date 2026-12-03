@@ -57,6 +57,8 @@ def _mask_split_pairs(cfg, root, split, *, strict, log=None):
     aliases = ("val", "valid", "validation") if split == "val" else (split,)
     key = next((key for key in aliases if key in cfg or key + "_images" in cfg), split)
     raw = cfg.get(key + "_images", cfg.get(key))
+    if raw == []:
+        return []  # An explicit empty split is valid after moving its last pair.
     default_images, default_masks = root / "images" / key, root / "masks" / key
     if raw is None:
         if not default_images.exists() and not default_masks.exists():

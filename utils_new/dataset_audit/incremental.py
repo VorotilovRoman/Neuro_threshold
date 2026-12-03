@@ -1,8 +1,28 @@
-"""Prune completed audit snapshots after deletion. No filesystem or Qt access."""
+"""Update completed audit snapshots after deletion/moves, without file reads or Qt."""
 from copy import deepcopy
 
 from utils_new.dataset_audit.checks import LeakageChecker
 from utils_new.dataset_audit.quality import summarize_quality
+
+
+def remap_snapshot_paths(value, paths):
+    """Coordinates/arrays stay unchanged; replace exact path values and map keys."""
+    if isinstance(value, str):
+        if value in paths:
+            return paths[value]
+        for old, new in paths.items():
+            if value.startswith(old+':'):
+                return new+value[len(old):]
+        return value
+    if isinstance(value, dict):
+        return {remap_snapshot_paths(k, paths): remap_snapshot_paths(v, paths) for k, v in value.items()}
+    if isinstance(value, list):
+        return [remap_snapshot_paths(v, paths) for v in value]
+    if isinstance(value, tuple):
+        return tuple(remap_snapshot_paths(v, paths) for v in value)
+    if isinstance(value, set):
+        return {remap_snapshot_paths(v, paths) for v in value}
+    return value
 
 
 def filter_without_images(snapshot, removed):

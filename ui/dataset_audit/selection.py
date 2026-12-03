@@ -407,6 +407,66 @@ class DatasetSelectionController:
         # Compatibility for internal callers that already removed a source row.
         self._prune_deleted_images({img_path})
 
+    def _on_pair_moved_in_state(self, result):
+        """Paths changed, pixels/labels did not: reuse the complete measurements."""
+        from utils_new.dataset_audit.incremental import remap_snapshot_paths
+        from utils_new.dataset_audit.checks import LeakageChecker
+        old_pair, new_pair = result['old_pair'], result['new_pair']
+        paths = {old: new for old, new in zip(old_pair, new_pair) if old and new and old != new}
+        remap = lambda value: remap_snapshot_paths(value, paths)
+        selected = self.dup_table.currentRow()
+        selected_group = remap(self._dup_groups_by_row[selected]) if 0 <= selected < len(self._dup_groups_by_row) else []
+        for name in ('pairs', 'filtered_pairs', '_analysis_splits', '_pair_display_cache', '_pair_list_items',
+                     '_pair_class_cache', '_analysis_objects_cache', '_inspection_result', '_inspection_partial',
+                     '_filter_result_cache', '_last_quality', '_last_heatmap', '_last_dup', '_last_cluster_data',
+                     '_last_audit_meta', '_last_audit_results', '_last_audit_all_results', '_last_audit_display'):
+            if hasattr(self, name): setattr(self, name, remap(getattr(self, name)))
+        self._analysis_splits[new_pair[0]] = {result['split']}
+        self.validator._cache = remap(self.validator._cache)
+        self.validator.details = remap(self.validator.details)
+        self.validator._image_cache = remap(self.validator._image_cache)
+        self.scans.quality_rows = remap(self.scans.quality_rows)
+        clear_brightness_cache(set(paths))
+        self.file_list.blockSignals(True)
+        try:
+            for i in range(self.file_list.count()):
+                item = self.file_list.item(i)
+                item.setData(Qt.UserRole, remap(item.data(Qt.UserRole)))
+                item.setData(Qt.UserRole+1, remap(item.data(Qt.UserRole+1)))
+        finally:
+            self.file_list.blockSignals(False)
+        # Quality/cluster plots and statistics are unchanged; update their links only.
+        for name in ('quality_table', 'cluster_table', 'audit_table'):
+            table = getattr(self, name, None)
+            if table is None: continue
+            table.blockSignals(True)
+            try:
+                for row in range(table.rowCount()):
+                    for column in range(table.columnCount()):
+                        item = table.item(row, column)
+                        if item is None: continue
+                        item.setText(remap(item.text()))
+                        tip = item.toolTip()
+                        for old, new in paths.items(): tip = tip.replace(old, new)
+                        item.setToolTip(tip)
+                        item.setData(Qt.UserRole, remap(item.data(Qt.UserRole)))
+            finally:
+                table.blockSignals(False)
+        if self._last_dup is not None:
+            self._last_dup['updated_after_move'] = True
+            self._last_dup['leak'] = LeakageChecker.check(self._last_dup.get('exact', [])+self._last_dup.get('near', []),
+                                                        self.pairs, self._analysis_splits)
+            self.present_duplicates(self._last_dup)
+            matches = [len(set(group) & set(selected_group)) for group in self._dup_groups_by_row]
+            if matches and max(matches): self.dup_table.selectRow(matches.index(max(matches)))
+        self._last_validation = None
+        self.val_table.setRowCount(0)
+        self.val_summary_label.setText('Выборки изменены. Повторите валидацию модели при необходимости.')
+        self.report_summary.setPlainText('Пути и выборки обновлены. Сохраните новый отчёт анализа.')
+        self.analysis_status.setText('Пара перенесена. Измерения и группы сохранены; поиск копий не перезапускался.')
+        self.refresh_workspace_summary()
+        self._update_filtered_export_button()
+
     def _prune_deleted_images(self, removed, *, render_metrics=True):
         from utils_new.dataset_audit.incremental import (
             duplicates_without_images, filter_without_images, heatmap_without_images,
@@ -564,7 +624,7 @@ class DatasetSelectionController:
         tasks = getattr(self, '_dataset_tasks', None)
         ready = (not self._closing and self._filters_applied and
                  bool(self.filtered_pairs if pairs is None else pairs) and
-                 not (tasks and (tasks.busy('export') or tasks.busy('filters'))))
+                 not (tasks and any(tasks.busy(key) for key in ('export', 'filters', 'pair_move', 'pair_move_plan'))))
         self.btn_export_filtered.setEnabled(ready)
 
     def export_filtered_dataset(self):
@@ -575,6 +635,9 @@ class DatasetSelectionController:
         from utils_new.import_export.dataset_export import DatasetSubsetExportJob
         tasks = dataset_tasks(self)
         if tasks.busy('export'):
+            return
+        if tasks.busy('pair_move') or tasks.busy('pair_move_plan'):
+            QMessageBox.warning(self, 'Экспорт', 'Дождитесь завершения переноса пары между выборками.')
             return
         if not self._dataset_ready() or tasks.busy('filters') or not self._filters_applied:
             QMessageBox.warning(self, 'Экспорт', 'Дождитесь проверки датасета и применения фильтров.')
