@@ -7,7 +7,6 @@ import sys as _sys
 from PyQt5.QtCore import Qt, QItemSelectionModel
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
-    QApplication,
     QFileDialog,
     QMenu,
     QMessageBox,
@@ -15,15 +14,12 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.dataset_audit import presentation as audit_presentation
-from ui.dataset_audit.lifecycle import serialized_scan
 from ui.settings_service import settings
 from utils_new.dataset_audit.analysis import (
     ClassImbalanceAnalyzer,
-    DatasetAnalyzer,
     FilterParams,
     clear_brightness_cache,
 )
-from concurrent.futures import CancelledError
 
 get_class_color = settings.get_dataset_class_color
 
@@ -100,7 +96,7 @@ class DatasetSelectionController:
         self._filters_applied = True
         self._filter_result_cache = result if not result.get("error") else None
         self._pair_class_cache = result.get('dominant_classes', {})
-        self.btn_export_filtered.setEnabled(bool(result.get('filtered_pairs')))
+        self._update_filtered_export_button(result.get('filtered_pairs', []))
         if result["error"]:
             self._audit_log(
                 f"Ошибка фильтрации: {result['error']}", tag="ANALYSIS", level="ERROR"
@@ -564,78 +560,75 @@ class DatasetSelectionController:
                     it.setBackground(QColor(255, 220, 220))
                 self.dup_table.setItem(r, c, it)
 
-    @serialized_scan
+    def _update_filtered_export_button(self, pairs=None):
+        tasks = getattr(self, '_dataset_tasks', None)
+        ready = (not self._closing and self._filters_applied and
+                 bool(self.filtered_pairs if pairs is None else pairs) and
+                 not (tasks and (tasks.busy('export') or tasks.busy('filters'))))
+        self.btn_export_filtered.setEnabled(ready)
+
     def export_filtered_dataset(self):
+        if self._closing:
+            return
+        from copy import deepcopy
+        from ui.dataset_loading import dataset_tasks
+        from utils_new.import_export.dataset_export import DatasetSubsetExportJob
+        tasks = dataset_tasks(self)
+        if tasks.busy('export'):
+            return
+        if not self._dataset_ready() or tasks.busy('filters') or not self._filters_applied:
+            QMessageBox.warning(self, 'Экспорт', 'Дождитесь проверки датасета и применения фильтров.')
+            return
         if not self.filtered_pairs:
-            QMessageBox.warning(self, "Ошибка", "Нет данных для экспорта.")
+            QMessageBox.warning(self, 'Экспорт', 'Нет снимков, прошедших фильтры.')
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "Папка для датасета")
-        if not out_dir:
-            return
-        progress = None
         try:
-            class_names = (
-                audit_presentation.get_class_names_included
-                if self.chk_exclude_classes_from_files.isChecked()
-                else audit_presentation.get_class_names_by_orig_id
-            )(self.class_table)
-
-            included_class_ids = None
-            if self.chk_exclude_classes_from_files.isChecked():
-                included_class_ids = audit_presentation.get_included_class_ids(
-                    self.class_table
-                )
-                self._audit_log(
-                    f"Экспорт с фильтрацией разметки по классам: "
-                    f"оставлены только {sorted(included_class_ids)}",
-                    tag="EXPORT",
-                )
-
-            self.progress_bar.setVisible(True)
-            self.progress_bar.setRange(0, len(self.filtered_pairs))
-            from ui.operation_progress import ToolbarProgress
-            progress = ToolbarProgress('Экспорт выбранных снимков', 'Остановить', 0,
-                                       len(self.filtered_pairs), self, process_events=True)
-
-            def on_progress(c, t):
-                self.progress_bar.setValue(c)
-                progress.setValue(c)
-                if c % 50 == 0:
-                    QApplication.processEvents()
-
-            DatasetAnalyzer.export_subset(
-                self.filtered_pairs,
-                out_dir,
-                class_names,
-                progress_cb=on_progress,
-                log_cb=self.log,
-                cancel_check=lambda: self._closing or progress.wasCanceled(),
-                included_class_ids=included_class_ids,
-                split_by_image=self._analysis_splits,
-                dataset_type=self.dataset_type,
-                input_format=self.input_format,
-            )
-
-            self.progress_bar.setVisible(False)
-            self._last_export_dir = out_dir
-            self.btn_open_last_export.setEnabled(True)
-            self._audit_log(
-                f"Экспорт: {len(self.filtered_pairs)} снимков → {out_dir}",
-                tag="EXPORT",
-                level="OK",
-            )
-            QMessageBox.information(
-                self,
-                "Успех",
-                f"Датасет создан: {out_dir}\nСнимков: {len(self.filtered_pairs)}",
-            )
-        except CancelledError:
-            self.log('Экспорт отменён. Незавершённый датасет не опубликован.')
-        except Exception as e:
-            self.progress_bar.setVisible(False)
-            self._audit_exception("Ошибка экспорта", e, tag="EXPORT")
+            # Class exclusion is an export option; all other filters must match
+            # the completed calculation rather than unsubmitted UI changes.
+            current = self._filter_settings()
+            applied = dict(getattr(self, '_applied_filter_settings', None) or {})
+            current.pop('exclude_classes_from_files', None)
+            applied.pop('exclude_classes_from_files', None)
+            if current != applied:
+                QMessageBox.warning(self, 'Фильтры изменены', 'Нажмите «Применить фильтры» перед экспортом.')
+                return
+            pairs = deepcopy(self.filtered_pairs)
+            exclude = self.chk_exclude_classes_from_files.isChecked()
+            class_names = (audit_presentation.get_class_names_included if exclude
+                           else audit_presentation.get_class_names_by_orig_id)(self.class_table)
+            included = audit_presentation.get_included_class_ids(self.class_table) if exclude else None
+            options = dict(included_class_ids=included, split_by_image=deepcopy(self._analysis_splits),
+                           dataset_type=self.dataset_type, input_format=self.input_format)
+            revision = self._dataset_revision
+            out_dir = QFileDialog.getExistingDirectory(self, 'Папка для датасета')
+            if not out_dir or self._closing:
+                return
+            if self._dataset_revision != revision:
+                self.log('Источник или фильтры изменились во время выбора папки. Повторите экспорт после применения фильтров.')
+                return
+            if included is not None:
+                self._audit_log(f'Экспорт с фильтрацией классов: {sorted(included)}', tag='EXPORT')
+            self.btn_export_filtered.setEnabled(False)
+            tasks.start('export', DatasetSubsetExportJob, pairs, out_dir, class_names, options,
+                        label='Экспорт отфильтрованного датасета',
+                        finished=self._filtered_export_finished, deliver_errors=True)
+        except Exception as error:
+            self._audit_exception('Не удалось запустить экспорт', error, tag='EXPORT')
+            self._update_filtered_export_button()
             if not self._closing:
-                QMessageBox.critical(self, "Ошибка экспорта", str(e))
-        finally:
-            if progress is not None:
-                progress.close()
+                QMessageBox.critical(self, 'Ошибка экспорта', str(error))
+
+    def _filtered_export_finished(self, result):
+        if self._closing:
+            return
+        self._update_filtered_export_button()
+        if result.get('cancelled'):
+            self.log('Экспорт отменён. Незавершённый датасет не опубликован.')
+        elif result.get('error'):
+            self._audit_log(result['error'], tag='EXPORT', level='ERROR')
+            QMessageBox.critical(self, 'Ошибка экспорта', result['error'])
+        else:
+            self._last_export_dir = result['out_dir']
+            self.btn_open_last_export.setEnabled(True)
+            self._audit_log(f"Экспорт: {result['count']} снимков → {result['out_dir']}", tag='EXPORT', level='OK')
+            QMessageBox.information(self, 'Успех', f"Датасет создан: {result['out_dir']}\nСнимков: {result['count']}")

@@ -12,6 +12,33 @@ from utils_new.import_export.yolo_labels import write_yolo_labels
 from utils_new.dataset_audit.objects import load_pair_annotations, image_size
 
 
+class DatasetSubsetExportJob:
+    """Immutable request data and callbacks; Qt delivery belongs to the worker."""
+    def __init__(self, pairs, out_dir, class_names, options=None):
+        from copy import deepcopy
+        self.pairs = deepcopy(list(pairs))
+        self.out_dir = str(out_dir)
+        self.class_names = deepcopy(class_names)
+        self.options = deepcopy(options or {})
+        self.cancelled = False
+        self.progress = lambda *_: None
+        self.log = lambda *_: None
+
+    def cancel(self):
+        self.cancelled = True
+
+    def run(self):
+        from concurrent.futures import CancelledError
+        try:
+            self.progress(0, 0)  # Metadata preflight has no copy percentage yet.
+            path = export_subset(self.pairs, self.out_dir, self.class_names,
+                                 progress_cb=self.progress, log_cb=self.log,
+                                 cancel_check=lambda: self.cancelled, **self.options)
+            return dict(yaml=path, out_dir=self.out_dir, count=len(self.pairs))
+        except CancelledError:
+            return dict(cancelled=True)
+
+
 def infer_split(path):
     # Match directory components, never filenames like 'contest.jpg' or 'training'.
     parts = str(path).replace("\\", "/").split("/")[:-1]
@@ -37,6 +64,12 @@ def export_subset(
     cancel_check=None,
     split_by_image=None,
 ):
+    def check_cancelled():
+        if cancel_check and cancel_check():
+            from concurrent.futures import CancelledError
+            raise CancelledError('Экспорт отменён.')
+
+    check_cancelled()
     target = Path(out_dir).resolve()
     if dataset_type not in (0, 1, 2):
         raise ValueError("Неизвестный вид датасета.")
@@ -61,6 +94,7 @@ def export_subset(
     entries = []
     outputs = set()
     for pair in filtered_pairs:
+        check_cancelled()
         image = Path(pair[0])
         aux = pair[1] if len(pair) > 1 else None
         size = image_size(image)
@@ -98,10 +132,7 @@ def export_subset(
                     parents=True
                 )
         for index, (image, aux, size, image_rel, label_rel) in enumerate(entries):
-            if cancel_check and cancel_check():
-                from concurrent.futures import CancelledError
-
-                raise CancelledError("Экспорт отменён.")
+            check_cancelled()
             shutil.copy2(image, stage / image_rel)
             if aux is None:
                 pass  # Preserve an unlabelled image; do not invent a background label/mask.
@@ -157,10 +188,7 @@ def export_subset(
             yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
-        if cancel_check and cancel_check():
-            from concurrent.futures import CancelledError
-
-            raise CancelledError("Экспорт отменён.")
+        check_cancelled()
         if target.exists():
             target.rmdir()
         os.replace(stage, target)
