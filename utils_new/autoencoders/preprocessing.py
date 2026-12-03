@@ -207,6 +207,39 @@ def append_edge(image, cfg):
     return image
 
 
+def read_image_for_ae(path, cfg):
+    """BGA keeps the exact Pillow samples (including 16-bit and alpha)."""
+    from utils_new.import_export.images import _check_decode_size, open_pillow_image, read_image_with_fallback
+
+    if cfg.get('preprocessing_version') == 'bga-percentile-pil-v1':
+        _check_decode_size(path)
+        with open_pillow_image(path) as source:
+            if source.mode == 'P':
+                raise ValueError('Палитровое изображение: сначала сохраните его в grayscale/RGB.')
+            return np.array(source)
+    return read_image_with_fallback(path)
+
+
+def _bga_preprocess(image, cfg):
+    """Match the supplied BGA script: mean channels, p1/p99, uint8, PIL bilinear."""
+    if cfg.get('in_channels') != 1 or cfg.get('keep_aspect', True) or cfg.get('use_edge_channel', False):
+        raise ValueError('BGA: grayscale, прямой resize без сохранения пропорций и без edge-канала.')
+    array = np.asarray(image, dtype=np.float32)
+    if array.ndim == 3:
+        array = array.mean(axis=2)
+    if array.ndim != 2 or not array.size or not np.isfinite(array).all():
+        raise ValueError('Ожидается конечное двумерное изображение.')
+    low, high = np.percentile(array, [1, 99])
+    if high-low < 1e-6:
+        raise ValueError('Снимок почти однородный: нормировка BGA 1–99% невозможна.')
+    normalized = np.clip((array-low)/(high-low), 0, 1)
+    pixels = (normalized*255.0).astype(np.uint8)
+    width, height = cfg['img_w'], cfg['img_h']
+    resized = Image.fromarray(pixels).resize((width, height), Image.Resampling.BILINEAR)
+    tensor = torch.from_numpy(np.array(resized).astype(np.float32)[None]/255.0)
+    return tensor, (0, 0, width, height)
+
+
 def preprocess_image_for_ae(image, cfg):
     """Return CHW image(+edge) and valid pixel bounds, with an explicit version.
 
@@ -219,6 +252,8 @@ def preprocess_image_for_ae(image, cfg):
     if cfg.get("in_channels", 3) not in (1, 3):
         raise ValueError("in_channels должен быть 1 или 3.")
     version = cfg.get("preprocessing_version", "legacy-opencv-v1")
+    if version == 'bga-percentile-pil-v1':
+        return _bga_preprocess(image, cfg)
     if version == "legacy-opencv-v1":
         return _legacy_preprocess(image, cfg)
     if version != "ae-pil-v1":

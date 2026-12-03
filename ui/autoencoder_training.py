@@ -82,6 +82,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         model_spec = [
             ('arch', 'Архитектура', list(ARCHITECTURES)),
             ('model_type', 'Режим', ['ae','vae']), ('in_channels', 'Снимок', [('Grayscale',1),('RGB',3)]),
+            ('preprocessing_version', 'Предобработка', [('Pillow (обычная)', 'ae-pil-v1'), ('BGA: 1–99% → uint8 → Pillow', 'bga-percentile-pil-v1')]),
             ('img_h','Высота H, px',(8,4096)), ('img_w','Ширина W, px',(8,4096)),
             ('latent_dim','Латентный вектор (Conv)',(1,8192)),
             ('latent_channels','Латентные каналы (spatial)',(1,8192)),
@@ -104,6 +105,8 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         for key,label,spec in model_spec:
             self.model_controls[key] = self._field(forms['masked' if key in ('patch_size','mask_ratio','mask_eval_seed','encoder_dim','encoder_depth','encoder_heads','decoder_dim','decoder_depth','decoder_heads') else 'model'], label, spec)
         self.io_info = self._hint(forms['model'], '')
+        self.layer_info = self._hint(forms['model'], '')
+        self.preprocessing_info = self._hint(forms['model'], '')
         self.masked_info = self._hint(forms['masked'], '')
         self._hint(forms['masked'],'MAE: ViT encoder видит только открытые patches. FCMAE: ConvNeXt V2 с масками активных позиций, плотные вычисления. MSE только на скрытых пикселях. Маски объектов из датасета не используются. Инференс: каждый patch восстанавливается скрытым; большее разрешение особенно дорого для внимания ViT.')
         self._hint(forms['model'], 'Conv: H/W кратны 16; U-Net/residual/ConvNeXt: кратны 8. '
@@ -219,7 +222,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         model={key:self._value(widget) for key,widget in self.model_controls.items()}
         try: model['bottleneck_dilations']=[int(value.strip()) for value in model['bottleneck_dilations'].split(',') if value.strip()]
         except ValueError as error: raise ValueError('Dilations: целые числа через запятую.') from error
-        model.update(preprocessing_version='ae-pil-v1',vae_use_mean=True,
+        model.update(vae_use_mean=True,
                      model_in_channels=model['in_channels']+int(model['use_edge_channel']),out_channels=model['in_channels'])
         if model['arch'] not in ('residual','convnext_v2','fcmae'):model.pop('blocks_per_stage',None)
         masked=model['arch'] in ('mae','fcmae')
@@ -233,6 +236,15 @@ class AutoencoderTrainWidget(BaseTrainWidget):
     def _capabilities(self, *_):
         if self._applying: return
         controls=self.model_controls;train=self.train_controls
+        bga=controls['preprocessing_version'].currentData()=='bga-percentile-pil-v1'
+        if bga:
+            self._applying=True
+            try:
+                for key,value in dict(in_channels=1,keep_aspect=False,use_edge_channel=False).items():self._set(controls[key],value)
+            finally:self._applying=False
+        controls['in_channels'].setEnabled(not bga)
+        controls['keep_aspect'].setEnabled(not bga)
+        controls['pad_value'].setEnabled(not bga and controls['keep_aspect'].isChecked())
         arch=controls['arch'].currentData();vae=controls['model_type'].currentData()=='vae'
         masked=arch in ('mae','fcmae');mae=arch=='mae';fcmae=arch=='fcmae'
         if masked and arch!=getattr(self,'_last_arch',arch):train['calibrate_thresholds'].setChecked(False)
@@ -257,7 +269,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         controls['blocks_per_stage'].setEnabled(spatial or fcmae)
         controls['skip_mode'].setEnabled(arch in ('unet','unet_v2'))
         controls['bottleneck_dilations'].setEnabled(v2)
-        controls['use_edge_channel'].setEnabled(v2 or spatial)
+        controls['use_edge_channel'].setEnabled((v2 or spatial) and not bga)
         controls['norm_type'].setEnabled(v2 or arch=='residual' or train['use_gan'].isChecked())
         controls['latent_dim'].setEnabled(conv);controls['latent_channels'].setEnabled(not conv and not masked)
         edge=(v2 or spatial) and controls['use_edge_channel'].isChecked()
@@ -280,6 +292,23 @@ class AutoencoderTrainWidget(BaseTrainWidget):
                              + (f" Параметров FC bottleneck ≈ {(3 if vae else 2)*(128 if arch=='conv' else 64)*(h//16)*(w//16)*controls['latent_dim'].value():,}." if conv else '')
                              + ('KL отключен: β=0.' if vae and train['beta_vae_target'].value()==0 else ''))
         self.masked_info.setText(self.io_info.text() if masked else 'Выберите архитектуру mae или fcmae на странице «Модель».')
+        self.layer_info.setVisible(arch=='conv')
+        if arch=='conv':
+            flat=128*(h//16)*(w//16)
+            self.layer_info.setText(
+                f'Conv2d: {channels}→32→64→128→128, kernel=3, stride=1, padding=1, bias=True. '
+                'После каждой: BatchNorm2d (eps=1e-5, momentum=0.1, affine=True, track_running_stats=True), '
+                'ReLU(inplace=True), MaxPool2d (kernel=2, stride=2, padding=0, dilation=1, ceil_mode=False, return_indices=False). '
+                + (f'Linear: {flat}→{controls["latent_dim"].value()}→{flat}, bias=True, без активаций. ' if not vae else '')
+                + f'Decoder ConvTranspose2d: 128→128→64→32→{channels}, kernel=2, stride=2, padding=0, '
+                'output_padding=0, bias=True; BN+ReLU после первых трёх, Sigmoid после последней. '
+                'Все свёртки: groups=1, dilation=1, padding_mode=zeros.')
+        self.preprocessing_info.setText(
+            'BGA: среднее каналов → перцентили 1–99 → clip [0,1] → uint8 → Pillow bilinear, без padding. '
+            'bga_conv_ae_128 повторяет слои скрипта и MSE. Эпохи/batch/LR — стартовые значения: '
+            'в исходных материалах параметры оптимизации не указаны. Используйте нормальные снимки. '
+            'Оцу и порог 95% из скрипта относятся к поиску кандидатов, не к обучению.' if bga else
+            'Обычная предобработка Pillow; тот же режим сохраняется для применения модели.')
 
     def _load_profile(self):
         try: self.apply_config(read_json_object(Path(get_project_root())/'settings/autoencoders'/(self.profile.currentText()+'.json')))
@@ -378,7 +407,9 @@ class AutoencoderTrainWidget(BaseTrainWidget):
             if self._checkpoint_job is not job:return
             raw=meta['training'] if meta['training'] else self.config()
             raw=dict(raw,model=dict(meta['model']))
-            if not resume:raw['model'].update(preprocessing_version='ae-pil-v1',vae_use_mean=True)
+            if not resume:
+                if raw['model']['preprocessing_version']=='legacy-opencv-v1':raw['model']['preprocessing_version']='ae-pil-v1'
+                raw['model']['vae_use_mean']=True
             try:self.apply_config(raw)
             except (TypeError,ValueError) as error:
                 failed(str(error));return

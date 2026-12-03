@@ -3,9 +3,10 @@
 from dataclasses import asdict, dataclass, field, fields
 from math import isfinite
 
-PREPROCESSING_VERSIONS = ("ae-pil-v1", "legacy-opencv-v1")
+TRAIN_PREPROCESSING_VERSIONS = ("ae-pil-v1", "bga-percentile-pil-v1")
+PREPROCESSING_VERSIONS = (*TRAIN_PREPROCESSING_VERSIONS, "legacy-opencv-v1")
 ARCHITECTURES = ("conv", "conv_gn", "unet", "unet_v2", "residual", "convnext_v2", 'mae', 'fcmae')
-AE_PROFILES = ('conv_bn_baseline', 'conv_bn', 'conv_gn', 'unet', 'unet_v2_edge_gan',
+AE_PROFILES = ('bga_conv_ae_128', 'conv_bn_baseline', 'conv_bn', 'conv_gn', 'unet', 'unet_v2_edge_gan',
                'residual_ae', 'residual_vae', 'convnext_v2_ae', 'convnext_v2_vae', 'mae_vit_compact', 'fcmae_convnextv2')
 
 
@@ -93,6 +94,10 @@ def normalize_model_config(values, *, arch=None):
         cfg['latent_channels'] = cfg['encoder_dim'] if cfg['arch']=='mae' else cfg['base']*8
     if cfg["preprocessing_version"] not in PREPROCESSING_VERSIONS:
         raise ValueError("Неизвестная версия предобработки AE.")
+    if cfg['preprocessing_version'] == 'bga-percentile-pil-v1' and (
+        cfg['in_channels'] != 1 or cfg['keep_aspect'] or cfg['use_edge_channel']
+    ):
+        raise ValueError('BGA: grayscale, прямой resize без сохранения пропорций и без edge-канала.')
     for key in ("keep_aspect", "use_edge_channel", "vae_use_mean"):
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} должен быть bool.")
@@ -193,8 +198,8 @@ class TrainConfig:
             raise ValueError(f"Неизвестные параметры обучения: {sorted(unknown)}")
         config = cls(**values)
         config.model = normalize_model_config(config.model)
-        if config.model["preprocessing_version"] != "ae-pil-v1":
-            raise ValueError("Новое обучение использует общую предобработку ae-pil-v1.")
+        if config.model["preprocessing_version"] not in TRAIN_PREPROCESSING_VERSIONS:
+            raise ValueError("Для нового обучения выберите общую предобработку Pillow или BGA 1–99%.")
         if config.model["model_type"] == "vae" and not config.model["vae_use_mean"]:
             raise ValueError(
                 "Для воспроизводимой калибровки VAE нужен vae_use_mean=True."

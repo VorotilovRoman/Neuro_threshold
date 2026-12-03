@@ -10,9 +10,9 @@ from torch.utils.data import Dataset
 from torchvision import transforms
 from torchvision.transforms import functional as TF
 
-from utils_new.autoencoders.preprocessing import append_edge, preprocess_image_for_ae
+from utils_new.autoencoders.preprocessing import append_edge, preprocess_image_for_ae, read_image_for_ae
 from utils_new.import_export.atomic import atomic_path
-from utils_new.import_export.images import collect_image_paths, read_image_with_fallback
+from utils_new.import_export.images import collect_image_paths
 
 
 def collect_training_images(root, *, exclude=()):
@@ -139,7 +139,7 @@ class AutoencoderDataset(Dataset):
 
     def __getitem__(self, index):
         path = self.paths[index]
-        image = read_image_with_fallback(path)
+        image = read_image_for_ae(path, self.model)
         if image is None:
             raise ValueError(f"Не удалось прочитать снимок: {path}")
         # Derive edges after geometry, photometry and noise, exactly from the input.
