@@ -41,7 +41,6 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.image_view import SmartGraphicsViewNew
-from ui.settings_service import settings
 from ui.image_conversion import numpy_to_qpixmap
 from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.log_widget import LogWidget
@@ -75,8 +74,8 @@ class PoseGraphicsView(SmartGraphicsViewNew):
     point_started = pyqtSignal()
     point_moved = pyqtSignal(int, float, float, bool)
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, parent=None, *, display_settings=None):
+        super().__init__(parent, display_settings=display_settings)
         self.point_mode = False
         self.pose_data = []
         self.schema = None
@@ -101,7 +100,7 @@ class PoseGraphicsView(SmartGraphicsViewNew):
                 if v > 0
             ]
             hit = min(hits, default=(float("inf"), 0))
-            radius = settings.get_display('pose_display')['point_radius_px']
+            radius = self.display_settings.get_display('pose_display')['point_radius_px']
             self._placing = hit[0] > max(10, radius + 3) * self._scene_per_px()
             self._drag_point = self.active_point if self._placing else hit[1]
             self.point_started.emit()
@@ -143,7 +142,7 @@ class PoseGraphicsView(SmartGraphicsViewNew):
         if self.schema is None:
             return
         scale = self._scene_per_px()
-        options = settings.get_display('pose_display')
+        options = self.display_settings.get_display('pose_display')
         r = options['point_radius_px'] * scale
         painter.save()
         try:

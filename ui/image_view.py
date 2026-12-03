@@ -164,8 +164,10 @@ class SmartGraphicsViewNew(QGraphicsView):
     # ==================================================================
     # Конструктор
     # ==================================================================
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, display_settings=None):
         super().__init__(parent)
+        # A settings draft can supply appearance without changing the global config.
+        self.display_settings = settings if display_settings is None else display_settings
         self.setRenderHint(QPainter.Antialiasing)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -251,11 +253,13 @@ class SmartGraphicsViewNew(QGraphicsView):
 
         self._setup_pan_mode()
 
-        # Общий конфиг settings/settings.json для старых и новых утилит.
+        # Общий конфиг settings/settings.json для графических компонентов.
         # Новые настройки размеров применяем при создании виджета и после
         # каждого сохранения во вкладке «Настройки», включая сброс.
         self.apply_global_display_settings()
-        settings.settings_changed.connect(self.apply_global_display_settings)
+        changed = getattr(self.display_settings, 'settings_changed', None)
+        if changed is not None:
+            changed.connect(self.apply_global_display_settings)
 
     # ==================================================================
     # Настройка режимов
@@ -425,9 +429,9 @@ class SmartGraphicsViewNew(QGraphicsView):
         Не затрагивает локальные переключатели скрытия рамок / меток и
         пользовательской заливки. Изменения применяются по settings_changed.
         """
-        line_px = float(settings.get_line_thickness_px())
-        font_px = int(settings.get_font_size_px())
-        options = settings.get_display('annotation_display')
+        line_px = float(self.display_settings.get_line_thickness_px())
+        font_px = int(self.display_settings.get_font_size_px())
+        options = self.display_settings.get_display('annotation_display')
         factor = options['marker_radius_px'] / 5.0
         for name in ('DRAW_DETECT_POINT_PX', 'DRAW_SEGMENT_POINT_PX', 'DRAW_OBB_CORNER_PX',
                      'DRAW_OBB_EDGE_PX', 'DRAW_OBB_ROTATE_PX', 'HIT_POINT_PX',
@@ -2034,8 +2038,8 @@ class SmartGraphicsViewNew(QGraphicsView):
         Неуказанный, некорректный или отрицательный id = класс 0.
         """
         if selected:
-            return self._color_from_bgr(settings.get_color('selected'))
-        return self._color_from_bgr(settings.get_dataset_class_color(cls_id))
+            return self._color_from_bgr(self.display_settings.get_color('selected'))
+        return self._color_from_bgr(self.display_settings.get_dataset_class_color(cls_id))
 
     def set_annotation_labels(self, labels):
         """Optional per-object captions; reset when annotations are replaced."""
@@ -2160,7 +2164,7 @@ class SmartGraphicsViewNew(QGraphicsView):
                 if self._label_is_visible(bounds, selected):
                     self._paint_screen_label(
                         painter, self._annotation_label(cls_id, idx), bounds,
-                        self._color_from_bgr(settings.get_color('label_text')),
+                        self._color_from_bgr(self.display_settings.get_color('label_text')),
                         self._annotation_color(cls_id, selected=False),
                     )
 
@@ -2238,8 +2242,8 @@ class SmartGraphicsViewNew(QGraphicsView):
     def _draw_preview_layer(self, painter):
         s = self.display_style
         spx = self._scene_per_px()
-        green = self._color_from_bgr(settings.get_color('crosshair'))
-        selected_color = self._color_from_bgr(settings.get_color('selected'))
+        green = self._color_from_bgr(self.display_settings.get_color('crosshair'))
+        selected_color = self._color_from_bgr(self.display_settings.get_color('selected'))
         green_pen = self._cosmetic_pen(green, s.preview_line_width_px)
         painter.setPen(green_pen)
         painter.setBrush(Qt.NoBrush)
@@ -2322,7 +2326,7 @@ class SmartGraphicsViewNew(QGraphicsView):
             return
         spx = self._scene_per_px()
         outline = self.display_style.handle_outline_width_px
-        edit_color = self._color_from_bgr(settings.get_color('edit_points'))
+        edit_color = self._color_from_bgr(self.display_settings.get_color('edit_points'))
         painter.setPen(self._cosmetic_pen(edit_color, outline))
         painter.setBrush(QBrush(edit_color))
 
@@ -2381,7 +2385,7 @@ class SmartGraphicsViewNew(QGraphicsView):
         if not (self.drawing_mode and not self.edit_mode and self.cursor_scene_pos is not None):
             return
         x,y=self.cursor_scene_pos
-        color=self._color_from_bgr(settings.get_color('crosshair'))
+        color=self._color_from_bgr(self.display_settings.get_color('crosshair'))
         painter.setBrush(Qt.NoBrush)
         painter.setPen(self._cosmetic_pen(color,1.0))
         painter.drawLine(QPointF(0,y),QPointF(self.img_width,y))

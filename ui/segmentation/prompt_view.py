@@ -8,7 +8,6 @@ import math
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainterPath, QPen, QPolygonF
 from ui.image_view import SmartGraphicsViewNew
-from ui.settings_service import settings
 from utils_new.annotations.adapters import from_legacy
 from utils_new.annotations.model import ImageSize
 
@@ -19,8 +18,8 @@ class PromptInputView(SmartGraphicsViewNew):
     box_drawn = pyqtSignal(object)
     stroke_added = pyqtSignal(float, float, int, int)
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, parent=None, *, display_settings=None):
+        super().__init__(parent, display_settings=display_settings)
         self.prompt_tool = None
         self.prompt_points, self.prompt_labels, self.prompt_strokes = [], [], []
         self.prompt_box = self._prompt_start = None
@@ -209,7 +208,7 @@ class PromptInputView(SmartGraphicsViewNew):
             return
         painter.save()
         try:
-            options = settings.get_display('prompt_display')
+            options = self.display_settings.get_display('prompt_display')
             box_color = self._color_from_bgr(options['box_color'])
             pen = QPen(box_color, options['line_width_px'], Qt.DashLine)
             pen.setCosmetic(True)

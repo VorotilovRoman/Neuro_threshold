@@ -13,6 +13,72 @@ from utils_new.configuration.settings_store import (
 
 
 class DisplaySettingsTests(unittest.TestCase):
+    def test_preview_gallery_uses_real_renderers_and_keeps_changes_in_the_draft(self):
+        code = r'''
+from copy import deepcopy
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from PyQt5.QtWidgets import QApplication,QLabel
+from PyQt5.QtGui import QImage,QPainter
+from PyQt5.QtCore import QRectF
+from ui.settings_ui import SettingsWidget
+from ui.settings_service import settings
+from ui.image_view import SmartGraphicsViewNew
+from ui.task_annotations import PoseGraphicsView
+from ui.segmentation.prompt_view import PromptInputView
+app=QApplication([])
+saved=deepcopy(settings.current);disk=Path(settings.settings_file).read_bytes()
+live=SmartGraphicsViewNew();initial_style=live.display_style
+editor=SettingsWidget();editor.resize(1060,820);editor.show();app.processEvents()
+gallery=editor.sample_preview
+assert gallery.examples.count()==7
+assert set(gallery.views)=={'bbox','obb','polygon','selected_object','selected_bbox','selected_obb','selected_polygon',
+ 'draw_bbox','draw_obb','draw_polygon','draw_freehand','class_fill','solid_fill','label_only',
+ 'pose','pose_active','sam_points','sam_strokes','sam_brush','sam_mask','classification'}
+assert isinstance(gallery.views['pose'],PoseGraphicsView)
+assert isinstance(gallery.views['sam_mask'],PromptInputView)
+assert not editor.data_controls._bindings  # Example images are not real export sources.
+assert not any('старых OpenCV' in label.text() for label in editor.findChildren(QLabel))
+editor._draft_palette[0]=[31,63,95]
+editor._draft_colors['selected']=[20,40,60]
+editor._draft_colors['edit_points']=[40,80,120]
+editor._draft_display['pose_display']['active_color']=[90,180,230]
+editor._draft_display['prompt_display']['positive_color']=[86,52,18]
+editor.thickness_spin.setValue(3);editor.font_spin.setValue(19)
+editor.display_spins['annotation_display','marker_radius_px'].setValue(10)
+editor._refresh_preview();app.processEvents()
+def rendered(view):
+ image=QImage(240,150,QImage.Format_RGB32);image.fill(0)
+ painter=QPainter(image)
+ try:view.drawForeground(painter,QRectF(0,0,240,150))
+ finally:painter.end()
+ return image
+output=StringIO()
+with redirect_stdout(output):
+ for i in range(gallery.examples.count()):
+  gallery.examples.setCurrentIndex(i);app.processEvents()
+  assert not gallery.grab().isNull()
+ for view in gallery.views.values():
+  rendered(view)
+assert not output.getvalue(),output.getvalue()
+assert rendered(gallery.views['bbox']).pixelColor(43,85).name()=='#5f3f1f'
+assert rendered(gallery.views['selected_bbox']).pixelColor(43,85).name()=='#3c2814'
+assert rendered(gallery.views['selected_obb']).pixelColor(48,38).name()=='#785028'
+assert rendered(gallery.views['selected_polygon']).pixelColor(36,108).name()=='#785028'
+assert rendered(gallery.views['pose_active']).pixelColor(120,65).name()=='#e6b45a'
+assert rendered(gallery.views['sam_points']).pixelColor(70,85).name()=='#123456'
+assert gallery.views['obb'].display_style.font_size_px==19
+assert gallery.views['selected_obb'].DRAW_OBB_CORNER_PX==10
+assert live.display_style==initial_style and settings.current==saved
+assert Path(settings.settings_file).read_bytes()==disk
+editor.close();live.close()
+'''
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
+                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                            capture_output=True, text=True, timeout=20)
+        self.assertEqual(value.returncode, 0, value.stdout+value.stderr)
+
     def test_existing_settings_receive_display_defaults_and_invalid_saves_are_atomic(self):
         previous = dict(schema_version=1, font_size_px=26, line_thickness_px=6,
                         colors={'annotation': [1, 2, 3]})

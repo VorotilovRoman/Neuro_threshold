@@ -13,8 +13,8 @@ setup_project_path()
 
 from ui.data_controls import DataControlsWidget
 
-from PyQt5.QtCore import Qt, QPointF, QRectF
-from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
+from PyQt5.QtCore import Qt, QEvent, QTimer
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -47,73 +47,207 @@ from ui.settings_service import (
 )
 
 
+class DraftDisplaySettings:
+    """Appearance provider for real renderers; no signal or global-config writes."""
+
+    def __init__(self, owner):
+        self.owner = owner
+
+    def get_display(self, section):
+        return self.owner._draft_display[section]
+
+    def get_font_size_px(self):
+        return self.owner.font_spin.value()
+
+    def get_line_thickness_px(self):
+        return self.owner.thickness_spin.value()
+
+    def get_color(self, name):
+        return self.owner._draft_colors.get(name, settings.get_color(name))
+
+    def get_dataset_class_color(self, class_id):
+        palette = self.owner._draft_palette or DEFAULT_DATASET_CLASS_PALETTE_BGR
+        return palette[max(0, int(class_id)) % len(palette)]
+
+
 class AppearancePreview(QWidget):
-    """Draft-only examples; never changes a dataset, model or application settings."""
+    """Examples use the production vector views with a private settings draft."""
+    FIGURES = {
+        'bbox': ('detect', 0, .5, .57, .64, .48),
+        'obb': ('obb', 1, [.20,.25, .80,.40, .70,.80, .10,.65]),
+        'polygon': ('segment', 2, [.15,.72, .25,.22, .55,.33, .75,.20, .88,.70, .50,.85]),
+    }
 
     def __init__(self, owner):
         super().__init__(owner)
-        self.owner = owner
-        self.setMinimumHeight(120)
-        self.setMinimumWidth(280)
+        from ui.image_view import SmartGraphicsViewNew
+        from ui.task_annotations import PoseGraphicsView
+        from ui.segmentation.prompt_view import PromptInputView
+        from utils_new.annotations.model import PoseAnnotation, PoseSchema, ImageSize
+        from utils_new.annotations.adapters import from_legacy
+        import numpy as np
 
-    def paintEvent(self, event):
-        owner = self.owner
-        if not owner._draft_palette:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        width = self.width() / 3
+        self.owner = owner
+        self.provider = DraftDisplaySettings(owner)
+        self.views = {}
+        self.setMinimumHeight(196)
+        self.setMinimumWidth(280)
+        self.setMaximumHeight(240)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.examples = QTabWidget()
+        self.examples.setUsesScrollButtons(True)
+        layout.addWidget(self.examples)
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit_visible)
+        self.examples.currentChanged.connect(lambda _: self._fit_timer.start(0))
+        self.background = QPixmap(240, 150)
+        self.background.fill(QColor('#303840'))
+
+        def view(key, kind=SmartGraphicsViewNew):
+            canvas = kind(display_settings=self.provider)
+            canvas.setObjectName('preview_' + key)
+            canvas.setAccessibleName(key)
+            canvas.setMinimumSize(70, 112)
+            canvas.setFocusPolicy(Qt.NoFocus)
+            canvas.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            canvas.set_image_data(240, 150)
+            canvas.set_pixmap(self.background)
+            canvas.set_display_style(label_mode='all')
+            canvas.installEventFilter(self)
+            self.views[key] = canvas
+            return canvas
+
+        def figure(key, shape, *, selected=False, **style):
+            canvas = view(key)
+            canvas.set_annotations([self.FIGURES[shape]], 240, 150)
+            canvas.set_annotation_labels(['Класс ' + str(self.FIGURES[shape][1])])
+            if selected:
+                canvas.selected_index = 0
+                canvas.set_edit_mode(True)
+            if style:
+                canvas.set_display_style(**style)
+            return canvas
+
+        self._page('Фигуры', [(title, figure(shape, shape)) for shape, title in
+                              (('bbox', 'BBox'), ('obb', 'OBB'), ('polygon', 'Полигон'))])
+        selected_object = figure('selected_object', 'bbox')
+        selected_object.selected_index = 0
+        self._page('Выделение', [('Выделение без правки', selected_object)] +
+                   [(title, figure('selected_' + shape, shape, selected=True)) for shape, title in
+                    (('bbox', 'Правка BBox'), ('obb', 'Правка OBB: углы, стороны, вращение'),
+                     ('polygon', 'Правка вершин полигона'))])
+
+        drawings = []
+        for key, title, tool in (('draw_bbox', 'Рамка и перекрестие', 'rect'),
+                                 ('draw_obb', 'Построение OBB', 'obb'),
+                                 ('draw_polygon', 'Полигон кликами', 'segment'),
+                                 ('draw_freehand', 'Полигон свободной линией', 'segment_line')):
+            canvas = view(key)
+            canvas.set_drawing_tool(tool)
+            if tool == 'rect':
+                canvas.drawing = True
+                canvas.start_point, canvas.current_point = (40, 55), (195, 120)
+                canvas.cursor_scene_pos = (195, 120)
+            elif tool == 'obb':
+                canvas.obb_draw_stage = 2
+                canvas.obb_draw_p1, canvas.obb_draw_p2, canvas.obb_draw_cursor = (35, 45), (185, 70), (170, 120)
+            elif tool == 'segment':
+                canvas.temp_polygon_points = [(40, 110), (65, 40), (125, 55)]
+                canvas.temp_polygon_cursor = (195, 105)
+            else:
+                canvas.freehand_points = [(40, 110), (55, 65), (90, 40), (135, 55), (195, 105)]
+            drawings.append((title, canvas))
+        self._page('Рисование', drawings)
+        self._page('Заливка', [
+            ('Полупрозрачная заливка класса', figure('class_fill', 'polygon', fill_annotations=True)),
+            ('Непрозрачная заливка объекта', figure('solid_fill', 'obb', fill_white=True)),
+            ('Подпись при скрытом контуре', figure('label_only', 'bbox', show_frames=False)),
+        ])
+
+        pose_examples = []
+        for key, title, selected in (('pose', 'Видимые (v=2) и скрытая (v=1) точки', False),
+                                      ('pose_active', 'Активная точка, подписи и связи', True)):
+            canvas = view(key, PoseGraphicsView)
+            canvas.schema = PoseSchema(('A', 'B', 'C', 'D'), ((0, 1), (1, 2)))
+            canvas.set_annotations([self.FIGURES['bbox']], 240, 150)
+            canvas.set_annotation_labels(['Изделие'])
+            canvas.pose_data = [PoseAnnotation(from_legacy(self.FIGURES['bbox'], ImageSize(240, 150)),
+                                              np.array([[60,100,2], [120,65,2], [185,100,1], [0,0,0]]))]
+            if selected:
+                canvas.selected_index, canvas.active_point = 0, 1
+            pose_examples.append((title, canvas))
+        self._page('Поза', pose_examples, 'Точка v=0 пропущена и не рисуется; v=1 показана без заливки.')
+
+        points = view('sam_points', PromptInputView)
+        points.region_percent = None
+        points.prompt_strokes = [{'label': label, 'radius': 0, 'points': [point]}
+                                 for label, point in ((1, (70, 85)), (0, (170, 85)))]
+        strokes = view('sam_strokes', PromptInputView)
+        strokes.region_percent = None
+        strokes.prompt_strokes = [
+            {'label': 1, 'radius': 0, 'points': [(35,95), (65,65), (95,90)]},
+            {'label': 0, 'radius': 0, 'points': [(140,95), (170,65), (200,90)]},
+        ]
+        brush = view('sam_brush', PromptInputView)
+        brush.region_percent = None
+        brush.prompt_strokes = [dict(stroke, radius=6) for stroke in strokes.prompt_strokes]
+        mask = view('sam_mask', PromptInputView)
+        mask.region_percent = 80
+        mask.prompt_preview = [self.FIGURES['polygon']]
+        self._page('SAM', [('Точки объекта и фона', points), ('Штрихи объекта и фона', strokes), ('Широкая кисть', brush),
+                           ('Область и предварительная маска', mask)])
+        self.classification_label = QLabel('Класс снимка: дефект')
+        self.classification_label.setAlignment(Qt.AlignCenter)
+        self._page('Класс снимка', [('Classification: без рамок и точек', view('classification'))],
+                   footer=self.classification_label)
+
+    def _page(self, title, examples, note=None, footer=None):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(2, 2, 2, 2)
+        row = QHBoxLayout()
+        for title_text, view in examples:
+            card = QVBoxLayout()
+            caption = QLabel(title_text)
+            caption.setWordWrap(True)
+            caption.setAlignment(Qt.AlignCenter)
+            caption.setStyleSheet('font-size: 11px;')
+            card.addWidget(caption)
+            card.addWidget(view, 1)
+            row.addLayout(card, 1)
+        layout.addLayout(row, 1)
+        if note:
+            label = QLabel(note)
+            label.setWordWrap(True)
+            label.setStyleSheet('font-size: 11px;')
+            layout.addWidget(label)
+        if footer is not None:
+            layout.addWidget(footer)
+        self.examples.addTab(page, title)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Resize, QEvent.Show):
+            self._fit_timer.start(0)
+        return super().eventFilter(watched, event)
+
+    def _fit_visible(self):
+        if self.isVisible():
+            for view in self.views.values():
+                if view.isVisible():
+                    view.reset_view()
+
+    def refresh(self):
+        for view in self.views.values():
+            view.apply_global_display_settings()
         font = QFont(self.font())
-        font.setPixelSize(11)
-        painter.setFont(font)
-        for i, title in enumerate(('Аннотация', 'Точки Pose', 'Подсказки SAM')):
-            painter.setPen(self.palette().text().color())
-            painter.drawText(QRectF(i * width, 0, width, 20), Qt.AlignCenter, title)
-        annotation = owner._draft_display['annotation_display']
-        pose = owner._draft_display['pose_display']
-        prompt = owner._draft_display['prompt_display']
-        frame = owner._to_qcolor(owner._draft_palette[0])
-        painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(frame, owner.thickness_spin.value()))
-        painter.drawRect(QRectF(12, 52, width - 24, 51))
-        label_font = QFont(annotation['font_family']) if annotation['font_family'] else QFont(self.font())
-        label_font.setPixelSize(owner.font_spin.value())
-        painter.setFont(label_font)
-        painter.setPen(Qt.NoPen)
-        background = QColor(frame)
-        background.setAlpha(annotation['label_background_alpha'])
-        painter.setBrush(background)
-        painter.drawRect(QRectF(12, 24, width - 24, 26))
-        painter.setPen(owner._to_qcolor(owner._draft_colors['label_text']))
-        painter.drawText(QRectF(15, 24, width - 30, 26), Qt.AlignVCenter, 'Класс 0')
-        points = [QPointF(width + width * x, y) for x, y in ((.2, 89), (.5, 45), (.8, 89))]
-        painter.setPen(QPen(owner._to_qcolor(pose['link_color']), pose['line_width_px']))
-        painter.drawLine(points[0], points[1]); painter.drawLine(points[1], points[2])
-        for point, key in zip(points, ('visible_color', 'active_color', 'occluded_color')):
-            color = owner._to_qcolor(pose[key])
-            painter.setPen(QPen(color, pose['line_width_px']))
-            painter.setBrush(Qt.NoBrush if key == 'occluded_color' else color)
-            painter.drawEllipse(point, pose['point_radius_px'], pose['point_radius_px'])
-        pose_font = QFont(label_font)
-        pose_font.setPixelSize(pose['font_size_px'])
-        painter.setFont(pose_font)
-        painter.setPen(owner._to_qcolor(pose['visible_color']))
-        painter.drawText(QRectF(width + 8, 99, width - 16, 22), Qt.AlignCenter, '1: Точка')
-        box = owner._to_qcolor(prompt['box_color'])
-        painter.setPen(QPen(box, prompt['line_width_px'], Qt.DashLine))
-        fill = QColor(box); fill.setAlpha(prompt['preview_alpha'])
-        painter.setBrush(fill)
-        painter.drawRect(QRectF(2 * width + 12, 32, width - 24, 71))
-        for offset, key in ((.3, 'positive_color'), (.7, 'negative_color')):
-            color = owner._to_qcolor(prompt[key])
-            painter.setPen(QPen(color, prompt['stroke_width_px'], Qt.SolidLine, Qt.RoundCap))
-            painter.setBrush(color)
-            painter.drawEllipse(QPointF(2 * width + width * offset, 68),
-                                prompt['point_radius_px'], prompt['point_radius_px'])
-            if key == 'positive_color':
-                painter.drawLine(QPointF(2 * width + width * .2, 90),
-                                 QPointF(2 * width + width * .4, 95))
-        painter.end()
+        interface = self.owner._draft_display['interface']
+        if interface['font_family']:
+            font.setFamily(interface['font_family'])
+        if interface['font_size_pt']:
+            font.setPointSize(interface['font_size_pt'])
+        self.classification_label.setFont(font)
 
 
 class SettingsWidget(QWidget):
@@ -262,8 +396,8 @@ class SettingsWidget(QWidget):
         self._add_display_spin(size_layout, 'Радиус маркеров редактирования', 'annotation_display', 'marker_radius_px', ' px')
         self._add_display_spin(size_layout, 'Непрозрачность подложки подписей', 'annotation_display', 'label_background_alpha', ' / 255')
         size_hint = QLabel(
-            'Для старых OpenCV-вкладок прежние функции используют эти значения '
-            'как коэффициенты относительно своего базового масштаба.'
+            'Размеры относятся к векторной разметке в окне и сохраняются при зуме. '
+            'Исходные пиксели и координаты объектов не изменяются.'
         )
         size_hint.setWordWrap(True)
         size_layout.addWidget(size_hint)
@@ -357,7 +491,7 @@ class SettingsWidget(QWidget):
         root.insertWidget(0, self.data_controls)
         root.addLayout(footer)
         self.data_controls.setProperty("headerMounted", True)
-        self.data_controls.collect_file_actions(self)
+        self.data_controls.collect_file_actions(self, include_views=False)
 
     def _add_page(self, title):
         scroll = QScrollArea()
@@ -536,7 +670,7 @@ class SettingsWidget(QWidget):
     def _refresh_preview(self, *_):
         if not hasattr(self, 'sample_preview'):
             return
-        self.sample_preview.update()
+        self.sample_preview.refresh()
         if not self._loading and hasattr(self, 'status_label'):
             self.status_label.setText('Есть изменения.')
 
