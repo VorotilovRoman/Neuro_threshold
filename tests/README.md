@@ -238,3 +238,11 @@ Windows: 124 теста, 122 PASS / 2 FAIL (4 декабря 2026; все 10 н�
 ```powershell
 .\.venv\Scripts\python.exe tests\run_tests.py full --target test_operation_progress --target test_dataset_import --target test_resize_toolbar --target test_source_unification --target test_windows_compatibility
 ```
+
+### Подтверждение исправлений на Windows — 4 декабря 2026
+
+На коммите `55228436757ff0eb5cc6f49ec5fd8e755efc43a6` выполнен целевой прогон `20261204T162059Z_full_572c83`: **49 PASS, 0 FAIL, 0 ERROR, 0 SKIP**, 172.101 с (176.079 с с накладными расходами runner). Operation progress 13/13, dataset import 12/12, resize toolbar 5/5, source unification 11/11, Windows compatibility 8/8. Все пять провалов предыдущего прогона на 28da08e больше не воспроизводятся в предусмотренных режимах проверки. Три реальные проверки QMessageBox прошли на QPA windows; это не подтверждает исправление Qt offscreen. Ранее подтверждены авторазметка 10/10, SAHI, восстановление XGBoost, сегментация и исправления фикстур. Три теста обучения SAM с реальными локальными весами были пропущены в предыдущем полном прогоне; реальная приёмка CPU/CUDA отдельно не подтверждена. В окружении остаются четыре конфликта pip check с Gradio/Gradio-client/Magika. После данного тестового SHA в master появились изменения AE (9be6aae, cc245f2), поэтому итоговую полную регрессию актуального master ещё необходимо выполнить одним запуском: 
+
+```powershell
+.\.venv\Scripts\python.exe tests\run_tests.py full
+```
