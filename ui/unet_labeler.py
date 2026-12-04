@@ -151,6 +151,9 @@ class UnetLabeler(QObject):
                                    and (metadata.get('num_classes') or 1) <= 2)
         panel.class_id.setEnabled(idle and binary)
         panel.accept.setEnabled(idle and bool(self.preview) and self.active)
+        shared = getattr(self.owner, 'auto_label_controller', None)
+        if shared is not None:
+            shared.update_buttons()
 
     def invalidate(self):
         if self.preview is not None:
@@ -230,6 +233,9 @@ class UnetLabeler(QObject):
 
     def _can_start(self):
         if self.closed or self.job is not None or not self.active:
+            return False
+        shared = getattr(self.owner, 'auto_label_controller', None)
+        if shared is not None and shared.busy:
             return False
         if self.owner.sam_controller.job is not None:
             self.panel.status.setText('Дождитесь завершения работы SAM.')

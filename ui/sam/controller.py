@@ -59,6 +59,9 @@ class SamController:
         self.update_load_state()
 
     def update_load_state(self):
+        shared = getattr(self.owner, 'auto_label_controller', None)
+        if shared is not None:
+            shared.update_buttons()
         self.panel.set_model_loaded(not self.closed and self.backend is not None and
                                     self.settings_key() == getattr(self, 'loaded_key', None))
 

@@ -1,0 +1,457 @@
+"""Shared, cancellable object auto-labeling. Only GUI slots mutate the editor."""
+from concurrent.futures import CancelledError
+from copy import deepcopy
+from pathlib import Path
+from threading import Event
+
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
+from PyQt5.QtWidgets import QCheckBox, QComboBox, QMessageBox, QPushButton, QLabel
+from ui.segmentation.jobs import BackgroundTask
+from ui.segmentation.preprocessing import calculation_options
+from ui.operation_progress import track_task
+from utils_new.images.session import load_one_image_item
+
+
+def normalized_prompt(prompt, width, height):
+    from utils_new.segmentation.backends.sam import SamPrompt
+    return SamPrompt(tuple((x / width, y / height) for x, y in prompt.points),
+                     prompt.labels,
+                     None if prompt.box is None else tuple(v / (width if i % 2 == 0 else height)
+                                                           for i, v in enumerate(prompt.box)),
+                     prompt.text)
+
+
+def scaled_prompt(prompt, width, height):
+    from utils_new.segmentation.backends.sam import SamPrompt
+    import math
+    return SamPrompt(tuple((min(x * width, math.nextafter(float(width), 0.0)),
+                            min(y * height, math.nextafter(float(height), 0.0))) for x, y in prompt.points),
+                     prompt.labels,
+                     None if prompt.box is None else tuple(v * (width if i % 2 == 0 else height)
+                                                           for i, v in enumerate(prompt.box)),
+                     prompt.text)
+
+
+def label_source(path, folder, mapping):
+    if folder:
+        return Path(folder) / (Path(path).stem + '.txt')
+    if mapping:
+        value = mapping.get(path)
+        return Path(value) if value else None
+    return Path(path).with_suffix('.txt')
+
+
+def read_existing(label, size):
+    from utils_new.annotations import ImageSize, to_legacy_many
+    from utils_new.import_export.yolo_labels import read_yolo_labels
+    if label is None or not label.exists():
+        return None
+    return to_legacy_many(read_yolo_labels(label, ImageSize(*size), strict=True), ImageSize(*size))
+
+
+class BatchTask(BackgroundTask):
+    item_ready = pyqtSignal(object)
+
+    def __init__(self, rows, resize, infer, only_missing):
+        super().__init__()
+        self.rows, self.resize, self.infer, self.only_missing = rows, resize, infer, only_missing
+
+    def run(self):
+        total = len(self.rows)
+        for index, path, label, memory in self.rows:
+            if self.cancelled:
+                break
+            try:
+                item = load_one_image_item(path, resize_enabled=self.resize, max_side=1024,
+                                           load_annotations_flag=False)
+                if item is None:
+                    raise ValueError('Не удалось прочитать снимок')
+                disk = read_existing(label, item['source_size'])
+                existing = memory if memory is not None else (disk or [])
+                if self.only_missing and (existing or disk is not None):
+                    value = ('skip', index, path, existing, disk, [], None)
+                else:
+                    anns = self.infer(item['image'], self.cancel_event, index, existing)
+                    if self.cancelled:
+                        break
+                    value = ('ok', index, path, existing, disk, anns, None)
+            except CancelledError:
+                self.cancel()
+                break
+            except Exception as exc:
+                value = ('error', index, path, None, None, [], str(exc))
+            # Bounded delivery: wait until the GUI has accepted/rejected this row.
+            ack = Event()
+            self.publish(self.item_ready, (value, ack))
+            while not ack.wait(.05):
+                if self.cancelled or self.closed:
+                    return
+            self.publish(self.progress_changed, index + 1, total)
+
+
+class AutoLabelController(QObject):
+    def __init__(self, owner, signature, validate):
+        super().__init__(owner)
+        self.owner, self.signature, self.validate = owner, signature, validate
+        self.job = self.preview = self.frame = None
+        self.closed = False
+        self.mode = None
+        self.controls = {}
+        owner.btn_auto_accept.clicked.connect(self.accept_yolo)
+        owner.auto_backend_combo.currentIndexChanged.connect(self.provider_changed)
+        for signal in (owner.auto_conf_spin.valueChanged, owner.auto_iou_spin.valueChanged,
+                       owner.auto_imgsz_spin.valueChanged, owner.auto_device_combo.currentIndexChanged,
+                       owner.chk_auto_to_bbox.toggled, owner.chk_auto_convex_hull.toggled,
+                       owner.chk_auto_replace.toggled, owner.auto_sahi.changed):
+            signal.connect(self.invalidate)
+        owner.unet_panel.batch = QPushButton('Разметить весь датасет')
+        owner.unet_panel.layout().addRow(owner.unet_panel.batch)
+        owner.unet_panel.batch.clicked.connect(self.batch_unet)
+        owner.sam_panel.batch = QPushButton('Разметить весь датасет')
+        owner.sam_panel.controls.layout().addRow(owner.sam_panel.batch)
+        owner.sam_panel.batch.clicked.connect(self.batch_sam)
+        owner.sam_panel.batch_existing = QCheckBox('Уточнить существующие объекты по их рамкам')
+        owner.sam_panel.controls.layout().addRow(owner.sam_panel.batch_existing)
+        for key, layout in (('YOLO', owner.auto_group.layout()),
+                            ('U-Net', owner.unet_panel.layout()),
+                            ('SAM', owner.sam_panel.controls.layout())):
+            missing = QCheckBox('Только неразмеченные снимки')
+            protect = QCheckBox('Не удалять разметку при пустом результате')
+            protect.setChecked(True)
+            status = QLabel()
+            status.setWordWrap(True)
+            add = layout.addRow if hasattr(layout, 'addRow') else layout.addWidget
+            for widget in (missing, protect, status):
+                add(widget)
+            self.controls[key] = (missing, protect, status)
+        self.update_buttons()
+
+    @property
+    def busy(self):
+        return self.job is not None
+
+    def active(self, key):
+        o = self.owner
+        tasks = getattr(o, 'task_modes', None)
+        return (tasks is None or tasks.stack.currentIndex() == 0) and o.auto_stack.currentWidget() is {
+            'YOLO': o.auto_group, 'U-Net': o.unet_panel, 'SAM': o.sam_panel}[key]
+
+    def can_start(self, key):
+        return (not self.closed and not self.busy and self.active(key)
+                and self.owner.sam_controller.job is None and self.owner.unet_controller.job is None)
+
+    def session(self):
+        o = self.owner
+        return (o._lazy_cache, id(o.image_paths), o._label_folder,
+                id(o._yaml_label_map), getattr(o, '_loaded_resize_enabled', True))
+
+    def identity(self):
+        o = self.owner
+        return (self.session(), o.current_index, id(o.auto_model),
+                tuple(sorted(calculation_options(o).items())), self.signature(o.current_annotations))
+
+    def update_buttons(self):
+        o = self.owner
+        if self.closed:
+            return
+        idle = not self.busy
+        o.btn_auto_accept.setEnabled(idle and self.preview is not None and self.active('YOLO'))
+        o.btn_auto_current.setEnabled(idle and o.auto_model is not None and o._current_frame_ready())
+        o.btn_auto_all.setEnabled(idle and o.auto_model is not None and bool(o.image_paths))
+        o.unet_panel.batch.setEnabled(idle and o.unet_controller.model is not None and bool(o.image_paths))
+        sam = o.sam_controller
+        o.sam_panel.batch.setEnabled(idle and sam.backend is not None and
+                                    sam.settings_key() == getattr(sam, 'loaded_key', None) and bool(o.image_paths))
+
+    def invalidate(self, *_):
+        if self.preview is not None:
+            _, anns, _ = self.preview
+            if self.owner.image_view.prompt_preview is anns:
+                self.owner.image_view.prompt_preview = []
+                self.owner.image_view.viewport().update()
+        self.preview = None
+        if self.job is not None and self.mode == 'preview':
+            self.job.cancel()
+        self.update_buttons()
+
+    def frame_changed(self):
+        key = self.identity()
+        if key != self.frame:
+            self.frame = key
+            self.invalidate()
+        if self.busy and self.mode == 'batch' and self.session() != self.batch_session:
+            self.cancel()
+        self.update_buttons()
+
+    def provider_changed(self, *_):
+        self.invalidate()
+        if self.busy and self.mode == 'batch' and not self.active(self.provider):
+            self.cancel()
+
+    def cancel(self):
+        self.invalidate()
+        if self.job is not None:
+            self.job.cancel()
+
+    def close(self):
+        self.cancel()
+        self.closed = True
+        if self.job is not None:
+            self.job.close()
+
+    def yolo_settings(self):
+        o = self.owner
+        return dict(conf=float(o.auto_conf_spin.value()), iou=float(o.auto_iou_spin.value()),
+                    imgsz=int(o.auto_imgsz_spin.value()), device=o._resolve_auto_device(),
+                    sahi=deepcopy(o.auto_sahi.get_params()), to_bbox=o.chk_auto_to_bbox.isChecked(),
+                    convex_hull=o.chk_auto_convex_hull.isChecked(), preprocessing=deepcopy(calculation_options(o)))
+
+    def preview_yolo(self):
+        o = self.owner
+        if not self.can_start('YOLO') or o.auto_model is None or not o._current_frame_ready():
+            return
+        from ui.yolo_labeler import yolo_proposals
+        self.invalidate()
+        key, model, options = self.identity(), o.auto_model, self.yolo_settings()
+        image = o._lazy_cache.get(o.current_index)['image']
+        self.mode = 'preview'
+        job = BackgroundTask(lambda cancel: (key, *yolo_proposals(model, image, options, cancel)))
+        self._start(job, 'YOLO', 'Предпросмотр YOLO')
+        job.result_ready.connect(self._preview_result, Qt.QueuedConnection)
+        job.start()
+
+    def _preview_result(self, value):
+        if self.closed or self.sender() is not self.job or self.job.cancelled or not self.active('YOLO'):
+            return
+        key, anns, kind = value
+        if key != self.identity():
+            return
+        if any(not self.validate(a)[0] for a in anns):
+            self.status('YOLO', 'Некорректная геометрия результата.')
+            return
+        self.preview = (key, anns, kind) if anns else None
+        self.owner.image_view.prompt_preview = anns
+        self.owner.image_view.viewport().update()
+        self.owner.auto_kind_label.setText(f'Тип вывода: {kind}')
+        self.status('YOLO', f'Предпросмотр: {len(anns)} объектов. Разметка не изменена.')
+
+    def accept_yolo(self):
+        if self.busy or self.preview is None or not self.active('YOLO'):
+            return
+        o = self.owner
+        proposal = self.preview
+        key, anns, kind = proposal
+        if key != self.identity() or not o._current_frame_ready():
+            self.invalidate()
+            return
+        replace = o.chk_auto_replace.isChecked()
+        if replace and o.current_annotations and QMessageBox.question(
+                o, 'YOLO', 'Заменить существующие аннотации текущего снимка?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if proposal is not self.preview or key != self.identity() or self.busy:
+            return
+        self.invalidate()
+        o._apply_auto_annotations(anns, replace)
+        self.status('YOLO', f'Принято объектов: {len(anns)}. Сохраните разметку.')
+
+    def status(self, key, message):
+        self.controls[key][2].setText(message)
+        self.owner.log(f'[{key}] {message}')
+
+    def _start(self, job, key, title):
+        self.job, self.provider = job, key
+        job.setParent(self)
+        job.failed.connect(self._failed, Qt.QueuedConnection)
+        job.settled.connect(self._settled, Qt.QueuedConnection)
+        track_task(self.owner, job, title, progress=job.progress_changed)
+        self.update_buttons()
+
+    def _failed(self, message):
+        if not self.closed and self.sender() is self.job:
+            self.status(self.provider, message)
+
+    def _settled(self):
+        job = self.sender()
+        if job is self.job:
+            self.job = None
+            if not self.closed:
+                if self.mode == 'batch':
+                    stats = self.stats
+                    self.status(self.provider, ('Отменено. ' if job.cancelled else 'Завершено. ') +
+                                f"Обработано: {stats['ok']}; пропущено: {stats['skip']}; "
+                                f"без объектов: {stats['empty']}; ошибок: {stats['error']}; "
+                                f"объектов: {stats['objects']}. Изменения в памяти; Save All.")
+                elif job.cancelled:
+                    self.status(self.provider, 'Предпросмотр отменён.')
+                self.update_buttons()
+        job.compute = None
+        job.deleteLater()
+
+    def batch_yolo(self):
+        o = self.owner
+        if not self.can_start('YOLO') or o.auto_model is None:
+            return
+        from ui.yolo_labeler import yolo_proposals
+        model, settings = o.auto_model, self.yolo_settings()
+        self.start_batch('YOLO', lambda image, cancel, index, existing:
+                         yolo_proposals(model, image, settings, cancel)[0], o.chk_auto_replace.isChecked())
+
+    def batch_unet(self):
+        o = self.owner
+        c, p = o.unet_controller, o.unet_panel
+        if not self.can_start('U-Net') or c.model is None:
+            return
+        from ui.unet_labeler import unet_proposals
+        model, options = c.model, deepcopy(calculation_options(o))
+        kind, threshold, area = p.kind.currentData(), p.threshold.value(), p.area.value()
+        # Do not depend on the enabled state of a widget during a worker.
+        meta = model.metadata
+        class_id = p.class_id.value() if meta.get('num_classes') in (1, 2) and meta.get('output_kind') != 'labels' else None
+        self.start_batch('U-Net', lambda image, cancel, index, existing:
+                         unet_proposals(model, image, options, kind, threshold, area, class_id, cancel),
+                         p.replace.isChecked())
+
+    def batch_sam(self):
+        o = self.owner
+        c, p, v = o.sam_controller, o.sam_panel, o.image_view
+        if not self.can_start('SAM') or c.backend is None or c.settings_key() != getattr(c, 'loaded_key', None):
+            return
+        from utils_new.segmentation.backends.sam import SamPrompt
+        from utils_new.images.processing import preprocess_image
+        from utils_new.annotations import ImageSize, from_legacy
+        backend = c.backend
+        mode = p.mode.currentData()
+        refine = p.batch_existing.isChecked()
+        if refine and mode != 'points':
+            self.status('SAM', 'Уточнение рамок доступно в режиме точек и рамки.')
+            return
+        text = p.text.text().strip() if mode in ('text', 'grounded') else ''
+        if mode != 'points' and not text:
+            self.status('SAM', 'Введите текстовый запрос.')
+            return
+        if not o._current_frame_ready():
+            return
+        box = None if mode == 'text' and v.region_percent == 100 else v.effective_box()
+        prompt = SamPrompt(tuple(v.prompt_points), tuple(v.prompt_labels), box, text)
+        if not refine:
+            try:
+                prompt.validated(o.img_w, o.img_h, supports_text=mode != 'points')
+                prompt = normalized_prompt(prompt, o.img_w, o.img_h)
+            except ValueError as exc:
+                self.status('SAM', str(exc))
+                return
+        options = dict(class_id=p.class_id.value(), kind=p.kind.currentData(),
+                       min_area=p.area.value(), merge_all=p.merge.isChecked())
+        score = p.score.value()
+        preprocess = deepcopy(calculation_options(o))
+        detector = dict(box_threshold=p.dino_box_score.value(), text_threshold=p.dino_text_score.value(),
+                        nms_threshold=p.dino_nms.value(), max_objects=p.dino_max_objects.value()) if mode == 'grounded' else {}
+        def infer(image, cancel, index, existing):
+            image = preprocess_image(image, preprocess)
+            h, w = image.shape[:2]
+            if refine:
+                result = []
+                for ann in existing:
+                    if cancel.is_set():
+                        raise CancelledError()
+                    obj = from_legacy(ann, ImageSize(w, h))
+                    box = tuple(obj.points_px.min(axis=0)) + tuple(obj.points_px.max(axis=0))
+                    box = (max(0., box[0]), max(0., box[1]), min(float(w), box[2]), min(float(h), box[3]))
+                    prediction = backend.predict(image, SamPrompt(box=box), image_key=index,
+                                                 min_score=score, cancel=cancel)
+                    proposals = prediction.annotations(**dict(options, class_id=obj.class_id))
+                    result.extend(proposals or [ann])
+                return result
+            prediction = backend.predict(image, scaled_prompt(prompt, w, h), image_key=index,
+                                         min_score=score, cancel=cancel, **detector)
+            return prediction.annotations(**options)
+        self.start_batch('SAM', infer, True if refine else p.replace.isChecked(),
+                         note='Рамки каждого существующего объекта.' if refine else
+                         'Подсказки текущего снимка масштабируются на весь датасет. Геометрическая подсказка не ищет все объекты автоматически.',
+                         refine=refine)
+
+    def start_batch(self, key, infer, replace, note='', refine=False):
+        o = self.owner
+        if not self.can_start(key) or not o.image_paths:
+            return
+        missing, protect, _ = self.controls[key]
+        only_missing, keep_empty = missing.isChecked(), protect.isChecked()
+        if refine and only_missing:
+            self.status(key, 'Для уточнения рамок отключите режим только неразмеченных.')
+            return
+        session = self.session()
+        if QMessageBox.question(o, key, f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
+                + ('Заменить существующие аннотации.' if replace else 'Дополнить существующие аннотации.')
+                + '\n' + note + '\nРезультаты останутся в памяти до Save All.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if session != self.session() or not self.can_start(key):
+            return
+        o._sync_current_annotations_to_storage()
+        self.invalidate()
+        o.unet_controller.invalidate()
+        o.sam_controller.invalidate()
+        self.batch_session = session
+        self.replace, self.keep_empty = replace, keep_empty
+        self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0)
+        rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
+                 deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
+                for i, path in enumerate(o.image_paths)]
+        self.snapshot = {i: self.signature(memory) for i, path, label, memory in rows}
+        self.mode = 'batch'
+        job = BatchTask(rows, session[-1], infer, only_missing)
+        self._start(job, key, f'Авторазметка {key}')
+        job.item_ready.connect(self._batch_item, Qt.QueuedConnection)
+        job.start()
+
+    def _batch_item(self, payload):
+        value, ack = payload
+        try:
+            job = self.sender()
+            if self.closed or job is not self.job or job.cancelled or self.session() != self.batch_session:
+                if job is self.job:
+                    job.cancel()
+                return
+            state, index, path, existing, disk, anns, error = value
+            o = self.owner
+            if state == 'error':
+                self.stats['error'] += 1
+                self.status(self.provider, f'{Path(path).name}: {error}')
+                return
+            if state == 'skip':
+                self.stats['skip'] += 1
+                return
+            o._sync_current_annotations_to_storage()
+            current = o.all_annotations[index]
+            expected = self.snapshot[index]
+            if current is not None and self.signature(current) != (expected if expected is not None else self.signature(disk or [])):
+                self.stats['skip'] += 1
+                return
+            validation = [self.validate(a) for a in anns]
+            if any(not valid for valid, _ in validation):
+                raise ValueError('Некорректная геометрия результата')
+            self.stats['ok'] += 1
+            self.stats['objects'] += len(anns)
+            if not anns:
+                self.stats['empty'] += 1
+                if not self.replace or self.keep_empty:
+                    return
+            new = list(anns) if self.replace else list(existing) + list(anns)
+            o._annotation_baselines.setdefault(path, self.signature(disk or []))
+            o.all_annotations[index] = new
+            o._validation_per_image[index] = [self.validate(a) for a in new]
+            if index == o.current_index and o._current_frame_ready():
+                o.current_annotations = list(new)
+                o.image_view.set_annotations(new, o.img_w, o.img_h)
+                o._rebuild_object_list(keep_row=None)
+                o.update_image_display()
+                o._revalidate_current()
+                o.update_navigation_state()
+            o._update_validation_status()
+            o._apply_validation_colors_to_list()
+        except Exception as exc:
+            self.stats['error'] += 1
+            self.status(self.provider, str(exc))
+        finally:
+            ack.set()

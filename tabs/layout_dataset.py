@@ -233,6 +233,8 @@ class Labeler(QMainWindow):
         self.sam_controller = SamController(LabelerSamHost(self))
         from ui.unet_labeler import UnetLabeler
         self.unet_controller = UnetLabeler(self)
+        from ui.auto_label import AutoLabelController
+        self.auto_label_controller = AutoLabelController(self, _annotation_signature, _validate_unified_annotation)
         self.update_navigation_state()
         self.log_widget.setVisible(False)
 
@@ -240,6 +242,7 @@ class Labeler(QMainWindow):
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,True)
         self.task_modes.controls.current_changed.connect(self.unet_controller.provider_changed)
+        self.task_modes.controls.current_changed.connect(self.auto_label_controller.provider_changed)
         from ui.dataset_loading import DatasetTasks
         self._dataset_tasks = DatasetTasks(self, close_on_event=False)
 
@@ -505,6 +508,8 @@ class Labeler(QMainWindow):
             return False
 
     def can_close(self):
+        if hasattr(self, 'auto_label_controller'):
+            self.auto_label_controller.cancel()
         if getattr(self, '_shutdown_approved', False):
             return True
         changed = self.dirty_annotation_indices()
@@ -562,6 +567,7 @@ class Labeler(QMainWindow):
     def shutdown_processing(self):
         if hasattr(self, 'task_modes'):
             self.task_modes.close_jobs()
+        self.auto_label_controller.close()
         self.sam_controller.close()
         self.unet_controller.close()
         self.image_view._source_image_provider = None
@@ -659,6 +665,7 @@ class Labeler(QMainWindow):
     def display_current_image(self):
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
+        self.auto_label_controller.frame_changed()
         if self._lazy_cache is None or len(self._lazy_cache) == 0:
             return
 
@@ -744,6 +751,7 @@ class Labeler(QMainWindow):
         """
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
+        self.auto_label_controller.frame_changed()
         if self._lazy_cache is None or not self.image_paths:
             return
         if not self._lazy_cache.is_loaded(self.current_index):
@@ -939,6 +947,8 @@ class Labeler(QMainWindow):
 
     def update_navigation_state(self):
         self.unet_controller.update_buttons()
+        if hasattr(self, 'auto_label_controller'):
+            self.auto_label_controller.update_buttons()
         self.nav_widget.set_navigation_enabled(bool(self.image_paths))
         has_images = self._current_frame_ready()
         self.save_button.setEnabled(has_images)
@@ -1035,6 +1045,9 @@ class Labeler(QMainWindow):
         return d
 
     def load_auto_model(self):
+        if self.auto_label_controller.busy or self.sam_controller.job is not None or self.unet_controller.job is not None:
+            return
+        self.auto_label_controller.invalidate()
         from runtime_policy import configure_ultralytics
 
         configure_ultralytics()
@@ -1049,6 +1062,7 @@ class Labeler(QMainWindow):
             from ui.DL_predict_settings import apply_yolo_export_metadata
             apply_yolo_export_metadata(self.auto_model.neuro_metadata, self.auto_conf_spin, self.auto_iou_spin, self.auto_imgsz_spin)
             self.auto_model_edit.setText(path)
+            self.auto_label_controller.update_buttons()
 
             task = getattr(self.auto_model, "task", "unknown")
             self.auto_kind_label.setText(f"Тип вывода: {task}")
@@ -1066,6 +1080,7 @@ class Labeler(QMainWindow):
             return
         except Exception as e:
             self.auto_model = None
+            self.auto_label_controller.update_buttons()
             self.auto_model_edit.clear()
             self.auto_kind_label.setText("Тип вывода: —")
             QMessageBox.critical(self, "Ошибка", f"Не удалось загрузить модель:\n{e}")
@@ -1103,90 +1118,9 @@ class Labeler(QMainWindow):
                 raise CancelledError('Исходник или разметка изменились; результат SAHI не применён')
         else:
             results = self.auto_model(img_bgr,conf=conf,iou=iou,imgsz=imgsz,device=device,verbose=False)
-        if not results:
-            return [], "unknown"
-
-        r = results[0]
-        H, W = img_bgr.shape[:2]
-        if W <= 0 or H <= 0:
-            return [], "unknown"
-
-        # --- Опции постобработки ---
-        try:
-            to_bbox = bool(self.chk_auto_to_bbox.isChecked())
-            convex_hull = bool(self.chk_auto_convex_hull.isChecked())
-        except AttributeError:
-            # На случай, если UI-файл почему-то не обновили.
-            to_bbox = False
-            convex_hull = False
-
-        # --- 0. Принудительное преобразование в обычный bbox ---
-        if to_bbox:
-            unified = self._auto_extract_boxes_as_detect(r, W, H)
-            return unified, "detect"
-
-        # --- 1. OBB ---
-        obb = getattr(r, "obb", None)
-        if (
-            obb is not None
-            and getattr(obb, "xyxyxyxy", None) is not None
-            and len(obb) > 0
-        ):
-            corners_all = obb.xyxyxyxy.cpu().numpy()
-            cls_all = obb.cls.cpu().numpy().astype(int)
-            unified = []
-            for i in range(len(cls_all)):
-                corners = corners_all[i].tolist()
-                norm = []
-                for x, y in corners:
-                    nx = max(0.0, min(1.0, float(x) / W))
-                    ny = max(0.0, min(1.0, float(y) / H))
-                    norm.append(nx)
-                    norm.append(ny)
-                norm = canonicalize_obb_corners(norm)
-                unified.append(("obb", int(cls_all[i]), norm))
-            return unified, "obb"
-
-        # --- 2. Segmentation ---
-        masks = getattr(r, "masks", None)
-        if (
-            masks is not None
-            and getattr(masks, "xy", None) is not None
-            and len(masks.xy) > 0
-        ):
-            boxes = getattr(r, "boxes", None)
-            cls_all = []
-            if boxes is not None and len(boxes) > 0:
-                cls_all = boxes.cls.cpu().numpy().astype(int)
-            unified = []
-            for i, poly in enumerate(masks.xy):
-                if poly is None or len(poly) < 3:
-                    continue
-                cls_id = int(cls_all[i]) if i < len(cls_all) else 0
-
-                # NEW: сглаживание контура выпуклой оболочкой
-                if convex_hull:
-                    poly = self._segment_convex_hull(poly)
-                    if poly is None or len(poly) < 3:
-                        continue
-
-                flat = []
-                for p in poly:
-                    nx = max(0.0, min(1.0, float(p[0]) / W))
-                    ny = max(0.0, min(1.0, float(p[1]) / H))
-                    flat.append(nx)
-                    flat.append(ny)
-                if len(flat) >= 6 and len(flat) % 2 == 0:
-                    unified.append(("segment", cls_id, flat))
-            return unified, "segment"
-
-        # --- 3. Detection ---
-        boxes = getattr(r, "boxes", None)
-        if boxes is not None and len(boxes) > 0:
-            unified = self._auto_extract_boxes_as_detect(r, W, H)
-            return unified, "detect"
-
-        return [], "unknown"
+        from ui.yolo_labeler import decode_results
+        return decode_results(results, img_bgr.shape[:2],
+                              self.chk_auto_to_bbox.isChecked(), self.chk_auto_convex_hull.isChecked())
 
     # ------------------------------------------------------------------
     #  Извлечение обычных bounding box из результатов YOLO
@@ -1335,239 +1269,16 @@ class Labeler(QMainWindow):
         return None
 
     def run_auto_label(self, all_images=False):
-        if self.unet_controller.job is not None:
-            self.log("Дождитесь завершения работы U-Net.")
-            return
-        if self.auto_model is None:
-            QMessageBox.warning(
-                self,
-                "Auto-label",
-                "Сначала загрузите модель YOLO (кнопка «Загрузить»).",
-            )
-            return
-        if not self.image_paths:
-            QMessageBox.warning(self, "Auto-label", "Сначала загрузите изображения.")
-            return
-
-        if not all_images:
-            self._run_auto_label_current()
-        else:
+        if all_images:
             self._run_auto_label_all()
+        else:
+            self._run_auto_label_current()
 
     def _run_auto_label_current(self):
-        if not self._current_frame_ready():
-            self.log('Текущий снимок ещё читается; дождитесь его отображения.')
-            return
-        if self._lazy_cache is None:
-            return
-        item = self._lazy_cache.get(self.current_index)
-        if item is None:
-            self.log("[Auto-label] Не удалось загрузить текущий снимок.")
-            return
-
-        img = item["image"]
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            unified, kind = self._auto_infer_one(img)
-        except CancelledError:
-            self.log('[Auto-label] Инференс отменён; результат не применён.')
-            return
-        except Exception as e:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Ошибка", f"Не удалось выполнить инференс:\n{e}")
-            self.log(f"[Auto-label] Ошибка инференса: {e}")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        self.auto_kind_label.setText(f"Тип вывода: {kind}")
-        replace = self.chk_auto_replace.isChecked()
-        opts = []
-        if self.chk_auto_to_bbox.isChecked():
-            opts.append("→ bbox")
-        if self.chk_auto_convex_hull.isChecked():
-            opts.append("convex hull")
-        if self.chk_auto_replace.isChecked():
-            opts.append("replace")
-        opt_str = ", ".join(opts) if opts else "—"
-        self.log(f"[Auto-label] Опции: {opt_str}")
-
-        self._apply_auto_annotations(unified, replace)
-
-        action = "заменено" if replace else "добавлено"
-        self.log(
-            f"[Auto-label] Текущий снимок: {action} {len(unified)} "
-            f"объектов (тип={kind})"
-        )
+        self.auto_label_controller.preview_yolo()
 
     def _run_auto_label_all(self):
-        total = len(self.image_paths)
-        if total == 0:
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Auto-label",
-            f"Разметить все изображения ({total})?\n\n"
-            f"Текущее поведение: "
-            f"{'заменить существующие аннотации' if self.chk_auto_replace.isChecked() else 'дополнить существующие'}.\n"
-            f"Операция может занять продолжительное время.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
-
-        from ui.operation_progress import ToolbarProgress
-        progress = ToolbarProgress("Авторазметка YOLO", "Отмена", 0, total, self, process_events=True)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
-
-        replace = self.chk_auto_replace.isChecked()
-
-        # NEW: единый набор опций для логов и итогового сообщения
-        opts = []
-        if self.chk_auto_to_bbox.isChecked():
-            opts.append("→ bbox")
-        if self.chk_auto_convex_hull.isChecked():
-            opts.append("convex hull")
-        if self.chk_auto_replace.isChecked():
-            opts.append("replace")
-        opt_str = ", ".join(opts) if opts else "—"
-        kind_seen = None
-        processed = 0
-        errors = 0
-        added_objects = 0
-
-        for idx in range(total):
-            if progress.wasCanceled():
-                break
-            progress.setValue(idx)
-            progress.setLabelText(
-                f"Обработка {idx + 1}/{total}: "
-                f"{os.path.basename(self.image_paths[idx])}"
-            )
-            QApplication.processEvents()
-
-            # --- Загрузка изображения ---
-            try:
-                img = read_image_with_fallback(self.image_paths[idx])
-                if img is None:
-                    errors += 1
-                    self.log(
-                        f"[Auto-label] Не удалось прочитать "
-                        f"{os.path.basename(self.image_paths[idx])}"
-                    )
-                    continue
-                img = normalize_to_uint8(img)
-                if len(img.shape) == 2:
-                    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-                elif img.shape[2] == 4:
-                    img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-                elif img.shape[2] != 3:
-                    img = img[:, :, :3]
-            except Exception as e:
-                errors += 1
-                self.log(
-                    f"[Auto-label] Ошибка чтения "
-                    f"{os.path.basename(self.image_paths[idx])}: {e}"
-                )
-                continue
-
-            # --- Инференс ---
-            try:
-                unified, kind = self._auto_infer_one(img, cancel=progress.wasCanceled)
-                kind_seen = kind
-            except CancelledError:
-                progress.cancel()
-                break
-            except Exception as e:
-                errors += 1
-                self.log(
-                    f"[Auto-label] Ошибка инференса "
-                    f"{os.path.basename(self.image_paths[idx])}: {e}"
-                )
-                continue
-
-            # --- Применение ---
-            try:
-                while len(self.all_annotations) <= idx:
-                    self.all_annotations.append(None)
-
-                self._annotation_baselines.setdefault(self.image_paths[idx], None)
-                if replace:
-                    self.all_annotations[idx] = list(unified)
-                else:
-                    existing = self.all_annotations[idx]
-                    if existing is None:
-                        label_path = self._resolve_label_path_for_img(
-                            self.image_paths[idx]
-                        )
-                        if label_path:
-                            try:
-                                existing = load_annotations_for_image(
-                                    label_path, self.image_paths[idx]
-                                )
-                            except Exception:
-                                existing = []
-                        else:
-                            existing = []
-                    self.all_annotations[idx] = list(existing) + list(unified)
-
-                self._validation_per_image[idx] = [
-                    _validate_unified_annotation(a) for a in self.all_annotations[idx]
-                ]
-                processed += 1
-                added_objects += len(unified)
-            except Exception as e:
-                errors += 1
-                self.log(
-                    f"[Auto-label] Ошибка применения "
-                    f"{os.path.basename(self.image_paths[idx])}: {e}"
-                )
-                continue
-
-        progress.setValue(total)
-        progress.close()
-
-        # --- Обновляем текущий снимок, если его разметка изменилась ---
-        if (
-            self.current_index < total
-            and self.all_annotations[self.current_index] is not None
-        ):
-            self.current_annotations = list(self.all_annotations[self.current_index])
-            self.image_view.set_annotations(
-                self.current_annotations, self.img_w, self.img_h
-            )
-            self._rebuild_object_list(keep_row=None)
-            self.update_image_display()
-            self._revalidate_current()
-            self.update_navigation_state()
-
-        self._update_validation_status()
-        self._apply_validation_colors_to_list()
-
-        if kind_seen:
-            self.auto_kind_label.setText(f"Тип вывода: {kind_seen}")
-
-        self.log(
-            f"[Auto-label] Обработано {processed}/{total} "
-            f"(объектов: {added_objects}, ошибок: {errors}); "
-            f"тип={kind_seen or '—'}"
-        )
-
-        QMessageBox.information(
-            self,
-            "Auto-label",
-            f"Обработано изображений: {processed}/{total}\n"
-            f"Опции: {opt_str}\n"
-            f"Добавлено/заменено объектов: {added_objects}\n"
-            f"Ошибок чтения/инференса: {errors}\n"
-            f"Тип вывода модели: {kind_seen or '—'}\n\n"
-            f"⚠️ Изменения пока только в памяти.\n"
-            f"Не забудьте сохранить разметку (Save Labels / Save All).",
-        )
+        self.auto_label_controller.batch_yolo()
 
     # ----------------------------------------------------------------------
     #  Редактирование аннотаций

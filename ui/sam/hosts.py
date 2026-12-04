@@ -55,7 +55,8 @@ class LabelerSamHost(SamHost):
 
     def can_start(self):
         unet = getattr(self.owner, 'unet_controller', None)
-        return unet is None or unet.job is None
+        shared = getattr(self.owner, 'auto_label_controller', None)
+        return (unet is None or unet.job is None) and (shared is None or not shared.busy)
 
     def image_ready(self):
         return self.owner._current_frame_ready()

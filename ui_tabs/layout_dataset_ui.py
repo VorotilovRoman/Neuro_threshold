@@ -244,11 +244,13 @@ def setup_layout_dataset_ui(parent):
 
     # Кнопки запуска
     auto_btn_row = QHBoxLayout()
-    parent.btn_auto_current = QPushButton("Разметить текущий")
+    parent.btn_auto_current = QPushButton("Предпросмотр")
+    parent.btn_auto_accept = QPushButton("Принять разметку")
     parent.btn_auto_all = QPushButton("Разметить все")
     auto_btn_row.addWidget(parent.btn_auto_current)
-    auto_btn_row.addWidget(parent.btn_auto_all)
+    auto_btn_row.addWidget(parent.btn_auto_accept)
     auto_layout.addLayout(auto_btn_row)
+    auto_layout.addWidget(parent.btn_auto_all)
 
     # NEW: второй ряд — управление отображением разметки
     view_ctrl_row = QHBoxLayout()
