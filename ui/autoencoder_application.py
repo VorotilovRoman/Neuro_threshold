@@ -116,7 +116,8 @@ class AutoencoderApplication:
         self.field(error,'min_area','Минимальная площадь',(0.,100000000.),1.)
         self.field(error,'max_area','Максимальная площадь (0 — без лимита)',(0.,100000000.),0.)
         self.field(error,'connectivity','Связность',[('4',4),('8',8)],8)
-        self.field(error,'merge','Объединять боксы результата',bool,False)
+        self.field(error,'merge','Объединять только экспортируемые BBox/OBB',bool,False)
+        self._hint(error,'Merge не меняет бинарную маску, компоненты кандидатов и объектные TP/FP/FN.')
         self.field(error,'output_mode','Геометрия',[('Полигоны','segment'),('BBox','detect'),('OBB','obb')],'segment')
         self.field(error,'image_rule','Решение по снимку',[('Есть кандидат','candidates'),('Средняя ошибка','mean'),('Максимальная ошибка','max'),('Доля кандидатов в ROI','area')],'candidates')
         self.field(error,'image_threshold','Порог решения по снимку',(0.,1000000.),.1)
@@ -419,6 +420,7 @@ class AutoencoderApplication:
         if self._applying:return
         mode=self.controls['threshold_mode'].currentData()
         for key,enabled in (('percentile',mode in ('percentile','hybrid')),('absolute_threshold',mode in ('absolute','hybrid')),('mad_coefficient',mode=='mad'),('image_threshold',self.controls['image_rule'].currentData()!='candidates')):self.controls[key].setEnabled(enabled)
+        self.controls['merge'].setEnabled(self.controls['output_mode'].currentData()!='segment')
         otsu=self.controls['roi'].currentData().startswith('otsu_')
         geometric=self.controls['roi'].currentData().endswith(('_circle','_ellipse'))
         for key in ('roi_sigma','polarity'):self.controls[key].setEnabled(otsu)
@@ -530,6 +532,8 @@ class AutoencoderApplication:
         o._error_bgr=images['heatmap'];o.displayed_image=source
         o._ae_err_hw=raw['error'];o._ae_valid_region=raw['valid_region'];o._ae_base_bgr=source;o._ae_threshold=result['threshold']
         o.ae_score_label.setText(f'{result["config"]["metric"].upper()}: {result["score"]:.6f}; порог: {result["threshold"]:.6f}; кандидатов: {len(result["objects"])}. '+('Есть кандидат.' if result['verdict'] else 'Кандидатов нет.'))
+        if result['config']['merge'] and result['config']['output_mode']!='segment':
+            o.ae_score_label.setText(o.ae_score_label.text()+f' Экспортируемых боксов: {len(result["annotations"])}.')
         if result['config']['image_rule']!='candidates':o.ae_score_label.setText(o.ae_score_label.text()+f' Решение по снимку: {result["config"]["image_rule"]}, порог {result["config"]["image_threshold"]:.6f}.')
         self.candidate_list.clear()
         for index,row in enumerate(result['objects']):self.candidate_list.addItem(f'{index+1}: {row["area"]:.2f} {row["units"]}; ROI={row.get("roi_fraction",0):.1%}; bbox={row.get("bbox_model","объединение")}; mean={row["mean"]:.5f}; max={row["peak"]:.5f}')

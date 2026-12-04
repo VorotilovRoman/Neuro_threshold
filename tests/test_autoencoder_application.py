@@ -499,6 +499,43 @@ class AEApplicationContracts(unittest.TestCase):
                       ('otsu_input_circle','otsu_reconstruction_ellipse'))
 
 
+    def test_export_merge_does_not_change_components_or_metrics(self):
+        from utils_new.autoencoders.application import prepare_application,analyze_reconstruction
+        image=np.zeros((32,32),np.uint8);_,context=prepare_application(image)
+        source=np.zeros((1,32,32),np.float32);source[:,6:10,5:9]=1;source[:,21:25,22:26]=1
+        reconstruction=np.zeros_like(source)
+        raw=dict(input=source,reconstruction=reconstruction,error=source[0],
+                 error_squared=source[0],valid_region=(0,0,32,32))
+        normal=analyze_reconstruction(raw,context,dict(PARAM,merge=False))
+        merged=analyze_reconstruction(raw,context,dict(PARAM,merge=True))
+        self.assertEqual(len(normal['annotations']),2)
+        self.assertEqual(len(merged['annotations']),1)
+        self.assertEqual(normal['objects'],merged['objects'])
+        np.testing.assert_array_equal(normal['source_mask'],merged['source_mask'])
+        truth=dict(mask=normal['source_mask'],valid=np.ones((32,32),bool),annotations=[],pixel=True)
+        evaluation=evaluate_anomaly(merged['source_mask'],truth,merged['verdict'],merged['score'])
+        self.assertEqual(evaluation['object_tp'],2)
+        self.assertEqual(evaluation['object_fp'],0)
+
+    def test_reprocess_recomputes_diagnostics_not_old_counts(self):
+        import csv
+        original=self.run_case()
+        calls=self.network.calls
+        derived=reprocess_experiment(self.root/'run',self.root/'derived',dict(PARAM,absolute_threshold=1.))
+        self.assertEqual(derived['summary']['status'],'completed')
+        self.assertEqual(self.network.calls,calls)
+        for row in derived['records']:
+            self.assertEqual(row['objects'],0)
+            self.assertEqual(row['inference_seconds'],0.)
+            self.assertEqual(row['evaluation']['object_tp'],0)
+            self.assertIn('object_iou_counts',row['evaluation'])
+            self.assertIn('truth_outside_roi',row['evaluation'])
+        with (self.root/'derived'/'results.csv').open(encoding='utf-8-sig') as stream:
+            for row in csv.DictReader(stream):
+                self.assertEqual(row['export_annotations'],'0')
+                self.assertEqual(row['evaluated_predictions'],'0')
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

@@ -187,9 +187,8 @@ def analyze_reconstruction(raw,context,parameters=None,calibration=None,*,cache=
         objects.append(dict(area_model=area,area=measure,units=cfg['units'],mean=mean,
                             peak=peak,bbox_model=[int(xs.min()),int(ys.min()),int(xs.max()+1),int(ys.max()+1)]))
     for obj in objects:obj['roi_fraction']=obj['area_model']/int(roi.sum())
-    if cfg['merge'] and objects:
-        objects=[dict(area_model=int(cleaned.sum()),area=float(cleaned.sum()*factor),units=cfg['units'],
-                      mean=float(filtered[cleaned].mean()),peak=float(filtered[cleaned].max()),merged_components=len(objects),roi_fraction=float(cleaned.sum()/roi.sum()))]
+    # Merge is an export-only option for BBox/OBB. Keep component diagnostics
+    # and the binary evaluation mask independent of export geometry.
     original_mask=source_map(cleaned.astype(np.uint8),raw,context)>0
     annotations=application_annotations(original_mask,cfg)
     score=float(error[roi].mean())

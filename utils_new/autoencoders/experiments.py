@@ -331,6 +331,8 @@ def _case_row(row):
     result=dict(row,**{key:evaluation.get(key) for key in ('object_tp','object_fp','object_fn',
                 'truth_void_percent','predicted_void_percent','truth_outside_roi')})
     result.update(dice=pixel.get('Dice'),iou=pixel.get('IoU'))
+    result['evaluated_predictions']=(evaluation['object_tp']+evaluation['object_fp']) if evaluation.get('known') else None
+    result['export_annotations']=len(row['annotations']) if 'annotations' in row else None
     confusion=evaluation.get('pixel_confusion')
     if confusion is not None:
         (tn,fp),(fn,tp)=confusion
@@ -479,9 +481,10 @@ class ExperimentWriter:
                      warnings=['Семантическая маска: соприкасающиеся дефекты могут образовать один объект.',
                                'Пустой знаменатель и ROC/PR без двух классов — N/A.',
                                'Карта ошибки не является вероятностью дефекта.',
+                               'Merge объединяет экспортируемые BBox/OBB, но не компоненты бинарной маски для объектных метрик.',
                                'Контроль точных копий дополняйте группами плат и снимков.'])
         case_columns=['image','model','split','status','score','verdict','crop_count','seconds','inference_seconds','error','group',
-                      'object_tp','object_fp','object_fn','image_outcome','pixel_tp','pixel_fp','pixel_fn','pixel_tn',
+                      'object_tp','object_fp','object_fn','evaluated_predictions','export_annotations','image_outcome','pixel_tp','pixel_fp','pixel_fn','pixel_tn',
                       'dice','iou','truth_void_percent',
                       'predicted_void_percent','truth_outside_roi']
         _csv(self.root/'results.csv',case_columns,map(_case_row,self.records))
@@ -926,6 +929,9 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
     from utils_new.import_export.images import read_index_mask
     old=read_experiment(directory);parameters=application_config(parameters)
     request=deepcopy(old['request']);request.update(parameters=parameters,derived_from=old['root'],tune=False,optimize=False,exploratory=True)
+    # A changed postprocessing recipe is not the original frozen pipeline.
+    request.pop('replay_pipeline',None)
+    request.pop('fixed_control',None)
     writer=ExperimentWriter(destination,request);groups={};status='completed'
     unique={}
     for row in old['records']:
@@ -938,7 +944,7 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
         model,split=row['model'],row['split']
         group=key_for([model,parameters,split])
         members=request.get('splits',{})
-        expected=(len(request['images']) if split=='all' else
+        expected=(len(request['images']) if split in ('all','single') else
                   sum(('test' if split=='test_fixed' else split) in members.get(image,[]) for image in request['images']))
         if split=='val' and old['request'].get('development'):
             expected=sum('test' not in members.get(image,[]) for image in request['images'])
@@ -955,7 +961,7 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
         for index,row in enumerate(records):
             check_cancel(cancel);tick=time.monotonic()
             group=key_for([row['model'],parameters,row['split']])
-            result={key:value for key,value in row.items() if key not in ('maps','previews','mask','labels','annotations','error','crops','panels','preview_images')}
+            result={key:value for key,value in row.items() if key not in ('maps','previews','mask','labels','annotations','error','crops','panels','preview_images','evaluation','objects','score','verdict','inference_seconds')}
             result.update(id=key_for([group,row['image']]),group=group,parameters=parameters)
             mask=None;annotations=[];values=()
             try:
@@ -967,16 +973,24 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
                         value=load_application_maps(experiment_artifact(old['root'],path))
                         value['result']=analyze_reconstruction(value['raw'],value['context'],parameters,row.get('calibration'))
                         yield value
-                score=0.;verdict=False
+                score=0.;verdict=False;region=None
                 for value in values():
-                    if mask is None:mask=np.zeros(value['context']['source_shape'],bool)
+                    if mask is None:
+                        mask=np.zeros(value['context']['source_shape'],bool)
+                        region=np.zeros_like(mask)
                     mask|=value['result']['source_mask'];score=max(score,value['result']['score']);verdict|=value['result']['verdict']
-                if mask is None:mask=read_index_mask(experiment_artifact(old['root'],row['mask']))>0
+                    region|=source_map(value['result']['roi'].astype(np.uint8),value['raw'],value['context'])>0
+                if mask is None:
+                    mask=read_index_mask(experiment_artifact(old['root'],row['mask']))>0
+                    region=np.zeros_like(mask)
                 annotations=application_annotations(mask,parameters)
-                result.update(status='ok',score=score,verdict=verdict)
+                result.update(status='ok',score=score,verdict=verdict,objects=len(annotations),inference_seconds=0.)
                 truth=application_reference_sample(request.get('reference'),row['image'],mask.shape,
                     classes=request.get('defect_classes',[]),background=request.get('background',0),ignore=request.get('ignore'))
-                result['evaluation']=evaluate_anomaly(mask,truth,verdict,score,request.get('iou',.5),parameters['connectivity'])
+                ball=application_reference_sample(request.get('roi_reference'),row['image'],mask.shape,
+                    classes=request.get('roi_classes',[]),background=request.get('background',0),ignore=request.get('ignore'))
+                result['evaluation']=evaluate_anomaly(mask,truth,verdict,score,request.get('iou',.5),parameters['connectivity'],
+                    extra_iou=True,roi=region,ball_mask=ball['mask'] if ball and ball['pixel'] else None,objects=True)
             except CancelledError:raise
             except Exception as error:result.update(status='error',error=str(error))
             result['seconds']=time.monotonic()-tick
