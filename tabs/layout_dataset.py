@@ -665,7 +665,8 @@ class Labeler(QMainWindow):
     def display_current_image(self):
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
-        self.auto_label_controller.frame_changed()
+        if hasattr(self, 'auto_label_controller'):
+            self.auto_label_controller.frame_changed()
         if self._lazy_cache is None or len(self._lazy_cache) == 0:
             return
 
@@ -751,7 +752,8 @@ class Labeler(QMainWindow):
         """
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
-        self.auto_label_controller.frame_changed()
+        if hasattr(self, 'auto_label_controller'):
+            self.auto_label_controller.frame_changed()
         if self._lazy_cache is None or not self.image_paths:
             return
         if not self._lazy_cache.is_loaded(self.current_index):
@@ -951,8 +953,10 @@ class Labeler(QMainWindow):
             self.auto_label_controller.update_buttons()
         self.nav_widget.set_navigation_enabled(bool(self.image_paths))
         has_images = self._current_frame_ready()
-        self.save_button.setEnabled(has_images)
-        self.btn_save_all.setEnabled(has_images)
+        shared = getattr(self, 'auto_label_controller', None)
+        saving_allowed = has_images and not (shared and shared.busy and shared.mode == 'batch')
+        self.save_button.setEnabled(saving_allowed)
+        self.btn_save_all.setEnabled(saving_allowed)
         self.btn_convert_all_to_obb.setEnabled(has_images)
         self.btn_tool_rect.setEnabled(has_images)
         self.btn_tool_segment.setEnabled(has_images)
@@ -1125,119 +1129,14 @@ class Labeler(QMainWindow):
     # ------------------------------------------------------------------
     #  Извлечение обычных bounding box из результатов YOLO
     # ------------------------------------------------------------------
-    def _auto_extract_boxes_as_detect(self, r, W, H):
-        """Возвращает список ('detect', cls, cx, cy, bw, bh) из любой
-        задачи YOLO (detect / segment / OBB).
+    def _auto_extract_boxes_as_detect(self, result, width, height):
+        from ui.yolo_labeler import _auto_extract_boxes_as_detect
+        return _auto_extract_boxes_as_detect(result, width, height)
 
-        Порядок источников:
-          1) r.boxes.xyxy — «родные» axis-aligned bbox модели;
-          2) r.obb.xyxy — axis-aligned bbox из OBB (ultralytics свойство);
-          3) r.obb.xyxyxyxy — вычисляем габарит по 4 углам;
-          4) r.masks.xy — вычисляем габарит по контуру маски."""
-        xyxy_all = None
-        cls_all = None
-
-        # 1) boxes.xyxy
-        boxes = getattr(r, "boxes", None)
-        if boxes is not None and len(boxes) > 0:
-            try:
-                xyxy_all = boxes.xyxy.cpu().numpy()
-                cls_all = boxes.cls.cpu().numpy().astype(int)
-            except Exception:
-                xyxy_all = None
-                cls_all = None
-
-        # 2) obb.xyxy / obb.xyxyxyxy
-        if xyxy_all is None:
-            obb = getattr(r, "obb", None)
-            if obb is not None and len(obb) > 0:
-                try:
-                    obb_xyxy = getattr(obb, "xyxy", None)
-                    if obb_xyxy is not None:
-                        xyxy_all = obb_xyxy.cpu().numpy()
-                    else:
-                        corners_all = obb.xyxyxyxy.cpu().numpy()
-                        xyxy_all = []
-                        for corners in corners_all:
-                            xs = corners[:, 0]
-                            ys = corners[:, 1]
-                            xyxy_all.append([xs.min(), ys.min(), xs.max(), ys.max()])
-                        xyxy_all = np.array(xyxy_all, dtype=np.float32)
-                    cls_all = obb.cls.cpu().numpy().astype(int)
-                except Exception:
-                    xyxy_all = None
-                    cls_all = None
-
-        # 3) masks.xy
-        if xyxy_all is None:
-            masks = getattr(r, "masks", None)
-            if (
-                masks is not None
-                and getattr(masks, "xy", None) is not None
-                and len(masks.xy) > 0
-            ):
-                xyxy_all = []
-                for poly in masks.xy:
-                    if poly is None or len(poly) < 3:
-                        xyxy_all.append([0, 0, 0, 0])
-                        continue
-                    xs = poly[:, 0]
-                    ys = poly[:, 1]
-                    xyxy_all.append([xs.min(), ys.min(), xs.max(), ys.max()])
-                xyxy_all = np.array(xyxy_all, dtype=np.float32)
-                cls_all = np.zeros(len(xyxy_all), dtype=int)
-                boxes = getattr(r, "boxes", None)
-                if (
-                    boxes is not None
-                    and getattr(boxes, "cls", None) is not None
-                    and len(boxes) == len(xyxy_all)
-                ):
-                    try:
-                        cls_all = boxes.cls.cpu().numpy().astype(int)
-                    except Exception:
-                        pass
-
-        if xyxy_all is None or cls_all is None:
-            return []
-
-        unified = []
-        n = min(len(xyxy_all), len(cls_all))
-        for i in range(n):
-            try:
-                x1, y1, x2, y2 = [float(v) for v in xyxy_all[i]]
-            except Exception:
-                continue
-            x1 = max(0.0, min(x1, W))
-            y1 = max(0.0, min(y1, H))
-            x2 = max(0.0, min(x2, W))
-            y2 = max(0.0, min(y2, H))
-            bw = (x2 - x1) / W
-            bh = (y2 - y1) / H
-            if bw <= 0 or bh <= 0:
-                continue
-            cx = ((x1 + x2) / 2.0) / W
-            cy = ((y1 + y2) / 2.0) / H
-            unified.append(("detect", int(cls_all[i]), cx, cy, bw, bh))
-        return unified
-
-    # ------------------------------------------------------------------
-    #  Сглаживание контура сегментации
-    # ------------------------------------------------------------------
     @staticmethod
     def _segment_convex_hull(poly):
-        """Возвращает выпуклую оболочку контура poly.
-        poly — numpy (N, 2) или список [x, y]. При неудаче возвращает
-        исходный poly, чтобы вызов не «съел» объект."""
-        try:
-            pts = np.asarray(poly, dtype=np.float32).reshape(-1, 1, 2)
-            if len(pts) < 3:
-                return poly
-            hull = cv2.convexHull(pts)
-            if hull is None or len(hull) < 3:
-                return poly
-            return hull.reshape(-1, 2)
-        except Exception:
-            return poly
+        from ui.yolo_labeler import _segment_convex_hull
+        return _segment_convex_hull(poly)
 
     def _apply_auto_annotations(self, unified, replace):
         if replace:
@@ -1783,6 +1682,10 @@ class Labeler(QMainWindow):
     #  Сохранение
     # ----------------------------------------------------------------------
     def save_labels(self):
+        shared = getattr(self, 'auto_label_controller', None)
+        if shared is not None and shared.busy and shared.mode == 'batch':
+            self.log('Завершите или отмените пакетную авторазметку перед сохранением.')
+            return
         if not self._current_frame_ready():
             self.log('Текущий снимок ещё читается; дождитесь его отображения.')
             return
@@ -1858,6 +1761,10 @@ class Labeler(QMainWindow):
             self._yaml_label_map[image_path] = target_path
 
     def save_all_annotations(self):
+        shared = getattr(self, 'auto_label_controller', None)
+        if shared is not None and shared.busy and shared.mode == 'batch':
+            self.log('Завершите или отмените пакетную авторазметку перед сохранением.')
+            return
         self._sync_current_annotations_to_storage()
         if not self._current_frame_ready():
             self.log('Текущий снимок ещё читается; дождитесь его отображения.')

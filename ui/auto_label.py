@@ -3,6 +3,8 @@ from concurrent.futures import CancelledError
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
+from time import monotonic
+from dataclasses import dataclass
 
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QMessageBox, QPushButton, QLabel
@@ -23,9 +25,11 @@ def normalized_prompt(prompt, width, height):
 
 def scaled_prompt(prompt, width, height):
     from utils_new.segmentation.backends.sam import SamPrompt
-    import math
-    return SamPrompt(tuple((min(x * width, math.nextafter(float(width), 0.0)),
-                            min(y * height, math.nextafter(float(height), 0.0))) for x, y in prompt.points),
+    import numpy as np
+    max_x = float(np.nextafter(np.float32(width), np.float32(0)))
+    max_y = float(np.nextafter(np.float32(height), np.float32(0)))
+    return SamPrompt(tuple((min(x * width, max_x),
+                            min(y * height, max_y)) for x, y in prompt.points),
                      prompt.labels,
                      None if prompt.box is None else tuple(v * (width if i % 2 == 0 else height)
                                                            for i, v in enumerate(prompt.box)),
@@ -44,9 +48,29 @@ def label_source(path, folder, mapping):
 def read_existing(label, size):
     from utils_new.annotations import ImageSize, to_legacy_many
     from utils_new.import_export.yolo_labels import read_yolo_labels
-    if label is None or not label.exists():
+    if label is None:
+        return None
+    try:
+        label.stat()
+    except FileNotFoundError:
         return None
     return to_legacy_many(read_yolo_labels(label, ImageSize(*size), strict=True), ImageSize(*size))
+
+
+def file_stamp(path):
+    if path is None:
+        return None
+    try:
+        info = path.stat()
+        return (info.st_size, info.st_mtime_ns, info.st_ino)
+    except FileNotFoundError:
+        return None
+
+
+@dataclass
+class BatchProposal:
+    annotations: list
+    warnings: tuple = ()
 
 
 class BatchTask(BackgroundTask):
@@ -66,20 +90,25 @@ class BatchTask(BackgroundTask):
                                            load_annotations_flag=False)
                 if item is None:
                     raise ValueError('Не удалось прочитать снимок')
+                stamp = file_stamp(label)
                 disk = read_existing(label, item['source_size'])
+                if stamp != file_stamp(label):
+                    raise ValueError('Файл аннотаций изменился при чтении')
                 existing = memory if memory is not None else (disk or [])
                 if self.only_missing and (existing or disk is not None):
-                    value = ('skip', index, path, existing, disk, [], None)
+                    value = ('skip', index, path, existing, disk, [], None, label, stamp, ())
                 else:
-                    anns = self.infer(item['image'], self.cancel_event, index, existing)
+                    proposal = self.infer(item['image'], self.cancel_event, index, existing)
                     if self.cancelled:
                         break
-                    value = ('ok', index, path, existing, disk, anns, None)
+                    if not isinstance(proposal, BatchProposal):
+                        proposal = BatchProposal(proposal)
+                    value = ('ok', index, path, existing, disk, proposal.annotations, None, label, stamp, proposal.warnings)
             except CancelledError:
                 self.cancel()
                 break
             except Exception as exc:
-                value = ('error', index, path, None, None, [], str(exc))
+                value = ('error', index, path, None, None, [], str(exc), label, None, ())
             # Bounded delivery: wait until the GUI has accepted/rejected this row.
             ack = Event()
             self.publish(self.item_ready, (value, ack))
@@ -98,6 +127,12 @@ class AutoLabelController(QObject):
         self.mode = None
         self.controls = {}
         owner.btn_auto_accept.clicked.connect(self.accept_yolo)
+        owner.btn_auto_reset = QPushButton('Сбросить предпросмотр')
+        owner.auto_group.layout().addWidget(owner.btn_auto_reset)
+        owner.btn_auto_reset.clicked.connect(self.invalidate)
+        owner.unet_panel.reset_preview = QPushButton('Сбросить предпросмотр')
+        owner.unet_panel.layout().addRow(owner.unet_panel.reset_preview)
+        owner.unet_panel.reset_preview.clicked.connect(owner.unet_controller.invalidate)
         owner.auto_backend_combo.currentIndexChanged.connect(self.provider_changed)
         for signal in (owner.auto_conf_spin.valueChanged, owner.auto_iou_spin.valueChanged,
                        owner.auto_imgsz_spin.valueChanged, owner.auto_device_combo.currentIndexChanged,
@@ -143,7 +178,7 @@ class AutoLabelController(QObject):
     def session(self):
         o = self.owner
         return (o._lazy_cache, id(o.image_paths), o._label_folder,
-                id(o._yaml_label_map), getattr(o, '_loaded_resize_enabled', True))
+                id(o._yaml_label_map), id(o.all_annotations), getattr(o, '_loaded_resize_enabled', True))
 
     def identity(self):
         o = self.owner
@@ -154,7 +189,8 @@ class AutoLabelController(QObject):
         o = self.owner
         if self.closed:
             return
-        idle = not self.busy
+        idle = not self.busy and o.sam_controller.job is None and o.unet_controller.job is None
+        o.btn_auto_reset.setEnabled(not self.busy and self.preview is not None)
         o.btn_auto_accept.setEnabled(idle and self.preview is not None and self.active('YOLO'))
         o.btn_auto_current.setEnabled(idle and o.auto_model is not None and o._current_frame_ready())
         o.btn_auto_all.setEnabled(idle and o.auto_model is not None and bool(o.image_paths))
@@ -166,9 +202,12 @@ class AutoLabelController(QObject):
     def invalidate(self, *_):
         if self.preview is not None:
             _, anns, _ = self.preview
-            if self.owner.image_view.prompt_preview is anns:
-                self.owner.image_view.prompt_preview = []
-                self.owner.image_view.viewport().update()
+            view = self.owner.image_view
+            if view.prompt_preview is anns:
+                view.prompt_preview = []
+                view.viewport().update()
+            if view.prompt_preview_label_owner is anns:
+                view.prompt_preview_labels = view.prompt_preview_label_owner = None
         self.preview = None
         if self.job is not None and self.mode == 'preview':
             self.job.cancel()
@@ -213,9 +252,12 @@ class AutoLabelController(QObject):
         from ui.yolo_labeler import yolo_proposals
         self.invalidate()
         key, model, options = self.identity(), o.auto_model, self.yolo_settings()
-        image = o._lazy_cache.get(o.current_index)['image']
+        item = o._lazy_cache.get(o.current_index)
+        if item is None:
+            return
+        image = item['image']
         self.mode = 'preview'
-        job = BackgroundTask(lambda cancel: (key, *yolo_proposals(model, image, options, cancel)))
+        job = BackgroundTask(lambda cancel: (key, *yolo_proposals(model, image, options, cancel, with_scores=True)))
         self._start(job, 'YOLO', 'Предпросмотр YOLO')
         job.result_ready.connect(self._preview_result, Qt.QueuedConnection)
         job.start()
@@ -223,15 +265,25 @@ class AutoLabelController(QObject):
     def _preview_result(self, value):
         if self.closed or self.sender() is not self.job or self.job.cancelled or not self.active('YOLO'):
             return
-        key, anns, kind = value
+        key, anns, kind, scores = value
         if key != self.identity():
             return
         if any(not self.validate(a)[0] for a in anns):
             self.status('YOLO', 'Некорректная геометрия результата.')
             return
         self.preview = (key, anns, kind) if anns else None
-        self.owner.image_view.prompt_preview = anns
-        self.owner.image_view.viewport().update()
+        view = self.owner.image_view
+        view.prompt_preview = anns
+        names = getattr(self.owner.auto_model, 'names', {})
+        captions = []
+        for ann, score in zip(anns, scores):
+            cls = ann[1]
+            name = names.get(cls, '') if isinstance(names, dict) else (names[cls] if isinstance(names, (list, tuple)) and 0 <= cls < len(names) else '')
+            caption = f'{cls}: {name}' if name else str(cls)
+            captions.append(caption + (f' · {score:.3f}' if score is not None else ''))
+        view.prompt_preview_labels = captions
+        view.prompt_preview_label_owner = anns
+        view.viewport().update()
         self.owner.auto_kind_label.setText(f'Тип вывода: {kind}')
         self.status('YOLO', f'Предпросмотр: {len(anns)} объектов. Разметка не изменена.')
 
@@ -261,6 +313,13 @@ class AutoLabelController(QObject):
 
     def _start(self, job, key, title):
         self.job, self.provider = job, key
+        self.started_at = monotonic()
+        self.owner.auto_group.setEnabled(False)
+        self.owner.unet_panel.setEnabled(False)
+        self.owner.sam_panel.controls.setEnabled(False)
+        if self.mode == 'batch':
+            self.owner.save_button.setEnabled(False)
+            self.owner.btn_save_all.setEnabled(False)
         job.setParent(self)
         job.failed.connect(self._failed, Qt.QueuedConnection)
         job.settled.connect(self._settled, Qt.QueuedConnection)
@@ -276,16 +335,24 @@ class AutoLabelController(QObject):
         if job is self.job:
             self.job = None
             if not self.closed:
+                self.owner.auto_group.setEnabled(True)
+                self.owner.unet_panel.setEnabled(True)
+                self.owner.sam_panel.controls.setEnabled(True)
                 if self.mode == 'batch':
                     stats = self.stats
+                    self.owner._update_validation_status()
+                    self.owner._apply_validation_colors_to_list()
                     self.status(self.provider, ('Отменено. ' if job.cancelled else 'Завершено. ') +
                                 f"Обработано: {stats['ok']}; пропущено: {stats['skip']}; "
                                 f"без объектов: {stats['empty']}; ошибок: {stats['error']}; "
-                                f"объектов: {stats['objects']}. Изменения в памяти; Save All.")
+                                f"объектов: {stats['objects']}; предупреждений: {stats['warnings']}; "
+                                f"время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
                 elif job.cancelled:
                     self.status(self.provider, 'Предпросмотр отменён.')
-                self.update_buttons()
+                self.owner.update_navigation_state()
         job.compute = None
+        if isinstance(job, BatchTask):
+            job.rows = job.infer = None
         job.deleteLater()
 
     def batch_yolo(self):
@@ -330,7 +397,7 @@ class AutoLabelController(QObject):
         if mode != 'points' and not text:
             self.status('SAM', 'Введите текстовый запрос.')
             return
-        if not o._current_frame_ready():
+        if not refine and not o._current_frame_ready():
             return
         box = None if mode == 'text' and v.region_percent == 100 else v.effective_box()
         prompt = SamPrompt(tuple(v.prompt_points), tuple(v.prompt_labels), box, text)
@@ -351,18 +418,28 @@ class AutoLabelController(QObject):
             image = preprocess_image(image, preprocess)
             h, w = image.shape[:2]
             if refine:
-                result = []
+                result, warnings = [], []
                 for ann in existing:
                     if cancel.is_set():
                         raise CancelledError()
-                    obj = from_legacy(ann, ImageSize(w, h))
-                    box = tuple(obj.points_px.min(axis=0)) + tuple(obj.points_px.max(axis=0))
-                    box = (max(0., box[0]), max(0., box[1]), min(float(w), box[2]), min(float(h), box[3]))
-                    prediction = backend.predict(image, SamPrompt(box=box), image_key=index,
-                                                 min_score=score, cancel=cancel)
-                    proposals = prediction.annotations(**dict(options, class_id=obj.class_id))
-                    result.extend(proposals or [ann])
-                return result
+                    try:
+                        obj = from_legacy(ann, ImageSize(w, h))
+                        box = tuple(obj.points_px.min(axis=0)) + tuple(obj.points_px.max(axis=0))
+                        box = (max(0., box[0]), max(0., box[1]), min(float(w), box[2]), min(float(h), box[3]))
+                        prediction = backend.predict(image, SamPrompt(box=box), image_key=index,
+                                                     min_score=score, cancel=cancel)
+                        proposals = prediction.annotations(**dict(options, class_id=obj.class_id))
+                        if not proposals:
+                            warnings.append('Пустой результат; исходный объект сохранён')
+                        result.extend(proposals or [ann])
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        if cancel.is_set():
+                            raise CancelledError() from exc
+                        warnings.append(f'Исходный объект сохранён: {exc}')
+                        result.append(ann)
+                return BatchProposal(result, tuple(warnings))
             prediction = backend.predict(image, scaled_prompt(prompt, w, h), image_key=index,
                                          min_score=score, cancel=cancel, **detector)
             return prediction.annotations(**options)
@@ -394,7 +471,7 @@ class AutoLabelController(QObject):
         o.sam_controller.invalidate()
         self.batch_session = session
         self.replace, self.keep_empty = replace, keep_empty
-        self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0)
+        self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
@@ -402,6 +479,7 @@ class AutoLabelController(QObject):
         self.mode = 'batch'
         job = BatchTask(rows, session[-1], infer, only_missing)
         self._start(job, key, f'Авторазметка {key}')
+        self.status(key, f'Начата обработка {len(rows)} снимков.')
         job.item_ready.connect(self._batch_item, Qt.QueuedConnection)
         job.start()
 
@@ -413,7 +491,7 @@ class AutoLabelController(QObject):
                 if job is self.job:
                     job.cancel()
                 return
-            state, index, path, existing, disk, anns, error = value
+            state, index, path, existing, disk, anns, error, label, stamp, warnings = value
             o = self.owner
             if state == 'error':
                 self.stats['error'] += 1
@@ -421,6 +499,10 @@ class AutoLabelController(QObject):
                 return
             if state == 'skip':
                 self.stats['skip'] += 1
+                return
+            if file_stamp(label) != stamp:
+                self.stats['skip'] += 1
+                self.status(self.provider, f'{Path(path).name}: файл аннотаций изменился; пропущено.')
                 return
             o._sync_current_annotations_to_storage()
             current = o.all_annotations[index]
@@ -433,6 +515,9 @@ class AutoLabelController(QObject):
                 raise ValueError('Некорректная геометрия результата')
             self.stats['ok'] += 1
             self.stats['objects'] += len(anns)
+            self.stats['warnings'] += len(warnings)
+            for warning in warnings:
+                o.log(f'[{self.provider}] {Path(path).name}: {warning}')
             if not anns:
                 self.stats['empty'] += 1
                 if not self.replace or self.keep_empty:
@@ -448,8 +533,6 @@ class AutoLabelController(QObject):
                 o.update_image_display()
                 o._revalidate_current()
                 o.update_navigation_state()
-            o._update_validation_status()
-            o._apply_validation_colors_to_list()
         except Exception as exc:
             self.stats['error'] += 1
             self.status(self.provider, str(exc))

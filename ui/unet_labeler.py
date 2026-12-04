@@ -305,7 +305,7 @@ class UnetLabeler(QObject):
         job.deleteLater()
 
     def accept(self):
-        if not self.active or self.job is not None or self.preview is None:
+        if not self._can_start() or self.preview is None:
             return
         proposal = self.preview
         frame, annotations = proposal

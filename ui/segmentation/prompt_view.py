@@ -24,6 +24,8 @@ class PromptInputView(SmartGraphicsViewNew):
         self.prompt_points, self.prompt_labels, self.prompt_strokes = [], [], []
         self.prompt_box = self._prompt_start = None
         self.prompt_preview = []
+        self.prompt_preview_labels = None
+        self.prompt_preview_label_owner = None
         self.region_percent = 100
         self.brush_radius = 0
         self.stroke_serial = 0
@@ -218,9 +220,22 @@ class PromptInputView(SmartGraphicsViewNew):
             painter.setBrush(fill)
             if self.img_width > 0 and self.img_height > 0:
                 size = ImageSize(self.img_width, self.img_height)
-                for ann in self.prompt_preview:
+                captions = (self.prompt_preview_labels
+                            if self.prompt_preview_label_owner is self.prompt_preview else None)
+                zoom = max(abs(self.transform().m11()), 1e-6)
+                for index, ann in enumerate(self.prompt_preview):
                     polygon = from_legacy(ann, size).points_px
                     painter.drawPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in polygon]))
+                    if captions and index < len(captions):
+                        painter.save()
+                        try:
+                            x, y = polygon.min(axis=0)
+                            painter.translate(float(x), float(y))
+                            painter.scale(1 / zoom, 1 / zoom)
+                            painter.setPen(box_color)
+                            painter.drawText(QPointF(2, -3), captions[index])
+                        finally:
+                            painter.restore()
             painter.setBrush(Qt.NoBrush)
             box = self.prompt_box if self._prompt_start is not None else self.effective_box()
             if box is not None:

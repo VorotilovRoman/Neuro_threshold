@@ -6,7 +6,7 @@ from utils_new.annotations.geometry import order_normalized_obb_corners as canon
 from utils_new.images.processing import preprocess_image
 
 
-def yolo_proposals(model, image, settings, cancel, progress=None):
+def yolo_proposals(model, image, settings, cancel, progress=None, *, with_scores=False):
     if cancel.is_set():
         raise CancelledError()
     image = preprocess_image(image, settings['preprocessing'])
@@ -19,10 +19,25 @@ def yolo_proposals(model, image, settings, cancel, progress=None):
         results = model(image, verbose=False, **kwargs)
     if cancel.is_set():
         raise CancelledError()
-    return decode_results(results, image.shape[:2], settings['to_bbox'], settings['convex_hull'])
+    scores = [] if with_scores else None
+    anns, kind = decode_results(results, image.shape[:2], settings['to_bbox'], settings['convex_hull'], scores=scores)
+    return (anns, kind, scores) if with_scores else (anns, kind)
 
 
-def decode_results(results, shape, to_bbox, convex_hull):
+def _record_score(scores, source, index):
+    if scores is None:
+        return
+    value = None
+    try:
+        score = float(source.conf[index])
+        if np.isfinite(score) and 0 <= score <= 1:
+            value = score
+    except (AttributeError, IndexError, TypeError, ValueError, RuntimeError):
+        pass
+    scores.append(value)
+
+
+def decode_results(results, shape, to_bbox, convex_hull, *, scores=None):
     if not results:
         return [], "unknown"
 
@@ -33,7 +48,7 @@ def decode_results(results, shape, to_bbox, convex_hull):
 
     # --- 0. Принудительное преобразование в обычный bbox ---
     if to_bbox:
-        unified = _auto_extract_boxes_as_detect(r, W, H)
+        unified = _auto_extract_boxes_as_detect(r, W, H, scores=scores)
         return unified, "detect"
 
     # --- 1. OBB ---
@@ -56,6 +71,7 @@ def decode_results(results, shape, to_bbox, convex_hull):
                 norm.append(ny)
             norm = canonicalize_obb_corners(norm)
             unified.append(("obb", int(cls_all[i]), norm))
+            _record_score(scores, obb, i)
         return unified, "obb"
 
     # --- 2. Segmentation ---
@@ -89,18 +105,19 @@ def decode_results(results, shape, to_bbox, convex_hull):
                 flat.append(ny)
             if len(flat) >= 6 and len(flat) % 2 == 0:
                 unified.append(("segment", cls_id, flat))
+                _record_score(scores, boxes, i)
         return unified, "segment"
 
     # --- 3. Detection ---
     boxes = getattr(r, "boxes", None)
     if boxes is not None and len(boxes) > 0:
-        unified = _auto_extract_boxes_as_detect(r, W, H)
+        unified = _auto_extract_boxes_as_detect(r, W, H, scores=scores)
         return unified, "detect"
 
     return [], "unknown"
 
 
-def _auto_extract_boxes_as_detect( r, W, H):
+def _auto_extract_boxes_as_detect(r, W, H, *, scores=None):
     """Возвращает список ('detect', cls, cx, cy, bw, bh) из любой
     задачи YOLO (detect / segment / OBB).
 
@@ -111,6 +128,7 @@ def _auto_extract_boxes_as_detect( r, W, H):
       4) r.masks.xy — вычисляем габарит по контуру маски."""
     xyxy_all = None
     cls_all = None
+    source = None
 
     # 1) boxes.xyxy
     boxes = getattr(r, "boxes", None)
@@ -118,6 +136,7 @@ def _auto_extract_boxes_as_detect( r, W, H):
         try:
             xyxy_all = boxes.xyxy.cpu().numpy()
             cls_all = boxes.cls.cpu().numpy().astype(int)
+            source = boxes
         except Exception:
             xyxy_all = None
             cls_all = None
@@ -139,6 +158,7 @@ def _auto_extract_boxes_as_detect( r, W, H):
                         xyxy_all.append([xs.min(), ys.min(), xs.max(), ys.max()])
                     xyxy_all = np.array(xyxy_all, dtype=np.float32)
                 cls_all = obb.cls.cpu().numpy().astype(int)
+                source = obb
             except Exception:
                 xyxy_all = None
                 cls_all = None
@@ -169,6 +189,7 @@ def _auto_extract_boxes_as_detect( r, W, H):
             ):
                 try:
                     cls_all = boxes.cls.cpu().numpy().astype(int)
+                    source = boxes
                 except Exception:
                     pass
 
@@ -193,6 +214,7 @@ def _auto_extract_boxes_as_detect( r, W, H):
         cx = ((x1 + x2) / 2.0) / W
         cy = ((y1 + y2) / 2.0) / H
         unified.append(("detect", int(cls_all[i]), cx, cy, bw, bh))
+        _record_score(scores, source, i)
     return unified
 
 # ------------------------------------------------------------------

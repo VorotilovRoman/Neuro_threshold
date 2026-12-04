@@ -26,6 +26,7 @@ class SamController:
         self.frame = None
         self.preview_key = None
         self.preview_result = None
+        self.preview_annotations = None
         panel = self.panel
         panel.prompt_tools.bind_view(self.view)
         panel.browse_weights.clicked.connect(self.browse_weights)
@@ -72,8 +73,10 @@ class SamController:
         self.revision += 1
         self.preview_key = None
         self.preview_result = None
-        self.view.prompt_preview = []
-        self.view.viewport().update()
+        if self.view.prompt_preview is self.preview_annotations:
+            self.view.prompt_preview = []
+            self.view.viewport().update()
+        self.preview_annotations = None
         self.panel.accept.setEnabled(False)
         if self.job is not None and (cancel_load or not self.loading):
             self.job.cancel()
@@ -106,6 +109,7 @@ class SamController:
             panel = self.panel
             annotations = self.preview_result.annotations(class_id=panel.class_id.value(), kind=panel.kind.currentData(),
                                                          min_area=panel.area.value(), merge_all=panel.merge.isChecked())
+            self.preview_annotations = annotations
             self.view.prompt_preview = annotations
             self.view.viewport().update()
             panel.accept.setEnabled(self.host.can_accept(self.preview_result, annotations))
@@ -331,6 +335,7 @@ class SamController:
             scores, detections, phrases, detected_count = result.scores, result.detection_scores, result.phrases, result.detected_count
             self.preview_key = key
             self.preview_result = result
+            self.preview_annotations = annotations
             self.view.prompt_preview = annotations
             self.view.viewport().update()
             panel.accept.setEnabled(self.host.can_accept(result, annotations))
@@ -355,10 +360,15 @@ class SamController:
         if id(image) != self.preview_key[2]:
             self.invalidate()
             return
-        annotations = list(self.view.prompt_preview)
+        if self.view.prompt_preview is not self.preview_annotations or not self.host.can_start():
+            return
+        annotations = list(self.preview_annotations)
+        key = self.preview_key
         if self.host.confirm_replace and self.panel.replace.isChecked() and QMessageBox.question(
                 self.owner, "SAM", "Заменить все существующие аннотации текущего снимка?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if key != self.preview_key or key[:2] != (self.identity(), self.revision) or not self.host.can_start():
             return
         self.host.apply_result(self.preview_result, annotations, self.panel.replace.isChecked())
         self.owner.log(f"[SAM] Принято объектов: {len(annotations)}; класс: {self.panel.class_id.value()}")
