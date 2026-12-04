@@ -24,6 +24,9 @@ ACTIONS = {
         'YOLO / MASKS YAML…', 'Выберите YAML со снимками для AE/VAE', 'YAML (*.yaml *.yml)', False,
         'Только снимки train/val/calibration/test. TXT и маски объектов не читаются; нормальные снимки нужны при включённой калибровке.',
     ),
+    'ae_application_preset': (
+        'Пресет AE/VAE…', 'Пресет применения AE/VAE', 'JSON (*.json)', False,
+        'Открыть переносимые параметры постобработки AE/VAE.'),
     'ae_training_config': (
         'Параметры AE/VAE…', 'Конфигурация обучения AE/VAE', 'JSON (*.json)', False,
         'Модель, аугментации, функции потерь, оптимизатор и калибровка.',

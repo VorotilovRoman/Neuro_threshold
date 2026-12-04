@@ -1,0 +1,29 @@
+{
+  "schema": "ae-application-preset-v1",
+  "name": "BGA — мелкие пустоты",
+  "description": "Стартовые параметры для кропов BGA 128×128.",
+  "parameters": {
+    "roi": "otsu_input",
+    "polarity": "dark",
+    "roi_sigma": 0.5,
+    "roi_components": "largest",
+    "fill_holes": true,
+    "roi_erode": 0,
+    "roi_morphology": [],
+    "metric": "mae",
+    "sigma": 0.0,
+    "threshold_mode": "absolute",
+    "percentile": 99.0,
+    "absolute_threshold": 0.04,
+    "min_area": 2,
+    "max_area": 0.0,
+    "units": "model",
+    "connectivity": 8,
+    "morphology": [],
+    "merge": false,
+    "image_rule": "candidates",
+    "image_threshold": 0.1,
+    "output_mode": "segment",
+    "class_id": 0
+  }
+}

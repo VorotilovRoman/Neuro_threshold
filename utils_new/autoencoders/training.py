@@ -360,6 +360,7 @@ def run_training(
                      calibration_split='calibration' if calibration_paths else 'val',
                      annotation_policy='ignored; all selected images assumed normal' if config.calibrate_thresholds
                      else 'ignored; normality not assumed; no anomaly calibration')
+    data_info['train_sha256'] = sorted({item['sha256'] for item in data['manifest']['train']})
     data_info.update(calibration_enabled=config.calibrate_thresholds,
                      batch_requested=config.batch_size, batch_effective=min(config.batch_size, len(train_paths)),
                      optimizer='AdamW', scheduler='CosineAnnealingLR', precision='float32', num_workers=config.num_workers,

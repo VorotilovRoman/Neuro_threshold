@@ -257,3 +257,83 @@ class MorphologyWidget(QGroupBox):
 
 
 __all__ = ["MorphologyWidget"]
+
+
+class MorphologySequenceWidget(QGroupBox):
+    """Ordered steps with independent kernels, including repeated operations."""
+
+    parameters_changed = pyqtSignal()
+
+    def __init__(self, parent=None, *, title='Морфология'):
+        from PyQt5.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget
+        super().__init__(title, parent)
+        self.steps = []
+        layout = QVBoxLayout(self)
+        self.table = QTableWidget(0, 4, self)
+        self.table.setHorizontalHeaderLabels(['Операция', 'Ядро, px', 'Форма', 'Итерации'])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setMaximumHeight(155)
+        layout.addWidget(self.table)
+        buttons = QHBoxLayout()
+        for label, callback in (
+            ('Добавить', self._add), ('Удалить', self._remove),
+            ('↑', lambda: self._move_row(-1)), ('↓', lambda: self._move_row(1)),
+        ):
+            button = QToolButton(self)
+            button.setText(label)
+            button.clicked.connect(callback)
+            buttons.addWidget(button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+
+    def sequence(self):
+        return [dict(step) for step in self.steps]
+
+    def set_sequence(self, steps):
+        self.steps = [dict(step) for step in steps]
+        self.table.setRowCount(len(self.steps))
+        for row, step in enumerate(self.steps):
+            operation = QComboBox()
+            for name in SUPPORTED_OPERATIONS:
+                operation.addItem(_LABELS[name], name)
+            operation.setCurrentIndex(operation.findData(step['operation']))
+            size = QSpinBox()
+            size.setRange(0, max(4096, step['kernel_px']))
+            size.setValue(step['kernel_px'])
+            shape = QComboBox()
+            shape.addItems(SUPPORTED_SHAPES)
+            shape.setCurrentText(step.get('shape', 'Rectangle'))
+            iterations = QSpinBox()
+            iterations.setRange(1, max(1000, step.get('iterations', 1)))
+            iterations.setValue(step.get('iterations', 1))
+            for col, field in enumerate((operation, size, shape, iterations)):
+                self.table.setCellWidget(row, col, field)
+            operation.currentIndexChanged.connect(lambda _, row=row, operation=operation: self._change(row, 'operation', operation.currentData()))
+            size.valueChanged.connect(lambda value, row=row: self._change(row, 'kernel_px', value))
+            shape.currentTextChanged.connect(lambda value, row=row: self._change(row, 'shape', value))
+            iterations.valueChanged.connect(lambda value, row=row: self._change(row, 'iterations', value))
+
+    def _change(self, row, key, value):
+        self.steps[row][key] = value
+        self.parameters_changed.emit()
+
+    def _add(self):
+        self.set_sequence([*self.steps, dict(operation='close', kernel_px=3, shape='Ellipse', iterations=1)])
+        self.table.selectRow(len(self.steps) - 1)
+        self.parameters_changed.emit()
+
+    def _remove(self):
+        row = self.table.currentRow()
+        if row >= 0:
+            self.set_sequence(self.steps[:row] + self.steps[row + 1:])
+            self.parameters_changed.emit()
+
+    def _move_row(self, direction):
+        row = self.table.currentRow()
+        target = row + direction
+        if row >= 0 and 0 <= target < len(self.steps):
+            self.steps[row], self.steps[target] = self.steps[target], self.steps[row]
+            self.set_sequence(self.steps)
+            self.table.selectRow(target)
+            self.parameters_changed.emit()

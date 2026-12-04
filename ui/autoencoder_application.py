@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import (QWidget,QTabWidget,QVBoxLayout,QFormLayout,QHBoxLay
 from ui import dataset_source as sources
 from ui.segmentation.jobs import BackgroundTask
 from ui.image_conversion import numpy_to_qpixmap
-from utils_new.configuration.autoencoder import application_config
+from utils_new.configuration.autoencoder import application_config, application_preset, read_application_preset
 
 
 class ExperimentTask(BackgroundTask):
@@ -28,7 +28,7 @@ class AutoencoderApplication:
     def __init__(self,owner):
         self.owner=owner;self.reference=None;self.roi_reference=None;self.splits={};self.last=None
         self.current=None;self.previewing_record=False;self.job=None;self.source_job=None;self.source_descriptor=None;self.duplicate_groups=[]
-        self.pending=[];self.rows=[];self.controls={};self._applying=False
+        self.pending=[];self.rows=[];self.controls={};self._applying=False;self._applied_controls={}
         self._build()
         self.timer=QTimer(owner);self.timer.setInterval(100);self.timer.timeout.connect(self._flush_rows);self.timer.start()
 
@@ -43,7 +43,7 @@ class AutoencoderApplication:
         elif spec is bool:widget=QCheckBox();widget.setChecked(default);signal=widget.toggled
         elif spec is str:widget=QLineEdit(str(default));signal=widget.editingFinished
         elif all(isinstance(v,int) for v in spec):widget=QSpinBox();widget.setRange(*spec);widget.setValue(default);signal=widget.valueChanged
-        else:widget=QDoubleSpinBox();widget.setDecimals(5);widget.setRange(*spec);widget.setValue(default);signal=widget.valueChanged
+        else:widget=QDoubleSpinBox();widget.setDecimals(12);widget.setRange(*spec);widget.setValue(default);signal=widget.valueChanged
         form.addRow(label+':',widget);self.controls[key]=widget
         signal.connect(self.changed)
         return widget
@@ -67,7 +67,7 @@ class AutoencoderApplication:
         self.tabs=QTabWidget();layout.replaceWidget(group,self.tabs)
         page=QScrollArea();page.setWidgetResizable(True);page.setWidget(group);self.tabs.addTab(page,'Вход и модели')
         self.forms={}
-        for key,title in (('roi','Область анализа'),('error','Ошибка и кандидаты'),('batch','Пакетный запуск'),('reference','Эталон и сравнение'),('search','Подбор параметров')):
+        for key,title in (('roi','Область анализа'),('error','Ошибка и кандидаты'),('batch','Пакетный запуск'),('reference','Эталон и сравнение'),('search','Подбор параметров'),('auto','Автооптимизация')):
             content=QWidget();form=QFormLayout(content);form.setRowWrapPolicy(QFormLayout.WrapLongRows)
             scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(content)
             self.tabs.addTab(scroll,title);self.forms[key]=form
@@ -87,25 +87,37 @@ class AutoencoderApplication:
         self.field(roi,'roi_components','Компоненты',[('Крупнейшая','largest'),('Все','all')],'largest')
         self.field(roi,'fill_holes','Заполнить отверстия ROI',bool,True)
         self.field(roi,'roi_erode','Отступ внутрь ROI, px модели',(0,1000),0)
-        from ui.morphology_ui import MorphologyWidget
-        self.roi_morphology=MorphologyWidget(o,title='Морфология ROI',contour_available=False);roi.addRow(self.roi_morphology)
+        from ui.morphology_ui import MorphologySequenceWidget
+        self.roi_morphology=MorphologySequenceWidget(o,title='Морфология ROI');roi.addRow(self.roi_morphology)
         self.roi_morphology.parameters_changed.connect(self.changed)
         self._button(roi,'Загрузить независимую разметку объектов/ROI…',lambda:self.load_reference('roi_reference'))
         self.roi_info=self._hint(roi,'ROI ограничивает поиск. Эталон дефектов не используется для построения ROI.')
-        self.field(error,'metric','Ошибка',[('Абсолютная (MAE)','mae'),('Квадратичная (MSE)','mse')],'mae')
+        self.field(error,'metric','Ошибка',[('Абсолютная (MAE)','mae'),('Квадратичная (MSE)','mse'),
+                   ('Светлее реконструкции','positive'),('Темнее реконструкции','negative'),('Локальное различие SSIM','ssim')],'mae')
         self.field(error,'sigma','Gaussian σ ошибки, px модели',(0.,100.),0.)
-        self.field(error,'threshold_mode','Порог',[('Перцентиль внутри ROI','percentile'),('Абсолютный','absolute'),('Калибровка checkpoint','calibrated')],'percentile')
+        self.field(error,'threshold_mode','Порог',[('Перцентиль внутри ROI','percentile'),('Абсолютный','absolute'),('Калибровка checkpoint','calibrated'),('Робастный MAD','mad'),('Максимум абсолютного и перцентиля','hybrid')],'percentile')
         self.field(error,'percentile','Перцентиль',(0.001,99.999),99.)
         self.field(error,'absolute_threshold','Абсолютный порог',(0.,1000000.),.1)
+        self.field(error,'mad_coefficient','Коэффициент MAD',(0.,100.),4.)
+        self.field(error,'median_size','Медианный фильтр',[('Выключен',0),('3 px',3),('5 px',5)],0)
+        for key,label,maximum in (
+            ('min_mean_error','Минимальная средняя ошибка',2.),('min_peak_error','Минимальная пиковая ошибка',2.),
+            ('min_circularity','Минимальная округлость',1.),('max_eccentricity','Максимальный эксцентриситет',1.),
+            ('min_solidity','Минимальная заполненность выпуклой оболочки',1.),
+            ('max_aspect_ratio','Максимальное отношение сторон',100.),
+            ('min_border_distance','Отступ от края ROI, px модели',1000.),
+            ('min_contrast','Минимальный светлый контраст к окружению',1.),
+        ):
+            self.field(error,key,label+' (0 — выкл.)',(0.,maximum),0.)
         self.field(error,'units','Единицы площади',[('Пиксели модели','model'),('Пиксели исходника','source'),('% площади ROI','percent')],'model')
         self.field(error,'min_area','Минимальная площадь',(0.,100000000.),1.)
         self.field(error,'max_area','Максимальная площадь (0 — без лимита)',(0.,100000000.),0.)
         self.field(error,'connectivity','Связность',[('4',4),('8',8)],8)
-        self.field(error,'merge','Объединять компоненты',bool,False)
+        self.field(error,'merge','Объединять боксы результата',bool,False)
         self.field(error,'output_mode','Геометрия',[('Полигоны','segment'),('BBox','detect'),('OBB','obb')],'segment')
         self.field(error,'image_rule','Решение по снимку',[('Есть кандидат','candidates'),('Средняя ошибка','mean'),('Максимальная ошибка','max'),('Доля кандидатов в ROI','area')],'candidates')
         self.field(error,'image_threshold','Порог решения по снимку',(0.,1000000.),.1)
-        self.post_morphology=MorphologyWidget(o,title='Морфология кандидатов',contour_available=False);error.addRow(self.post_morphology)
+        self.post_morphology=MorphologySequenceWidget(o,title='Морфология кандидатов');error.addRow(self.post_morphology)
         self.post_morphology.parameters_changed.connect(self.changed)
         self.candidate_list=QListWidget();self.candidate_list.setMaximumHeight(100);error.addRow('Ошибка и площадь компонентов:',self.candidate_list)
         from ui.annotation_objects import AnnotationObjectsWidget
@@ -116,6 +128,9 @@ class AutoencoderApplication:
         o.error_view.selection_enabled=True
         o.error_view.set_callbacks(on_selection_changed=lambda index:self.object_inspector.focus_object(self._visible_ids[index]) if 0<=index<len(getattr(self,'_visible_ids',[])) else None)
         self.object_inspector.checked_changed.connect(self._visible_objects)
+        self._button(error,'Загрузить пресет JSON…',self.import_preset)
+        self._button(error,'Сохранить пресет JSON…',self.save_preset)
+        self._button(error,'Сбросить параметры применения',lambda:self.apply_parameters({}))
         self._button(error,'Пример BGA: Оцу + σ=1.5 + 95% + 15 px',self.bga_profile)
         self._hint(error,'Перцентиль выделяет относительные максимумы и на нормальном снимке. Калибровка совместима только с исходным контрактом ошибки. Пиксели модели разных разрешений не равны пикселям исходника.')
         self.scope=self.field(bf,'scope','Обработать',[('Весь набор','all'),('Текущий снимок','current'),('Выбранные в списке','selected')],'all')
@@ -140,16 +155,21 @@ class AutoencoderApplication:
         self.field(self.forms['reference'],'ignore','Ignore ID (пусто — нет)',str,'')
         self.field(self.forms['reference'],'iou','IoU сопоставления',(0.001,1.),.5)
         self.field(self.forms['reference'],'comparison','Сравнение',[('Общая постобработка','common'),('Собственный профиль модели','per_model')],'common')
-        self.field(self.forms['reference'],'objective','Цель',[('F1 объектов','object_f1'),('F1 снимков','image_f1'),('Dice масок','dice'),('IoU масок','iou')],'object_f1')
-        self.groups=QTableWidget(0,10);self.groups.setHorizontalHeaderLabels(['Модель / split','Эталон','F1 объектов','Dice','Качество цели','Полнота','F1 снимков','Recall объектов','ROC-AUC','Время, с'])
+        self.field(self.forms['reference'],'objective','Цель',[('F1 объектов','object_f1'),('F2 объектов','object_f2'),('Recall объектов','object_recall'),('Precision объектов','object_precision'),('F1 снимков','image_f1'),('Dice масок','dice'),('IoU масок','iou'),('Доля дефекта в ROI','void_area')],'object_f1')
+        self.groups=QTableWidget(0,13);self.groups.setHorizontalHeaderLabels(['Модель / split','Эталон','F1 объектов','Dice','Качество цели','Полнота','F1 снимков','Recall объектов','ROC-AUC','Время, с','TP','FP','FN'])
         self.groups.setSelectionBehavior(QAbstractItemView.SelectRows);self.forms['reference'].addRow(self.groups)
         self._button(self.forms['reference'],'Применить параметры выбранной строки',self.apply_group)
+        self._button(self.forms['reference'],'Экспортировать пресет, выбранный на VAL…',self.export_winner)
+        self.field(self.forms['reference'],'result_split','Выборка результатов',[('Все','all'),('TRAIN','train'),('VAL','val'),('TEST','test'),('TEST общий пресет','test_fixed')],'all').currentIndexChanged.connect(self._refresh_summary)
+        self.field(self.forms['reference'],'result_model','Модель результатов',[('Все модели','')],'').currentIndexChanged.connect(self._refresh_summary)
         self.cases=QTableWidget(0,6);self.cases.setHorizontalHeaderLabels(['Снимок','Статус','MAE/MSE / причина','FP','FN','Секунды']);self.cases.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.case_filter=self.field(self.forms['reference'],'case_filter','Случаи',[('Все','all'),('Только FP','fp'),('Только FN','fn'),('Ошибки','error'),('Без объектов YOLO','no_objects')],'all')
+        self.case_filter=self.field(self.forms['reference'],'case_filter','Случаи',[('Все','all'),('Только TP','tp'),('Только FP','fp'),('Только FN','fn'),('Ошибки','error'),('Без объектов YOLO','no_objects')],'all')
         self.case_filter.currentIndexChanged.connect(self._filter_cases)
         self.saved_crop=QComboBox();self.forms['reference'].addRow('Кроп сохранённого случая:',self.saved_crop)
         self.saved_crop.currentIndexChanged.connect(lambda _:self.show_record(getattr(self,'_saved_row',-1),self.saved_crop.currentIndex(),False))
         self.cases.itemDoubleClicked.connect(lambda item:self.show_record(item.row()));self.forms['reference'].addRow(self.cases)
+        self._button(self.forms['reference'],'Сравнить исходник, ROI, эталон и ошибки…',self.compare_case)
+        self._button(self.forms['reference'],'Следующая модель для этого снимка',self.next_case_model)
         search=self.forms['search']
         for key,title,default in (('sigma_values','σ ошибки','0,1,1.5'),('percentile_values','Перцентили','90,95,99'),('area_values','Минимальные площади','1,5,15'),('roi_values','ROI (full/otsu_input/otsu_reconstruction)','full,otsu_reconstruction'),('roi_sigma_values','σ ROI','1'),('roi_erode_values','Отступ внутрь ROI','0'),('absolute_values','Абсолютные пороги','0.05,0.1,0.2'),('morph_values','Размер ядра кандидатов, px','0,3')):
             self.field(search,key,title,str,default)
@@ -164,6 +184,7 @@ class AutoencoderApplication:
         self._button(search,'Загрузить группы копий из отчёта анализа…',self.load_groups)
         self.search_info=self._hint(search,'Подбор использует val; победитель фиксируется и проверяется на test. Разделение выполняется в подготовке датасета. Реконструкция переиспользуется, модели не переобучаются.')
         self.tune_button=self._button(search,'Подобрать параметры и проверить победителя',lambda:self.start(True))
+        self._build_optimization()
         nav=o.nav_widget
         nav.requested.connect(lambda key:self.load_source(key) if key in ('yolo_yaml','unet_yaml','coco') else None)
         nav.add_output('ae_save',caption='Сохранить текущий эксперимент…',callback=self.save_current,enabled_when=lambda:self.current is not None)
@@ -175,6 +196,116 @@ class AutoencoderApplication:
         for index,caption in enumerate(('Вход / модели','ROI','Ошибка','Пакет','Эталон','Подбор')):
             self.tabs.setTabToolTip(index,self.tabs.tabText(index));self.tabs.setTabText(index,caption)
         self.mode_changed()
+
+    def _build_optimization(self):
+        form=self.forms['auto']
+        self._button(form,'Открыть YOLO YAML с полигонами…',lambda:self.load_source('yolo_yaml'))
+        self._button(form,'Открыть MASKS YAML…',lambda:self.load_source('unet_yaml'))
+        self.split_info=self._hint(form,'Загрузите размеченный YAML с train, val и test.')
+        self._button(form,'Добавить checkpoint…',self.add_models)
+        self.optimization_models=self._hint(form,'Checkpoint можно выбрать также на страницах «Вход / модели» и «Пакет».')
+        for signal in (self.model_list.model().rowsInserted,self.model_list.model().rowsRemoved,self.owner.ae_model_edit.textChanged):
+            signal.connect(self._model_count)
+        self._button(form,'Папка эксперимента…',self.choose_output)
+        self.output_hint=self._hint(form,'Выберите новую папку результатов.')
+        self.output.textChanged.connect(self.output_hint.setText)
+        from path_setup import get_project_root
+        folder=Path(get_project_root())/'settings'/'autoencoder_application'
+        self.starter_presets=QComboBox()
+        self.starter_presets.addItem('Текущие параметры',None)
+        for path in sorted(folder.glob('*.json')):
+            preset=read_application_preset(path)
+            self.starter_presets.addItem(preset['name'],str(path))
+        form.addRow('Стартовый пресет',self.starter_presets)
+        self._button(form,'Применить выбранный пресет',self.apply_starter_preset)
+        # The same criteria are shared by the advanced and guided entry points.
+        for key,label in (('objective','Цель оптимизации'),('iou','IoU сопоставления')):
+            widget=self.controls[key]
+            row,_=self.forms['reference'].getWidgetPosition(widget)
+            taken=self.forms['reference'].takeRow(row)
+            if taken.labelItem is not None:taken.labelItem.widget().deleteLater()
+            form.addRow(label,widget)
+        self.field(form,'search_depth','Глубина поиска',[('Быстрая','quick'),('Стандартная','standard'),('Глубокая','deep'),('Своя','custom')],'quick')
+        custom=[]
+        for key,label,value in (('broad_budget','Комбинаций TRAIN',100),('refine_budget','Уточнений TRAIN',50),('finalist_budget','Финалистов VAL',5)):
+            custom.append(self.field(form,key,label,(1,100000),value))
+        def update_budget():
+            from utils_new.autoencoders.experiments import search_budget
+            settings=self._search_settings()
+            counts=self._split_counts()
+            broad,refine,finalists=search_budget(settings)
+            models=self.model_list.count() or int(bool(self.owner.ae_model_edit.text()))
+            for widget in custom:widget.setEnabled(settings['search_depth']=='custom')
+            total=models*((broad+refine)*counts['train']+finalists*counts['val']+counts['test']*(1+self.controls['fixed_control'].isChecked()))
+            self.budget_info.setText(f'До {total:,} оценок «снимок × комбинация». Для TEST используется один пресет на модель.')
+        self.budget_info=self._hint(form,'')
+        self._update_budget=update_budget
+        for widget in custom:widget.valueChanged.connect(update_budget)
+        self.controls['search_depth'].currentIndexChanged.connect(update_budget)
+        self.field(form,'fixed_control','Сравнить также общий пресет на TEST',bool,False).toggled.connect(update_budget)
+        self.field(form,'max_fp_per_image','Лимит FP на снимок (−1 — выкл.)',(-1.,1000000.),-1.)
+        self._hint(form,'TRAIN подбирает настройки применения. VAL выбирает победителя. TEST оценивает зафиксированный пресет.')
+        self.optimize_button=self._button(form,'Запустить полный эксперимент',lambda:self.start(True,optimize=True))
+        self._button(form,'Продолжить открытый эксперимент',lambda:self.start(resume=True))
+        update_budget()
+
+    def _search_settings(self):
+        values=dict(search_depth=self.value(self.controls['search_depth']),
+                    custom_budget=[self.value(self.controls[key]) for key in ('broad_budget','refine_budget','finalist_budget')])
+        return values
+
+    def _split_counts(self):
+        return {split:sum(split in members for members in self.splits.values()) for split in ('train','val','test')}
+
+    def _show_splits(self):
+        counts=self._split_counts()
+        self.split_info.setText(' / '.join(f'{key.upper()} {value}' for key,value in counts.items())+
+                                ('. Проверьте классы дефектов на странице «Эталон».' if self.reference else '. Выберите эталон дефектов.'))
+        self._update_budget()
+
+    def _model_count(self,*_):
+        names=[self.model_list.item(i).text() for i in range(self.model_list.count())]
+        if not names and self.owner.ae_model_edit.text():names=[Path(self.owner.ae_model_edit.text()).name]
+        self.optimization_models.setText('Модели: '+(', '.join(names) if names else 'добавьте checkpoint'))
+        if hasattr(self,'_update_budget'):self._update_budget()
+
+    def apply_starter_preset(self):
+        path=self.starter_presets.currentData()
+        if path:self._apply_preset_path(path)
+
+    def import_preset(self):
+        path,_=sources.get_open_file(self.owner,'ae_application_preset')
+        if path:self._apply_preset_path(path)
+
+    def _apply_preset_path(self,path):
+        try:
+            preset=read_application_preset(path)
+            self.apply_parameters(preset['parameters'])
+            self.owner.log('Пресет применения: '+preset['name'])
+        except (OSError,ValueError,TypeError) as error:
+            QMessageBox.warning(self.owner,'Пресет применения',str(error))
+
+    def save_preset(self):
+        self._save_preset(application_preset(self.parameters(),'Профиль применения AE/VAE'))
+
+    def _save_preset(self,preset):
+        from PyQt5.QtWidgets import QFileDialog
+        from utils_new.import_export.json_objects import write_json_atomic
+        path,_=QFileDialog.getSaveFileName(self.owner,'Сохранить пресет применения','ae_application.json','JSON (*.json)')
+        if path:
+            try:write_json_atomic(Path(path).with_suffix('.json') if not Path(path).suffix else path,preset)
+            except OSError as error:QMessageBox.warning(self.owner,'Пресет применения',str(error))
+
+    def export_winner(self):
+        if not self.last or self.groups.currentRow()<0:return
+        from utils_new.import_export.autoencoder import experiment_artifact
+        model=self.groups.item(self.groups.currentRow(),0).data(Qt.UserRole)['model']
+        winner=self.last['summary'].get('winners',{}).get(model,{})
+        if not winner.get('preset'):
+            QMessageBox.information(self.owner,'Пресет применения','Для этой модели не зафиксирован пресет VAL. Запустите автооптимизацию.')
+            return
+        try:self._save_preset(read_application_preset(experiment_artifact(self.last['root'],winner['preset'])))
+        except (OSError,ValueError) as error:QMessageBox.warning(self.owner,'Пресет применения',str(error))
 
     def _visible_objects(self,indices):
         if self.current is None:return
@@ -234,31 +365,40 @@ class AutoencoderApplication:
 
 
     def parameters(self):
-        defaults=application_config();values={key:self.value(self.controls[key]) for key in defaults if key in self.controls}
-        values['morphology']=[dict(operation=s.operation,kernel_px=s.kernel_px,iterations=s.iterations,shape=self.post_morphology.kernel_shape()) for s in self.post_morphology.get_steps()]
-        values['roi_morphology']=[dict(operation=s.operation,kernel_px=s.kernel_px,iterations=s.iterations,shape=self.roi_morphology.kernel_shape()) for s in self.roi_morphology.get_steps()]
+        defaults=application_config();values={}
+        for key in defaults.keys() & self.controls.keys():
+            current=self.value(self.controls[key])
+            rendered,original=self._applied_controls.get(key,(None,None))
+            values[key]=original if current==rendered else current
+        values['morphology']=self.post_morphology.sequence()
+        values['roi_morphology']=self.roi_morphology.sequence()
         return application_config(values)
 
     def apply_parameters(self,values):
-        cfg=application_config(values);self._applying=True
+        cfg=application_config(values)
+        for key,value in cfg.items():
+            widget=self.controls.get(key)
+            if isinstance(widget,(QSpinBox,QDoubleSpinBox)) and not widget.minimum()<=value<=widget.maximum():
+                raise ValueError(f'{key}: значение {value} вне диапазона формы.')
+        self._applying=True
         try:
+            self._applied_controls={}
             for key,value in cfg.items():
                 widget=self.controls.get(key)
                 if widget is None:continue
                 if isinstance(widget,QComboBox):widget.setCurrentIndex(widget.findData(value))
                 elif isinstance(widget,QCheckBox):widget.setChecked(value)
                 else:widget.setValue(value)
+                self._applied_controls[key]=(self.value(widget),value)
             for key,widget in (('morphology',self.post_morphology),('roi_morphology',self.roi_morphology)):
-                operations=cfg[key];by_name={step['operation']:step for step in operations}
-                order=list(by_name)+[name for name in ('erode','dilate','open','close') if name not in by_name]
-                widget.set_settings(dict(operations=[dict(operation=name,kernel_px=by_name.get(name,{}).get('kernel_px',0)) for name in order],shape=next((step.get('shape','Rectangle') for step in operations),'Rectangle')))
+                widget.set_sequence(cfg[key])
         finally:self._applying=False
         self.changed()
 
     def changed(self,*_):
         if self._applying:return
         mode=self.controls['threshold_mode'].currentData()
-        for key,enabled in (('percentile',mode=='percentile'),('absolute_threshold',mode=='absolute'),('image_threshold',self.controls['image_rule'].currentData()!='candidates')):self.controls[key].setEnabled(enabled)
+        for key,enabled in (('percentile',mode in ('percentile','hybrid')),('absolute_threshold',mode in ('absolute','hybrid')),('mad_coefficient',mode=='mad'),('image_threshold',self.controls['image_rule'].currentData()!='candidates')):self.controls[key].setEnabled(enabled)
         otsu=self.controls['roi'].currentData().startswith('otsu_')
         for key in ('roi_sigma','polarity','roi_components','fill_holes'):self.controls[key].setEnabled(otsu)
         if self.current is not None:
@@ -393,9 +533,16 @@ class AutoencoderApplication:
         job=self.source_job=BackgroundTask(compute)
         def accepted(result):
             if self.source_job is not job or self.owner._closing:return
+            if getattr(self,'reference_jobs',{}).get('reference'):
+                self.reference_jobs.pop('reference').close()
             self.source_descriptor=result['reference'];self.splits=(result['reference'] or {}).get('members',{})
             self.owner._load_images(result['images']);self.populate_files(result['images'])
-            self.owner.log(f'Источник: {paths[0]}; снимков: {len(result["images"])}. Разметка назначается ROI/эталону явно.')
+            self.reference=None
+            self.ref_info.setText('Эталон дефектов не выбран.')
+            if self.source_descriptor and self.source_descriptor['kind'] in ('yolo','unet'):
+                self.source_as_reference()
+            self._show_splits()
+            self.owner.log(f'Источник: {paths[0]}; снимков: {len(result["images"])}.')
         job.result_ready.connect(accepted);job.failed.connect(lambda message:self.owner.log('Источник: '+message))
         from ui.operation_progress import track_task
         track_task(self.owner,job,'Загрузка снимков AE/VAE',progress=job.progress_changed);job.start()
@@ -438,7 +585,8 @@ class AutoencoderApplication:
             text=f'{path}; снимков: {len(value["items"])}; классы: {value["classes"]}'
             (self.roi_info if role=='roi_reference' else self.ref_info).setText(text)
             self.owner.log('ROI' if role=='roi_reference' else 'Эталон');self.owner.log(text)
-            if not self.splits:self.splits=value.get('members',{})
+            if not self.splits and role=='reference':self.splits=value.get('members',{})
+            self._show_splits()
         job.result_ready.connect(accepted);job.failed.connect(lambda text:QMessageBox.warning(self.owner,'Разметка',text))
         from ui.operation_progress import track_task
         track_task(self.owner,job,'Чтение эталона',progress=job.progress_changed);job.start()
@@ -446,6 +594,7 @@ class AutoencoderApplication:
     def source_as_reference(self):
         if self.source_descriptor:
             self.reference=deepcopy(self.source_descriptor);self.ref_info.setText('Эталон: разметка загруженного источника. Проверьте классы дефектов.')
+            self._show_splits()
 
     def add_models(self):
         paths,_=sources.get_open_file(self.owner,'model_torch',multiple=True)
@@ -488,18 +637,26 @@ class AutoencoderApplication:
             threshold=self.value(self.controls['search_threshold']);result['search_space']['threshold_mode']=[threshold]
             result['search_space']['percentile' if threshold=='percentile' else 'absolute_threshold']=[float(v.strip()) for v in self.value(self.controls['percentile_values' if threshold=='percentile' else 'absolute_values']).split(',') if v.strip()]
             result['search_space']['roi_erode']=[int(v.strip()) for v in self.value(self.controls['roi_erode_values']).split(',') if v.strip()]
-            result['search_space']['morphology']=[[dict(operation=self.value(self.controls['search_morph']),kernel_px=int(v.strip()),iterations=1,shape=self.post_morphology.kernel_shape())] for v in self.value(self.controls['morph_values']).split(',') if v.strip()]
+            result['search_space']['morphology']=[[dict(operation=self.value(self.controls['search_morph']),kernel_px=int(v.strip()),iterations=1,shape='Rectangle')] for v in self.value(self.controls['morph_values']).split(',') if v.strip()]
             result['search_space']['roi']=[v.strip() for v in self.value(self.controls['roi_values']).split(',') if v.strip()]
         return result
 
-    def start(self,tune=False,resume=False):
+    def start(self,tune=False,resume=False,*,optimize=False):
         if self.job is not None:return
         try:
-            request=deepcopy(self.last['request']) if resume and self.last else self.request(tune)
+            request=deepcopy(self.last['request']) if resume and self.last else self.request(tune and not optimize)
+            if optimize:
+                if self.starter_presets.currentData():
+                    preset=read_application_preset(self.starter_presets.currentData())
+                    self.apply_parameters(preset['parameters'])
+                    request['parameters']=self.parameters()
+                fp_limit=self.value(self.controls['max_fp_per_image'])
+                request.update(self._search_settings(),images=list(self.owner.image_paths),optimize=True,tune=True,
+                               search_method='random',development=False,fixed_control=self.value(self.controls['fixed_control']),max_fp_per_image=None if fp_limit<0 else fp_limit)
             if resume and not self.last:raise ValueError('Сначала откройте незавершённый эксперимент.')
             destination=self.last['root'] if resume else self.output.text().strip()
             if not destination:raise ValueError('Укажите новую/пустую папку результатов.')
-            if tune:
+            if tune and not optimize:
                 from utils_new.autoencoders.experiments import search_recipes
                 count=len(search_recipes(request['parameters'],request['search_space'],request['max_combinations'],request['search_method'],request['seed']))
                 self.search_info.setText(f'Будет проверено до {count} профилей на каждую модель; test только для победителя.')
@@ -508,26 +665,34 @@ class AutoencoderApplication:
             def compute(cancel,job):
                 if current_model is not None:current_model.to('cpu')
                 return run_experiment(request,destination,cancel=cancel,resume=resume,
-                    progress=lambda done,total:job.publish(job.progress_changed,done,total),on_record=lambda row:job.publish(job.row_ready,row),log=lambda text:job.publish(job.message,text))
+                    progress=lambda done,total:self._report_progress(job,done,total),on_record=lambda row:job.publish(job.row_ready,row) if row['split']!='train' or row['status']!='ok' else None,log=lambda text:job.publish(job.message,text))
             self.active_root=str(Path(destination).resolve());self.active_request=deepcopy(request)
             self._launch(compute,'Подбор AE/VAE' if tune else 'Пакет AE/VAE')
         except Exception as error:QMessageBox.warning(self.owner,'Эксперимент AE/VAE',str(error))
+
+    @staticmethod
+    def _report_progress(job,done,total):
+        size=min(total,2_000_000_000)
+        job.publish(job.progress_changed,done*size//max(1,total),size)
 
     def _launch(self,compute,label):
         if self.job is not None:return
         self.owner._cancel_task('_ae_task');self.owner._cancel_task('_yolo_task');self.owner.update_timer.stop();self.owner._yolo_reinfer_timer.stop()
         job=self.job=ExperimentTask();job.compute=lambda cancel:compute(cancel,job)
-        self.rows=[];self.pending=[];self.cases.setRowCount(0);self.run_button.setEnabled(False);self.tune_button.setEnabled(False);self.owner._sync_processing_state()
-        job.row_ready.connect(lambda row:self.pending.append(row) if self.job is job else None)
+        self.rows=[];self.pending=[];self.cases.setRowCount(0);self.run_button.setEnabled(False);self.tune_button.setEnabled(False);self.optimize_button.setEnabled(False);self.owner._sync_processing_state()
+        job.row_ready.connect(lambda row:self.pending.append(row) if self.job is job and (row['split']!='train' or row['status']!='ok') else None)
         job.message.connect(self.owner.log)
         def accepted(value):
             if self.job is not job:return
             from utils_new.import_export.autoencoder import read_experiment
             self.last=value if value.get('request') else read_experiment(value['root']);self._show_summary()
+            if value['summary'].get('validation')=='train/val/test':
+                self.controls['result_split'].setCurrentIndex(self.controls['result_split'].findData('test'))
+                self.tabs.setCurrentIndex(4)
             self.owner.processing_status.setText('Эксперимент: '+value['summary']['status']+'; '+value['root'])
         job.result_ready.connect(accepted);job.failed.connect(lambda text:QMessageBox.warning(self.owner,label,text))
         def settled():
-            if self.job is job:self.job=None;self.run_button.setEnabled(True);self.tune_button.setEnabled(True);self._flush_rows();self.owner._sync_processing_state()
+            if self.job is job:self.job=None;self.run_button.setEnabled(True);self.tune_button.setEnabled(True);self.optimize_button.setEnabled(True);self._flush_rows();self.owner._sync_processing_state()
         job.settled.connect(settled)
         from ui.operation_progress import track_task
         track_task(self.owner,job,label,progress=job.progress_changed);job.start(self.owner._executor)
@@ -536,7 +701,10 @@ class AutoencoderApplication:
         mode=self.controls['case_filter'].currentData()
         for index,row in enumerate(self.rows):
             evaluation=row.get('evaluation',{})
-            visible=mode=='all' or mode in ('fp','fn') and evaluation.get('object_'+mode,0)>0 or mode=='error' and row['status']=='error' or mode=='no_objects' and row.get('no_objects')
+            visible=mode=='all' or mode in ('tp','fp','fn') and evaluation.get('object_'+mode,0)>0 or mode=='error' and row['status']=='error' or mode=='no_objects' and row.get('no_objects')
+            split=self.value(self.controls['result_split'])
+            model=self.value(self.controls['result_model'])
+            visible=visible and (split=='all' or row['split']==split) and (not model or row['model']==model)
             self.cases.setRowHidden(index,not visible)
 
     def _flush_rows(self):
@@ -550,16 +718,69 @@ class AutoencoderApplication:
         self._filter_cases()
 
     def _show_summary(self):
-        groups=self.last['summary'].get('groups',[]);self.groups.setRowCount(len(groups))
+        control=self.controls['result_model'];current=self.value(control)
+        control.blockSignals(True);control.clear();control.addItem('Все модели','')
+        for path in dict.fromkeys(row['model'] for row in self.last['summary'].get('groups',[])):
+            control.addItem(Path(path).name,path)
+        control.setCurrentIndex(max(0,control.findData(current)));control.blockSignals(False)
+        self._refresh_summary()
+        self.pending=[row for row in self.last['records'] if row['split']!='train' or row['status']!='ok']
+        self.rows=[];self.cases.setRowCount(0);self._flush_rows()
+
+    def _refresh_summary(self,*_):
+        if not self.last:return
+        split=self.value(self.controls['result_split'])
+        model=self.value(self.controls['result_model'])
+        groups=[row for row in self.last['summary'].get('groups',[])
+                if (split=='all' or row['split']==split) and (not model or row['model']==model)]
+        self.groups.setRowCount(len(groups))
         for index,row in enumerate(groups):
-            summary=row['summary'];values=(Path(row['model']).name+' / '+row['split'],f'{summary["known"]}/{summary["expected"]}',summary['object_metrics'].get('f1'),(summary.get('pixel_metrics') or {}).get('Dice'),row.get('quality'),('Готово' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}, кропов={summary.get("crops",0)}, без YOLO={summary["no_objects"]}',summary['image_metrics'].get('f1'),summary['object_metrics'].get('recall'),summary['image_metrics'].get('roc_auc'),round(summary['seconds'],3))
+            summary=row['summary'];values=(Path(row['model']).name+' / '+row['split'],f'{summary["known"]}/{summary["expected"]}',summary['object_metrics'].get('f1'),(summary.get('pixel_metrics') or {}).get('Dice'),row.get('quality'),('Готово' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}, кропов={summary.get("crops",0)}, без YOLO={summary["no_objects"]}',summary['image_metrics'].get('f1'),summary['object_metrics'].get('recall'),summary['image_metrics'].get('roc_auc'),round(summary['seconds'],3),*(summary['object_counts'][key] for key in ('tp','fp','fn')))
             for col,value in enumerate(values):
                 item=QTableWidgetItem('—' if value is None else str(value));item.setData(Qt.UserRole,row);item.setToolTip(row['model']+'\n'+str(row.get('model_config',{})));self.groups.setItem(index,col,item)
-        self.pending=list(self.last['records']);self.rows=[];self.cases.setRowCount(0);self._flush_rows()
+        self._filter_cases()
 
     def apply_group(self):
         row=self.groups.currentRow()
         if row>=0:self.apply_parameters(self.groups.item(row,0).data(Qt.UserRole)['parameters'])
+
+    def next_case_model(self):
+        index=self.cases.currentRow()
+        if not 0<=index<len(self.rows):return
+        current=self.rows[index]
+        candidates=[i for i,row in enumerate(self.rows) if row['image']==current['image'] and row['split']==current['split']
+                    and row['status']=='ok' and row.get('maps')]
+        by_model={}
+        for i in candidates:
+            by_model.setdefault(self.rows[i]['model'],i)
+        models=list(by_model)
+        if len(models)<2:return
+        model=models[(models.index(current['model'])+1)%len(models)] if current['model'] in models else models[0]
+        destination=by_model[model]
+        self.controls['result_model'].setCurrentIndex(self.controls['result_model'].findData(model))
+        self.cases.selectRow(destination)
+        self.show_record(destination)
+
+    def compare_case(self):
+        index=self.cases.currentRow()
+        if not self.last or not 0<=index<len(self.rows):return
+        row=self.rows[index]
+        if not row.get('maps'):
+            QMessageBox.information(self.owner,'Сравнение','Для этого случая нужны сохранённые числовые карты.')
+            return
+        from ui.autoencoder_review import show_comparison
+        from utils_new.import_export.autoencoder import comparison_arrays
+        root=self.last['root'];request=deepcopy(self.last['request'])
+        crop=max(0,self.saved_crop.currentIndex())
+        if getattr(self,'comparison_job',None):self.comparison_job.close()
+        job=self.comparison_job=BackgroundTask(lambda cancel:comparison_arrays(root,request,row,crop,cancel))
+        def ready(images):
+            if not self.owner._closing and self.comparison_job is job:
+                show_comparison(self.owner,Path(row['image']).name,images)
+        job.result_ready.connect(ready)
+        job.failed.connect(lambda error:QMessageBox.warning(self.owner,'Сравнение',error))
+        from ui.operation_progress import track_task
+        track_task(self.owner,job,'Подготовка сравнения AE/VAE');job.start()
 
     def show_record(self,index,crop=0,reset=True):
         run=dict(root=self.active_root,request=self.active_request) if self.job is not None and getattr(self,'active_root',None) else self.last
@@ -654,7 +875,11 @@ class AutoencoderApplication:
 
     def export(self,format):
         if not self.last or self.groups.currentRow()<0:return
-        group=self.groups.item(self.groups.currentRow(),0).data(Qt.UserRole)['id']
+        selected=self.groups.item(self.groups.currentRow(),0).data(Qt.UserRole)
+        if selected['split']=='train' and self.last['request'].get('optimize'):
+            QMessageBox.information(self.owner,'Экспорт','Для TRAIN сохраняются только метрики. Выберите VAL или TEST.')
+            return
+        group=selected['id']
         output=sources.get_directory(self.owner,'model_export_dir')
         if not output:return
         from utils_new.import_export.autoencoder import export_experiment
@@ -667,5 +892,5 @@ class AutoencoderApplication:
 
     def close(self):
         self.timer.stop()
-        for job in (self.job,self.source_job,getattr(self,'export_job',None),getattr(self,'read_job',None),*getattr(self,'reference_jobs',{}).values()):
+        for job in (self.job,self.source_job,getattr(self,'export_job',None),getattr(self,'read_job',None),getattr(self,'comparison_job',None),*getattr(self,'reference_jobs',{}).values()):
             if job:job.close()

@@ -1,9 +1,13 @@
 """Bounded sequential model experiments, resumable cases and reference tuning."""
 from concurrent.futures import CancelledError
 from copy import deepcopy
-from itertools import product,islice
+from itertools import product
+from math import prod
+from random import Random
 from pathlib import Path
 import csv
+from collections import defaultdict, OrderedDict
+from html import escape
 import hashlib
 import json
 import platform
@@ -11,7 +15,7 @@ import shutil
 import time
 import cv2
 import numpy as np
-from utils_new.autoencoders.application import prepare_application,analyze_reconstruction,scale_detection,check_cancel
+from utils_new.autoencoders.application import prepare_application,analyze_reconstruction,scale_detection,check_cancel,application_annotations,source_map
 from utils_new.autoencoders.evaluation import evaluate_anomaly,summarize_cases,rank_summaries
 from utils_new.configuration.autoencoder import application_config
 from utils_new.import_export.autoencoder import (load_autoencoder,read_experiment,save_application_maps,load_application_maps,experiment_artifact)
@@ -25,25 +29,162 @@ from utils_new.import_export.images import write_image
 def key_for(value):return hashlib.sha256(json.dumps(json_values(value),sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
 
 
-def search_recipes(parameters,space,limit=100,method='grid',seed=42):
-    application_config(parameters)
-    if not space:return [application_config(parameters)]
-    if not isinstance(space,dict) or any(not isinstance(v,list) or not v for v in space.values()):raise ValueError('Задайте непустые списки значений подбора.')
-    total=1
-    for values in space.values():total*=len(values)
-    if limit<1 or limit>100000:raise ValueError('Лимит комбинаций: 1..100000.')
-    keys=tuple(space);sequences=list(space.values());recipes=[]
-    if method=='grid':candidates=islice(product(*sequences),limit)
-    elif method=='random':
-        indices=np.random.default_rng(seed).choice(total,min(total,limit),replace=False)
-        def decode(index):
-            row=[]
-            for sequence in reversed(sequences):row.append(sequence[index%len(sequence)]);index//=len(sequence)
-            return tuple(reversed(row))
-        candidates=map(decode,map(int,indices))
-    else:raise ValueError('Поиск: grid или random.')
-    for values in candidates:recipes.append(application_config(dict(parameters,**dict(zip(keys,values)))))
+SEARCH_BUDGETS = {'quick': (100, 50, 5), 'standard': (500, 200, 20), 'deep': (2000, 1000, 50)}
+
+
+def search_budget(request):
+    depth = request.get('search_depth', 'quick')
+    if depth == 'custom':
+        values = request.get('custom_budget', ())
+        if len(values) == 3 and all(type(value) is int and 1 <= value <= 100000 for value in values):
+            return tuple(values)
+    elif depth in SEARCH_BUDGETS:
+        return SEARCH_BUDGETS[depth]
+    raise ValueError('Бюджет поиска: три целых значения от 1 до 100000.')
+
+
+def _canonical_recipe(parameters):
+    """Normalize inactive controls for comparison, preserving the stored recipe."""
+    values = dict(parameters)
+    if not values['roi'].startswith('otsu_'):
+        for key in ('polarity', 'roi_sigma', 'roi_components', 'fill_holes'):
+            values.pop(key, None)
+    mode = values['threshold_mode']
+    for key, modes in (
+        ('absolute_threshold', ('absolute', 'hybrid')),
+        ('percentile', ('percentile', 'hybrid')),
+        ('mad_coefficient', ('mad',)),
+    ):
+        if mode not in modes:
+            values.pop(key, None)
+    if values['image_rule'] == 'candidates':
+        values.pop('image_threshold', None)
+    for key in ('morphology', 'roi_morphology'):
+        values[key] = [dict(step, iterations=step.get('iterations', 1), shape=step.get('shape','Rectangle'))
+                       for step in values[key] if step['kernel_px'] > 1]
+    return key_for(values)
+
+
+def search_recipes(parameters, space, limit=100, method='grid', seed=42, *, allowed=None):
+    base = application_config(parameters)
+    if not space:
+        return [base] if allowed is None or allowed(base) else []
+    if not isinstance(space, dict) or space.keys()-base.keys() or any(not isinstance(v,list) or not v for v in space.values()):
+        raise ValueError('Задайте непустые списки известных параметров подбора.')
+    if not 1 <= limit <= 100000:
+        raise ValueError('Лимит комбинаций: 1..100000.')
+    total = prod(map(len,space.values()))
+    keys, sequences = tuple(space), list(space.values())
+    if method not in ('grid','random'):
+        raise ValueError('Поиск: grid или random.')
+    if method=='grid' and total<=limit:
+        candidates=product(*sequences)
+    else:
+        rng=Random(seed)
+        def sampled():
+            # Sparse Fisher–Yates sampling works even for grids larger than int64.
+            moved={}
+            for remaining in range(total, max(0,total-limit*32), -1):
+                i=rng.randrange(remaining)
+                index=moved.get(i,i)
+                moved[i]=moved.pop(remaining-1,remaining-1)
+                row=[]
+                for sequence in reversed(sequences):
+                    index,offset=divmod(index,len(sequence))
+                    row.append(sequence[offset])
+                yield tuple(reversed(row))
+        candidates=sampled()
+    recipes=[];seen=set()
+    for values in candidates:
+        raw=dict(base,**dict(zip(keys,values)))
+        if raw['max_area'] and raw['max_area']<raw['min_area']:
+            continue
+        candidate=application_config(raw)
+        identity=_canonical_recipe(candidate)
+        if identity in seen or allowed is not None and not allowed(candidate):
+            continue
+        recipes.append(candidate);seen.add(identity)
+        if len(recipes)==limit:
+            break
     return recipes
+
+
+def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed):
+    """Explore one-control neighbours around the best train recipes."""
+    rng=Random(seed);seen={_canonical_recipe(recipe) for recipe in excluded}
+    options=[(name,value) for name,values in space.items() for value in values]
+    pools=[]
+    for finalist in finalists:
+        candidates=list(options)
+        rng.shuffle(candidates)
+        pools.append((finalist,iter(candidates)))
+    result=[]
+    while pools and len(result)<limit:
+        remaining=[]
+        for finalist,candidates in pools:
+            for name,value in candidates:
+                raw=dict(finalist,**{name:value})
+                if raw['max_area'] and raw['max_area']<raw['min_area']:
+                    continue
+                candidate=application_config(raw)
+                identity=_canonical_recipe(candidate)
+                if identity not in seen and allowed(candidate):
+                    seen.add(identity)
+                    result.append(candidate)
+                    remaining.append((finalist,candidates))
+                    break
+            if len(result)==limit:
+                return result
+        pools=remaining
+    return result
+
+
+def validate_optimization_sources(request, parts, cancel):
+    """Validate strict membership, content aliases and independent ROI sources."""
+    from utils_new.dataset_audit.report import source_key
+    from utils_new.import_export.images import image_size_from_file
+    from utils_new.dataset.preparation import plan_source_splits
+    reference=request.get('reference') or {}
+    roi=request.get('roi_reference') or {}
+    labels={source_key(entry['label']) for entry in reference.get('items',{}).values() if entry.get('label')}
+    roi_labels={source_key(entry['label']) for entry in roi.get('items',{}).values() if entry.get('label')}
+    if labels & roi_labels or roi and roi.get('source')==reference.get('source'):
+        raise ValueError('Эталон дефектов и ROI должны использовать независимые источники разметки.')
+    role_by_path={source_key(image):split for split,images in parts.items() for image in images}
+    families=[[source_key(path) for path in group] for group in request.get('duplicate_groups',[])]
+    paths=set(role_by_path)|{path for family in families for path in family}
+    try:
+        plan_source_splits([dict(source=path) for path in sorted(paths)],(.34,.33,.33),groups=families,
+                           pinned=role_by_path,cancelled=cancel.is_set if cancel is not None else lambda:False)
+    except ValueError as error:
+        raise ValueError('Группа копий пересекает train/val/test: '+str(error)) from error
+    seen={}
+    for split,images in parts.items():
+        for image in images:
+            check_cancel(cancel)
+            digest=request['fingerprints'][image].get('sha256')
+            if not digest:
+                raise ValueError('Не удалось проверить снимок: '+image)
+            if digest in seen and seen[digest]!=split:
+                raise ValueError('Точные копии пересекают train/val/test: '+image)
+            seen[digest]=split
+            # Test annotations are checked only after the winner is frozen.
+            if split=='test':
+                continue
+            require_truth(request,image,reference,image_size_from_file(image)[::-1])
+
+
+def require_truth(request,image,reference,shape):
+    if image not in reference.get('items',{}):
+        raise ValueError('Нет точного соответствия эталона для '+image)
+    try:
+        truth=application_reference_sample(reference,image,shape,classes=request.get('defect_classes',[]),
+                                           background=request.get('background',0),ignore=request.get('ignore'))
+    except (OSError,ValueError) as error:
+        raise ValueError(f'Разметка {image}: {error}') from error
+    if truth is None:
+        raise ValueError('Разметка отсутствует или полностью исключена: '+image)
+    return truth
 
 
 def _fingerprints(request,cancel):
@@ -88,9 +229,73 @@ def _reference_paths(request,image):
         if entry and entry.get('label'):yield entry['label']
 
 
+class CaseCache:
+    """Small FIFO cache shared by recipes for one image, bounded in decoded bytes."""
+    def __init__(self, limit):
+        self.limit=limit
+        self.entries=OrderedDict()
+        self.used=0
+
+    def get_or_compute(self,key,compute):
+        if key in self.entries:
+            return self.entries[key][0]
+        value=compute()
+        def size(item):
+            if isinstance(item,np.ndarray):return item.nbytes
+            if isinstance(item,(tuple,list)):return sum(map(size,item))
+            if isinstance(item,dict):return sum(map(size,item.values()))
+            return 128
+        cost=size(value)
+        if cost<=self.limit:
+            while self.entries and self.used+cost>self.limit:
+                _,(_,old)=self.entries.popitem(last=False)
+                self.used-=old
+            self.entries[key]=(value,cost)
+            self.used+=cost
+        return value
+
+
+def _csv(path,columns,rows):
+    from utils_new.import_export.atomic import atomic_path
+    with atomic_path(path) as temporary:
+        with temporary.open('w',encoding='utf-8-sig',newline='') as stream:
+            writer=csv.DictWriter(stream,fieldnames=columns,extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+def _case_row(row):
+    evaluation=row.get('evaluation',{})
+    pixel=evaluation.get('pixel_metrics') or {}
+    result=dict(row,**{key:evaluation.get(key) for key in ('object_tp','object_fp','object_fn',
+                'truth_void_percent','predicted_void_percent','truth_outside_roi')})
+    result.update(dice=pixel.get('Dice'),iou=pixel.get('IoU'))
+    confusion=evaluation.get('pixel_confusion')
+    if confusion is not None:
+        (tn,fp),(fn,tp)=confusion
+        result.update(pixel_tp=tp,pixel_fp=fp,pixel_fn=fn,pixel_tn=tn)
+    if evaluation.get('known'):
+        positive,pred=evaluation['positive'],evaluation['verdict']
+        result['image_outcome']={ (True,True):'TP',(True,False):'FN',(False,True):'FP',(False,False):'TN' }[positive,pred]
+    return result
+
+
+def _group_row(group):
+    stats=group['summary'];objects=stats['object_metrics'];pixel=stats['pixel_metrics'] or {};image=stats['image_metrics']
+    return dict(model=group['model'],split=group['split'],group=group['id'],quality=group.get('quality'),
+                checked=stats['checked'],expected=stats['expected'],known=stats['known'],errors=stats['errors'],
+                precision=objects.get('precision'),recall=objects.get('recall'),f1=objects.get('f1'),
+                dice=pixel.get('Dice'),iou=pixel.get('IoU'),fp_per_image=stats.get('fp_per_image'),
+                void_error_pp=stats.get('void_error_pp'),roi_missed_pixels=stats.get('roi_missed_pixels'),
+                specificity=image.get('specificity'),roc_auc=image.get('roc_auc'),pr_auc=image.get('pr_auc'),
+                seconds=stats['seconds'],parameters=json.dumps(group['parameters'],ensure_ascii=False,sort_keys=True),
+                **{'object_'+name:value for name,value in stats['object_counts'].items()},
+                **{'image_'+name:image[name] for name in ('tp','fp','fn','tn')})
+
+
 class ExperimentWriter:
     def __init__(self,root,request,resume=False):
-        self.root=Path(root).resolve();self.records=[];self.groups={}
+        self.root=Path(root).resolve();self.records=[]
         if self.root.exists() and any(self.root.iterdir()):
             if not resume:raise ValueError('Выберите новую/пустую папку эксперимента.')
             previous=read_experiment(self.root)
@@ -107,13 +312,14 @@ class ExperimentWriter:
         from utils_new.annotations import ImageSize,from_legacy
         from utils_new.import_export.yolo_labels import write_yolo_labels
         identity=row['id'];row=dict(row)
-        if row['status']=='ok':
+        if row['status']=='ok' and mask is not None:
             row['mask']=f'masks/{identity}.png';write_image(self.root/row['mask'],mask.astype(np.uint8))
             row['labels']=f'labels/{identity}.txt'
             write_yolo_labels(self.root/row['labels'],[from_legacy(ann,ImageSize(mask.shape[1],mask.shape[0])) for ann in annotations],ImageSize(mask.shape[1],mask.shape[0]))
             row['annotations']=json_values(annotations);row['maps']=[]
             level=self.request_level
-            problem=bool(row.get('verdict') or row.get('evaluation',{}).get('object_fn'))
+            evaluation=row.get('evaluation',{})
+            problem=bool(evaluation.get('object_fp') or evaluation.get('object_fn'))
             row['crops']=[]
             for index,value in enumerate(values):
                 row['crops'].append(dict(index=index,objects=value['result']['objects'],roi_fraction=value['result']['roi_fraction'],threshold=value['result']['threshold'],matrix=json_values(value['context']['matrix']),prepared_shape=value['context']['prepared_shape'],valid_region=value['raw']['valid_region']))
@@ -144,22 +350,100 @@ class ExperimentWriter:
         else:self._record_index[identity]=len(self.records);self.records.append(row)
         return row
 
+    def freeze_preset(self, model, winner, request):
+        from utils_new.configuration.autoencoder import application_preset
+        config=winner.get('model_config') or {}
+        provenance=dict(model_sha256=request['fingerprints'][model]['sha256'],
+                        input_size=[config.get('img_w'),config.get('img_h')],
+                        preprocessing=config.get('preprocessing_version'),
+                        experiment_id=key_for([request['images'],request['models'],request['seed'] if 'seed' in request else 42]),
+                        validation_group=winner['id'])
+        preset=application_preset(winner['parameters'],Path(model).stem,provenance=provenance)
+        directory=self.root/'models'/key_for(model)
+        write_json_atomic(directory/'best_preset.json',preset)
+        write_json_atomic(directory/'model_meta.json',dict(model=model,config=config,**provenance))
+        winner['preset']=str((directory/'best_preset.json').relative_to(self.root))
+
     def finish(self,status,groups,request):
         artifact_bytes=sum(path.stat().st_size for path in self.root.rglob('*') if path.is_file() and '.work' not in path.parts)
-        summary=dict(artifact_bytes=artifact_bytes,status=status,failure=request.get('failure'),input_mode=request.get('input_mode','images'),roi_source=(request.get('roi_reference') or {}).get('source'),groups=groups,records=len(self.records),comparison=request.get('comparison','common'),
-                     validation='val/test' if request.get('tune') and not request.get('development') else 'development' if request.get('tune') else 'fixed_recipe',
-                     warnings=['Бинарные маски: 0 — фон, 1 — кандидат; отсутствующая разметка эталона — неизвестно.','YOLO-полигоны не сохраняют отверстия и могут терять однопиксельные фрагменты; MASKS/COCO сохраняют маску.','Метрики с пустым знаменателем и ROC/PR без двух классов — N/A.','Карта ошибки не является вероятностью дефекта.','Проверка точных копий не заменяет группы преобразованных копий из анализа датасета.'])
+        winners=request.get('winners',{})
+        split_groups={key:[row for row in groups if row['split']==key] for key in ('train','val','test','test_fixed','all')}
+        model_winner=next((row for row in split_groups['val'] if row.get('quality') is not None
+                           and row['id']==winners.get(row['model'],{}).get('id')),None)
+        if len(winners)!=len(request.get('models',[])):
+            model_winner=None
+        summary=dict(artifact_bytes=artifact_bytes,status=status,failure=request.get('failure'),input_mode=request.get('input_mode','images'),
+                     roi_source=(request.get('roi_reference') or {}).get('source'),groups=groups,records=len(self.records),
+                     comparison=request.get('comparison','common'),winners=winners,model_issues=request.get('model_issues',{}),
+                     selected_model=model_winner['model'] if model_winner else None,
+                     rankings={split:[row['id'] for row in rows] for split,rows in split_groups.items()},
+                     validation='train/val/test' if request.get('optimize') and request.get('tune') else
+                                'val/test' if request.get('tune') and not request.get('development') else
+                                'development' if request.get('tune') else 'fixed_recipe',
+                     warnings=['Семантическая маска: соприкасающиеся дефекты могут образовать один объект.',
+                               'Пустой знаменатель и ROC/PR без двух классов — N/A.',
+                               'Карта ошибки не является вероятностью дефекта.',
+                               'Контроль точных копий дополняйте группами плат и снимков.'])
+        case_columns=['image','model','split','status','score','verdict','crop_count','seconds','inference_seconds','error','group',
+                      'object_tp','object_fp','object_fn','image_outcome','pixel_tp','pixel_fp','pixel_fn','pixel_tn',
+                      'dice','iou','truth_void_percent',
+                      'predicted_void_percent','truth_outside_roi']
+        _csv(self.root/'results.csv',case_columns,map(_case_row,self.records))
+        comparisons=list(map(_group_row,groups))
+        if comparisons:
+            columns=list(comparisons[0])
+            _csv(self.root/'model_comparison.csv',columns,[row for row in comparisons if row['split'] in ('test','test_fixed','all')])
+            for model in dict.fromkeys(row['model'] for row in comparisons) if request.get('optimize') else ():
+                directory=self.root/'models'/key_for(model)
+                for split,filename in (('train','train_search.csv'),('val','val_ranking.csv')):
+                    _csv(directory/filename,columns,[row for row in comparisons if row['model']==model and row['split']==split])
+                write_json_atomic(directory/'test_metrics.json',json_values(
+                    {group['split']:group['summary'] for group in groups if group['model']==model and group['split'] in ('test','test_fixed')}))
+                test_cases=[row for row in self.records if row['model']==model and row['split'] in ('test','test_fixed')]
+                _csv(directory/'test_results.csv',case_columns,map(_case_row,test_cases))
+                object_rows=[dict(item,image=row['image'],split=row['split']) for row in test_cases
+                             for item in row.get('evaluation',{}).get('objects',[])]
+                _csv(directory/'test_objects.csv',['image','split','outcome','reference','prediction',
+                     'iou','area_px','area_percent','bbox'],object_rows)
+                histogram=[]
+                for split in ('test','test_fixed'):
+                    for low,high in ((0,.1),(.1,.5),(.5,1.),(1.,101.)):
+                        counts={name:sum(row['split']==split and row['outcome']==name and
+                                         row.get('area_percent') is not None and low<=row['area_percent']<high
+                                         for row in object_rows) for name in ('TP','FN')}
+                        histogram.append(dict(split=split,from_percent=low,to_percent=min(100.,high),**counts))
+                _csv(directory/'test_by_defect_size.csv',['split','from_percent','to_percent','TP','FN'],histogram)
+        counts={split:sum(split in members for members in request.get('splits',{}).values())
+                for split in ('train','val','test')}
+        write_json_atomic(self.root/'dataset_manifest.json',json_values(dict(counts=counts,
+                          images={image:dict(splits=request.get('splits',{}).get(image,[]),
+                                            **request.get('fingerprints',{}).get(image,{})) for image in request.get('images',[])})))
+        if request.get('optimize'):
+            summary['search']=dict(budget=search_budget(request),space=request.get('search_space',{}),
+                                   tested_by_split={split:len(rows) for split,rows in split_groups.items()})
         write_json_atomic(self.root/'summary.json',json_values(summary))
-        columns=['image','model','split','status','score','verdict','crop_count','seconds','error','group']
-        with (self.root/'results.csv').open('w',encoding='utf-8-sig',newline='') as stream:
-            writer=csv.DictWriter(stream,fieldnames=columns,extrasaction='ignore');writer.writeheader();writer.writerows(self.records)
-        lines=['# Эксперимент AE/VAE',f'Статус: {status}. Оценка: {summary["validation"]}.',
-               '| Модель | Split | Проверено / ожидается | Эталон | F1 объектов | Dice |', '|---|---|---|---|---|---|']
-        for group in groups:
-            s=group['summary'];lines.append(f'| {Path(group["model"]).name} | {group["split"]} | {s["checked"]}/{s["expected"]} | {s["known"]} | {s["object_metrics"]["f1"]} | {(s["pixel_metrics"] or {}).get("Dice")} |')
-        lines+=['','Параметры и числовые результаты: request.json, records.jsonl, summary.json.','Неполные результаты не участвуют в выборе лучшей модели.']
+        headings=('Модель','Split','Проверено','TP','FP','FN','Precision','Recall','F1','Dice','IoU','FP / снимок')
+        rendered=[]
+        for row in comparisons:
+            if row['split']=='train':continue
+            rendered.append([Path(row['model']).name,row['split'],f'{row["known"]}/{row["expected"]}',
+                             *[row[key] for key in ('object_tp','object_fp','object_fn','precision','recall','f1','dice','iou','fp_per_image')]])
+        def cell(value):
+            return 'N/A' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
+        info=f'Статус {status}. Протокол {summary["validation"]}. Выборки {counts}.'
+        if model_winner:info+=' Модель выбрана на VAL: '+Path(model_winner['model']).name+'.'
+        if request.get('model_issues'):info+=' '+str(request['model_issues'])
+        lines=['# Эксперимент AE/VAE','',info,'','| '+' | '.join(headings)+' |',
+               '| '+' | '.join(['---']*len(headings))+' |']
+        lines+=['| '+' | '.join(cell(value).replace('|','\\|').replace('\n',' ') for value in row)+' |' for row in rendered]
+        lines+=['','Параметры и числовые результаты: request.json, records.jsonl, summary.json, model_comparison.csv.']
         write_text_atomic(self.root/'report.md','\n'.join(lines))
-        return dict(root=str(self.root),request=request,summary=summary,records=self.records)
+        table=''.join('<tr>'+''.join('<td>'+escape(cell(value))+'</td>' for value in row)+'</tr>' for row in rendered)
+        write_text_atomic(self.root/'report.html','<!doctype html><meta charset="utf-8"><title>AE/VAE</title>'
+                          '<h1>Эксперимент AE/VAE</h1><p>'+escape(info)+'</p><table border="1"><thead><tr>'
+                          +''.join('<th>'+escape(value)+'</th>' for value in headings)+'</tr></thead><tbody>'+table+'</tbody></table>')
+        return dict(root=str(self.root),request={key:value for key,value in request.items() if key not in ('winners','model_issues','failure')},
+                    summary=summary,records=self.records)
 
 
 def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_record=lambda *_:None,log=lambda *_:None,resume=False):
@@ -167,8 +451,10 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     from utils_new.autoencoders.inference import infer_autoencoder_batch
     from utils_new.autoencoders.preprocessing import read_image_for_ae
     from utils_new.training.optimization import resolve_device
-    from utils_new.annotations.processing import yolo_result_to_detections,extract_annotations_from_mask,longest_edge_angle_deg
+    from utils_new.annotations.processing import yolo_result_to_detections,longest_edge_angle_deg
     req=deepcopy(request)
+    optimize=bool(req.get('optimize'))
+    if optimize: req.update(tune=True, development=False)
     req['images']=list(dict.fromkeys(str(Path(p).resolve()) for p in req['images']))
     req['models']=[dict(entry,path=str(Path(entry['path']).resolve())) for entry in req['models']]
     req['models']=list({key_for(entry):entry for entry in req['models']}.values())
@@ -183,10 +469,37 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         except PackageNotFoundError:pass
     if int(req.get('batch_size',1))<1:raise ValueError('Batch должен быть положительным.')
     req['fingerprints']=_fingerprints(req,cancel)
-    recipes=search_recipes(req['parameters'],req.get('search_space') if req.get('tune') else None,
+    if req.get('reference') and req.get('defect_classes') and req['reference'].get('classes'):
+        names=req['reference']['classes']
+        known=set(map(int,names)) if isinstance(names,dict) else set(range(len(names)))
+        if not set(req['defect_classes'])<=known:
+            raise ValueError('В эталоне нет выбранных ID классов дефектов.')
+    if optimize:
+        from utils_new.autoencoders.search import default_search_space
+        broad_limit,refine_limit,val_limit=search_budget(req)
+        req['search_space']=req.get('search_space') or default_search_space(req)
+    recipes=[] if optimize else search_recipes(req['parameters'],req.get('search_space') if req.get('tune') else None,
                            int(req.get('max_combinations',100)),req.get('search_method','grid'),int(req.get('seed',42)))
     members=req.get('splits',{});validation=[];testing=[]
-    if req.get('tune'):
+    training=[]
+    if optimize:
+        if len({entry['path'] for entry in req['models']})!=len(req['models']):
+            raise ValueError('Укажите один профиль на checkpoint.')
+        if req.get('objective')=='void_area' and not req.get('roi_reference'):
+            raise ValueError('Для оценки доли пустот загрузите независимые маски шариков.')
+        if not req.get('reference'):
+            raise ValueError('Для автооптимизации загрузите YAML с эталоном дефектов.')
+        parts={name:[] for name in ('train','val','test')}
+        for image in req['images']:
+            assigned=set(members.get(image,[]))
+            if len(assigned)!=1 or not assigned <= parts.keys():
+                raise ValueError('Каждый снимок должен входить ровно в одну из выборок train/val/test: '+image)
+            parts[next(iter(assigned))].append(image)
+        if not all(parts.values()):
+            raise ValueError('Для автооптимизации нужны непустые train, val и test.')
+        validate_optimization_sources(req,parts,cancel)
+        training,validation,testing=(parts[name] for name in ('train','val','test'))
+    elif req.get('tune'):
         if not req.get('reference'):raise ValueError('Для подбора нужна эталонная разметка дефектов.')
         for image in req['images']:
             assigned=set(members.get(image,[]))
@@ -214,22 +527,39 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     req=json_values(req)
     writer=ExperimentWriter(directory,req,resume);writer.request_level=req.get('save_level','maps')
     done_ids={row['id'] for row in writer.records if row['status']=='ok'}
-    groups={};done=0;total=len(req['models'])*len(validation)*len(recipes);started=time.monotonic();status='completed'
+    groups={};done=0;started=time.monotonic();status='completed'
+    winners={};model_issues={};records_by_group=defaultdict(dict)
+    for record in writer.records:records_by_group[record['group']][record['id']]=record
+    split_sizes=dict(train=len(training),val=len(validation),test=len(testing),test_fixed=len(testing),all=len(validation))
+    first_split='train' if optimize else 'val' if req.get('tune') else 'all'
+    def remember(row, mask=None, annotations=(), artifacts=(), source=None):
+        saved=writer.append(row,mask,annotations,artifacts,source_preview=source)
+        records_by_group[row['group']][row['id']]=saved
+        on_record(saved)
+    def rank(items):
+        return rank_summaries(items,req.get('objective','object_f1'),req.get('min_recall',0),
+                              req.get('max_fpr',1),req.get('max_fp_per_image'))
+    def summarize(model,split):
+        candidates=[dict(g,summary=summarize_cases(list(records_by_group[g['id']].values()),g['expected']))
+                    for g in groups.values() if g['model']==model and g['split']==split]
+        return [g for g in rank(candidates) if g['quality'] is not None]
     detector=None;detections_cache={};yolo_bytes=0;cache_limit=int(req.get('cache_mb',1024))*1024*1024
     def group_key(model,parameters,split):
-        identity=key_for([model,parameters,split]);groups.setdefault(identity,dict(id=identity,model=model,parameters=parameters,split=split,expected=len(testing if split=='test' else validation)))
+        identity=key_for([model,parameters,split]);groups.setdefault(identity,dict(id=identity,model=model,parameters=parameters,split=split,expected=split_sizes[split]))
         return identity
     def model_recipes(entry):
         if req.get('comparison','common')=='common':return recipes
         base=application_config(entry.get('parameters') or req['parameters'])
         return search_recipes(base,req.get('search_space') if req.get('tune') else None,int(req.get('max_combinations',100)),req.get('search_method','grid'),int(req.get('seed',42)))
-    for entry in req['models']:
+    for entry in (() if optimize else req['models']):
         variants=model_recipes(entry)
         for parameters in variants:group_key(entry['path'],parameters,'val' if req.get('tune') else 'all')
     def check():
         check_cancel(cancel)
         if req.get('max_seconds') and time.monotonic()-started>req['max_seconds']:raise CancelledError('Лимит времени')
-    total=sum(g['expected'] for g in groups.values())
+    total=(len(req['models'])*((broad_limit+refine_limit)*len(training)+val_limit*len(validation)+len(testing)*(1+bool(req.get('fixed_control'))))
+           if optimize else sum(g['expected'] for g in groups.values()))
+    progress(0,total)
     try:
         if req.get('input_mode')=='yolo':
             if not req.get('yolo_path'):raise ValueError('В режиме объектов загрузите YOLO.')
@@ -240,30 +570,61 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
             for file in req['yolo_files']:_unchanged(req,file)
         for model_entry in req['models']:
             check();path=model_entry['path'];log('Загрузка AE/VAE: '+path)
-            variants=model_recipes(model_entry)
-            for parameters in variants:group_key(path,parameters,'val' if req.get('tune') else 'all')
+            variants=[] if optimize else model_recipes(model_entry)
+            for parameters in variants:group_key(path,parameters,first_split)
             try:
                 _unchanged(req,path);loaded=load_autoencoder(path,'cpu');_unchanged(req,path);device=resolve_device(req.get('device','auto'));loaded.model.to(device)
                 log(f'arch={loaded.config.get("arch")}; input={loaded.config.get("img_w")}×{loaded.config.get("img_h")}; preprocessing={loaded.config.get("preprocessing_version")}; device={device}')
+                if optimize:
+                    from utils_new.autoencoders.search import compatible_recipe
+                    metadata=getattr(loaded,'metadata',{}) or {}
+                    training_hashes=set((metadata.get('data_info') or {}).get('train_sha256',[]))
+                    state=metadata.get('training_state') or {}
+                    training_hashes.update(item['sha256'] for item in state.get('split_manifest',{}).get('train',[]))
+                    if training_hashes & {req['fingerprints'][image]['sha256'] for image in testing}:
+                        raise ValueError('Точный снимок test использовался для обучения checkpoint.')
+                    if not training_hashes:
+                        log('В checkpoint нет хешей обучения: пересечение с обучением модели не подтверждено.')
+                    def allowed(recipe):
+                        return compatible_recipe(recipe,req,loaded.calibration)
+                    base=application_config((model_entry.get('parameters') if req.get('comparison')=='per_model' else None) or req['parameters'])
+                    space=req['search_space'];seed=int(req.get('seed',42))
+                    variants=search_recipes(base,space,broad_limit,req.get('search_method','random'),seed,allowed=allowed)
+                    if allowed(base):
+                        variants=[base]+[recipe for recipe in variants if _canonical_recipe(recipe)!=_canonical_recipe(base)]
+                        variants=variants[:broad_limit]
+                    if not variants:
+                        raise ValueError('Нет совместимых профилей поиска для этой модели.')
+                for parameters in variants:group_key(path,parameters,first_split)
                 for group in groups.values():
                     if group['model']==path:group.update(model_config=loaded.config,calibration=loaded.calibration)
             except CancelledError:raise
             except Exception as error:
+                if optimize:
+                    model_issues[path]=str(error);log(path+': '+str(error))
+                    continue
                 for image in validation:
                     for parameters in variants:
                         group=group_key(path,parameters,'val' if req.get('tune') else 'all')
                         row=dict(id=key_for([group,image]),group=group,image=image,model=path,split='val' if req.get('tune') else 'all',status='error',error=str(error))
                         on_record(writer.append(row,None,[]));done+=1;progress(done,total)
                 continue
-            phases=[('val' if req.get('tune') else 'all',validation,variants)]
+            phases=[('broad',first_split,training if optimize else validation,variants)]
+            raw_cache={};raw_bytes=0
             while phases:
-                split,images,variants=phases.pop(0)
+                phase,split,images,variants=phases.pop(0)
+                if optimize:log(f'{Path(path).name} · {split.upper()} · {phase}: {len(variants)} комбинаций × {len(images)} снимков')
+                for parameters in variants:
+                    groups[group_key(path,parameters,split)].update(model_config=loaded.config,calibration=loaded.calibration)
                 for image in images:
-                    check();tick=time.monotonic();values=None;failure=None;native=None
+                    check();values=None;failure=None;native=None
                     identities=[key_for([group_key(path,p,split),image]) for p in variants]
                     if all(identity in done_ids for identity in identities):
                         done+=len(identities);progress(done,total);continue
-                    scratch=writer.root/'.work'/'crops';shutil.rmtree(scratch,ignore_errors=True);crop_bytes=0
+                    scratch=writer.root/'.work'/('crops_'+key_for([path,image]))
+                    crop_bytes=0
+                    cached=raw_cache.get(image) if optimize else None
+                    if not cached:shutil.rmtree(scratch,ignore_errors=True)
                     try:
                         stat=Path(image).stat();fingerprint=req['fingerprints'][image]
                         if (stat.st_size,stat.st_mtime_ns)!=(fingerprint['size'],fingerprint['mtime_ns']):raise ValueError('Источник изменился после запуска.')
@@ -285,11 +646,16 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                                 detections_cache[image]=[scale_detection(row,native.shape[1]/view.shape[1],native.shape[0]/view.shape[0]) for row in rows if not selected or row['cls_id'] in selected]
                                 write_json_atomic(cache,json_values(detections_cache[image]));yolo_bytes+=cache.stat().st_size
                                 if yolo_bytes>cache_limit:
-                                    shutil.rmtree(writer.root/'.work',ignore_errors=True);yolo_bytes=0;log('Рабочий кеш YOLO очищен по лимиту.')
+                                    for item in (writer.root/'.work').glob('yolo_*.json'):item.unlink()
+                                    yolo_bytes=0;log('Рабочий кеш YOLO очищен по лимиту.')
                                 if len(detections_cache)>256:detections_cache.pop(next(iter(detections_cache)))
                             detections=detections_cache[image]
                         roi=application_reference_sample(req.get('roi_reference'),image,native.shape[:2],classes=req.get('roi_classes',[]),background=req.get('background',0),ignore=req.get('ignore'))
                         values=[];batch=min(int(req.get('batch_size',1)),max(1,len(detections)));offset=0
+                        inference_started=time.monotonic()
+                        if cached:
+                            values,batch,crop_bytes=cached
+                            offset=len(detections)
                         while offset<len(detections):
                             check();subset=detections[offset:offset+batch]
                             prepared=[prepare_application(native,row,req.get('geometry'),roi['mask'] if roi else None) for row in subset]
@@ -300,76 +666,134 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             for local,(raw,(_,context)) in enumerate(zip(raws,prepared)):
                                 cache_path=scratch/f'{offset+local}.npz';save_application_maps(cache_path,dict(raw=raw,context=context));values.append(cache_path)
                                 crop_bytes+=cache_path.stat().st_size
+                                while raw_cache and crop_bytes+raw_bytes+yolo_bytes>cache_limit:
+                                    oldest=next(iter(raw_cache))
+                                    _,_,cost=raw_cache.pop(oldest);raw_bytes-=cost
+                                    shutil.rmtree(writer.root/'.work'/('crops_'+key_for([path,oldest])),ignore_errors=True)
                                 if crop_bytes+yolo_bytes>cache_limit:raise ValueError('Превышен лимит рабочего кеша; уменьшите число объектов или увеличьте cache MiB.')
                             offset+=len(subset)
                             del raws,prepared
-                        truth=application_reference_sample(req.get('reference'),image,native.shape[:2],classes=req.get('defect_classes',[]),background=req.get('background',0),ignore=req.get('ignore'))
+                        inference_seconds=0. if cached else time.monotonic()-inference_started
+                        if optimize:
+                            truth=require_truth(req,image,req['reference'],native.shape[:2])
+                        else:
+                            truth=application_reference_sample(req.get('reference'),image,native.shape[:2],classes=req.get('defect_classes',[]),background=req.get('background',0),ignore=req.get('ignore'))
                         for label_path in _reference_paths(req,image):_unchanged(req,label_path)
                     except CancelledError:raise
                     except Exception as error:failure=str(error)
+                    if optimize and (split=='train' or split=='test' and req.get('fixed_control')) and not failure and not cached and crop_bytes+raw_bytes+yolo_bytes<=cache_limit:
+                        raw_cache[image]=(values,batch,crop_bytes);raw_bytes+=crop_bytes
+                    case_cache=CaseCache(min(cache_limit//2,128*1024*1024))
+                    def analyzed(cache_path,parameters):
+                        value=case_cache.get_or_compute((cache_path,'raw'),lambda:load_application_maps(cache_path))
+                        class CropCache:
+                            def get_or_compute(self,key,compute):
+                                return case_cache.get_or_compute((cache_path,key),compute)
+                        return dict(value,result=analyze_reconstruction(value['raw'],value['context'],parameters,
+                                                                       loaded.calibration,cache=CropCache()))
                     for parameters in variants:
+                        post_started=time.monotonic()
                         check();group=group_key(path,parameters,split);identity=key_for([group,image])
                         if identity in done_ids:done+=1;progress(done,total);continue
                         row=dict(id=identity,group=group,image=image,model=path,split=split,status='error' if failure else 'ok',
-                                 seconds=time.monotonic()-tick,parameters=parameters,model_config=loaded.config,device=str(device))
+                                 parameters=parameters,model_config=loaded.config,device=str(device))
                         combined=None;annotations=[];artifacts=[]
                         try:
                             if failure:raise ValueError(failure)
-                            combined=np.zeros(native.shape[:2],bool);scores=[];verdicts=[]
+                            combined=np.zeros(native.shape[:2],bool);region=np.zeros_like(combined);scores=[];verdicts=[]
                             for cache_path in values:
-                                value=load_application_maps(cache_path)
-                                result=analyze_reconstruction(value['raw'],value['context'],parameters,loaded.calibration)
+                                value=analyzed(cache_path,parameters);result=value['result']
                                 combined|=result['source_mask'];scores.append(result['score']);verdicts.append(result['verdict'])
+                                if optimize:
+                                    region|=source_map(result['roi'].astype(np.uint8),value['raw'],value['context'])>0
                             def artifacts():
                                 for cache_path in values:
-                                    check();value=load_application_maps(cache_path)
-                                    value['result']=analyze_reconstruction(value['raw'],value['context'],parameters,loaded.calibration)
-                                    yield value
-                            annotations=extract_annotations_from_mask(combined.astype(np.uint8)*255,parameters['output_mode'],min_area=1,class_id=parameters['class_id'])
+                                    check();yield analyzed(cache_path,parameters)
+                            if not optimize or split!='train':annotations=application_annotations(combined,parameters)
                             score=max(scores,default=0);verdict=any(verdicts)
                             row.update(score=score,verdict=verdict,objects=len(annotations),crop_count=len(values),no_objects=not values,
-                                       evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity']),
+                                       evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity'],
+                                                                   extra_iou=optimize and split in ('test','test_fixed'),roi=region if optimize else None,
+                                                                   ball_mask=roi['mask'] if optimize and roi and roi['pixel'] else None,
+                                                                   objects=optimize and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
                         except CancelledError:raise
                         except Exception as error:row.update(status='error',error=str(error))
-                        row['seconds']=time.monotonic()-tick
-                        saved=writer.append(row,combined,annotations,artifacts() if callable(artifacts) and row['status']=='ok' else (),source_preview=native);
+                        row['seconds']=time.monotonic()-post_started
+                        row['inference_seconds']=0. if failure else inference_seconds
+                        compact=optimize and split=='train'
+                        remember(row,None if compact else combined,annotations,
+                                 artifacts() if not compact and callable(artifacts) and row['status']=='ok' else (),native)
                         if row['status']=='ok':done_ids.add(identity)
                         done+=1
-                        on_record(saved);progress(done,total)
-                    shutil.rmtree(scratch,ignore_errors=True)
-                if req.get('tune') and split=='val' and testing:
-                    candidates=[]
-                    for group in groups.values():
-                        if group['model']==path and group['split']=='val':
-                            records=[row for row in writer.records if row['group']==group['id']]
-                            candidates.append(dict(group,summary=summarize_cases(records,group['expected'])))
-                    ranked=rank_summaries(candidates,req.get('objective','object_f1'),req.get('min_recall',0),req.get('max_fpr',1))
-                    if ranked and ranked[0]['quality'] is not None:
-                        phases.append(('test',testing,[ranked[0]['parameters']]));total+=len(testing)
+                        if done==1 or done%max(1,total//1000)==0 or done==total:progress(done,total)
+                    if image not in raw_cache:shutil.rmtree(scratch,ignore_errors=True)
+                if optimize and split=='train':
+                    finalists=summarize(path,'train')
+                    if phase=='broad':
+                        from utils_new.autoencoders.search import refinement_space
+                        refined=refinement_recipes([g['parameters'] for g in finalists[:val_limit]],refinement_space(space),refine_limit,
+                                                  seed=seed,excluded=variants,allowed=allowed)
+                        if refined:
+                            phases.append(('refine','train',training,refined))
+                            continue
+                    for cached_image in raw_cache:
+                        shutil.rmtree(writer.root/'.work'/('crops_'+key_for([path,cached_image])),ignore_errors=True)
+                    raw_cache.clear();raw_bytes=0
+                    if finalists:
+                        phases.append(('finalists','val',validation,[g['parameters'] for g in finalists[:val_limit]]))
+                    else:
+                        model_issues[path]='TRAIN: нет полностью оценённых профилей с определённой целевой метрикой.'
+                if split=='val' and testing:
+                    ranked=summarize(path,'val')
+                    if ranked:
+                        winner=ranked[0];winners[path]=winner
+                        if optimize:
+                            writer.freeze_preset(path,winner,req)
+                        else:total+=len(testing)
+                        phases.append(('holdout','test',testing,[winner['parameters']]))
+                    elif optimize:
+                        model_issues[path]='VAL: ни один финалист не удовлетворяет условиям выбора.'
+                    if optimize and req.get('fixed_control'):
+                        fixed=req['parameters']
+                        if allowed(fixed):
+                            phases.append(('control','test_fixed',testing,[fixed]))
+                        else:
+                            model_issues[path]='Фиксированный контроль несовместим с моделью или источником ROI.'
+            for cached_image in raw_cache:
+                shutil.rmtree(writer.root/'.work'/('crops_'+key_for([path,cached_image])),ignore_errors=True)
             del loaded
             import torch
             if device.type=='cuda':torch.cuda.empty_cache()
     except CancelledError:status='cancelled' if cancel is not None and cancel.is_set() else 'budget'
     except Exception as error:status='failed';log(str(error));req['failure']=str(error)
     finally:
-        for group in groups.values():group['summary']=summarize_cases([row for row in writer.records if row['group']==group['id']],group['expected'])
-        ranked=rank_summaries(list(groups.values()),req.get('objective','object_f1'),req.get('min_recall',0),req.get('max_fpr',1))
-        if status=='completed' and any(not g['summary']['complete'] for g in ranked):status='completed_with_errors'
-        result=writer.finish(status,ranked,req)
+        for group in groups.values():
+            group['summary']=summarize_cases(list(records_by_group[group['id']].values()),group['expected'])
+        ranked=[]
+        for split in ('train','val','test','test_fixed','all'):
+            subset=[group for group in groups.values() if group['split']==split]
+            if split in ('test','test_fixed'):
+                for group in subset:group['quality']=None
+                ranked.extend(subset)
+            else:ranked.extend(rank(subset))
+        if status=='completed' and (model_issues or any(not g['summary']['complete'] for g in ranked)):
+            status='completed_with_errors'
+        result=writer.finish(status,ranked,dict(req,winners=winners,model_issues=model_issues))
+        if status=='completed':progress(total,total)
         shutil.rmtree(writer.root/'.work',ignore_errors=True)
     return result
 
 
 def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress=lambda *_:None,on_record=lambda *_:None):
     """One new recipe per model/split; cached inputs never rerun the network."""
-    from utils_new.annotations.processing import extract_annotations_from_mask
     from utils_new.import_export.images import read_index_mask
     old=read_experiment(directory);parameters=application_config(parameters)
-    request=deepcopy(old['request']);request.update(parameters=parameters,derived_from=old['root'],tune=False)
+    request=deepcopy(old['request']);request.update(parameters=parameters,derived_from=old['root'],tune=False,optimize=False)
     writer=ExperimentWriter(destination,request);groups={};status='completed'
     unique={}
     for row in old['records']:
+        if old['request'].get('optimize') and row['split']=='train':continue
         key=(row['model'],row['split'],row['image'])
         if key not in unique or row.get('maps'):unique[key]=row
     records=list(unique.values())
@@ -402,7 +826,7 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
                     if mask is None:mask=np.zeros(value['context']['source_shape'],bool)
                     mask|=value['result']['source_mask'];score=max(score,value['result']['score']);verdict|=value['result']['verdict']
                 if mask is None:mask=read_index_mask(experiment_artifact(old['root'],row['mask']))>0
-                annotations=extract_annotations_from_mask(mask.astype(np.uint8)*255,parameters['output_mode'],min_area=1,class_id=parameters['class_id'])
+                annotations=application_annotations(mask,parameters)
                 result.update(status='ok',score=score,verdict=verdict)
                 truth=application_reference_sample(request.get('reference'),row['image'],mask.shape,
                     classes=request.get('defect_classes',[]),background=request.get('background',0),ignore=request.get('ignore'))

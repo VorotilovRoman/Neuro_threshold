@@ -71,6 +71,7 @@ def export_experiment(directory,group_id,destination,format='yolo',cancel_check=
     data=read_experiment(directory);root=Path(data['root'])
     rows=[row for row in data['records'] if row['group']==group_id and row['status']=='ok']
     if not rows:raise ValueError('В группе нет готовых результатов.')
+    if any('mask' not in row for row in rows):raise ValueError('Группа содержит только численные метрики.')
     from utils_new.import_export.ground_truth import digest_file
     for row in rows:
         fingerprint=data['request'].get('fingerprints',{}).get(row['image'],{})
@@ -90,7 +91,8 @@ def export_experiment(directory,group_id,destination,format='yolo',cancel_check=
                 image=Path(row['image']);alias=Path(temporary)/(row['id']+image.suffix)
                 shutil.copy2(image,alias)
                 pairs.append((str(alias),str(experiment_artifact(root,row['mask' if format=='masks' else 'labels']))))
-                members[str(alias)]=[row['split'] if row.get('split') in ('train','val','test') else 'train']
+                split=row.get('split')
+                members[str(alias)]=['test' if split=='test_fixed' else split if split in ('train','val','test') else 'train']
             stage=Path(temporary)/'dataset'
             mode=rows[0]['parameters'].get('output_mode','segment')
             hint='obb_corners' if mode=='obb' else mode
@@ -308,10 +310,14 @@ def load_autoencoder(path, device="cpu"):
     model = build_ae_model_from_cfg(config, arch=config["arch"])
     model.load_state_dict(checkpoint["model"], strict=True)
     model.to(device).eval()
-    return LoadedAutoencoder(
-        model, config, config["arch"], checkpoint["calibration"], checkpoint["legacy"],
-        {key:value for key,value in checkpoint.items() if key not in ('model','training_state')},
-    )
+    metadata={key:value for key,value in checkpoint.items() if key not in ('model','training_state')}
+    state=checkpoint.get('training_state') or {}
+    manifest=(state.get('split_manifest') or {}).get('train') or state.get('manifest',[])
+    if manifest and not (metadata.get('data_info') or {}).get('train_sha256'):
+        paths=set(state.get('train_paths',[]))
+        hashes=sorted({row['sha256'] for row in manifest if row['path'] in paths})
+        metadata['data_info']=dict(metadata.get('data_info') or {},train_sha256=hashes)
+    return LoadedAutoencoder(model, config, config["arch"], checkpoint["calibration"], checkpoint["legacy"], metadata)
 
 
 def save_history(directory, history, *, plot=True):
@@ -409,3 +415,62 @@ def save_masked_examples(path, model, dataset, device):
                 axes[row,column].set_title(names[row],fontsize=8);axes[row,column].axis('off')
     figure.tight_layout()
     with atomic_path(path) as temporary:figure.savefig(temporary,format='png',dpi=120)
+
+
+def comparison_arrays(directory, request, row, crop, cancel=None):
+    """Build six aligned preview planes from saved predictions and checked sources."""
+    import cv2
+    import numpy as np
+    from utils_new.autoencoders.application import analyze_reconstruction, check_cancel
+    from utils_new.images.error_map import render_ae_error_map
+    from utils_new.images.processing import normalize_to_uint8
+    from utils_new.import_export.ground_truth import application_reference_sample,digest_file
+    from utils_new.import_export.images import read_image_with_fallback,read_index_mask
+
+    image=row['image']
+    check_cancel(cancel)
+    fingerprints=request.get('fingerprints',{})
+    for path in (image, (request.get('reference') or {}).get('items',{}).get(image,{}).get('label')):
+        if path and fingerprints.get(path,{}).get('sha256'):
+            if digest_file(path,cancel_check=cancel.is_set if cancel is not None else None)!=fingerprints[path]['sha256']:
+                raise ValueError('Источник изменён после эксперимента: '+path)
+    original=read_image_with_fallback(image)
+    if original is None:
+        raise ValueError('Не удалось прочитать снимок: '+image)
+    plot=load_application_maps(experiment_artifact(directory,row['maps'][min(crop,len(row['maps'])-1)]))
+    raw,context=plot['raw'],plot['context']
+    result=analyze_reconstruction(raw,context,row['parameters'],row.get('calibration'))
+    h,w=original.shape[:2]
+    ratio=min(1.,1024/max(h,w));height,width=max(1,round(h*ratio)),max(1,round(w*ratio))
+    def resize(array, interpolation=cv2.INTER_NEAREST):
+        return cv2.resize(array,(width,height),interpolation=interpolation)
+    def bgr(array):
+        return cv2.cvtColor(array,cv2.COLOR_GRAY2BGR) if array.ndim==2 else (
+            cv2.cvtColor(array,cv2.COLOR_BGRA2BGR) if array.shape[2]==4 else array)
+    original=bgr(normalize_to_uint8(resize(original,cv2.INTER_AREA)))
+    x0,y0,x1,y1=raw['valid_region']
+    ph,pw=context['prepared_shape']
+    mapping=np.diag([width/w,height/h,1.])@np.linalg.inv(context['matrix'])@np.diag([pw/(x1-x0),ph/(y1-y0),1.])
+    def warp(array, interpolation):
+        return cv2.warpAffine(array[y0:y1,x0:x1],mapping[:2],(width,height),flags=interpolation)
+    reconstruction=np.moveaxis((np.clip(raw['reconstruction'],0,1)*255).astype(np.uint8),0,-1)
+    if reconstruction.shape[2]==1:
+        reconstruction=reconstruction[:,:,0]
+    else:
+        reconstruction=cv2.cvtColor(reconstruction,cv2.COLOR_RGB2BGR)
+    reconstruction=bgr(warp(reconstruction,cv2.INTER_LINEAR))
+    roi=warp(result['roi'].astype(np.uint8)*255,cv2.INTER_NEAREST)
+    error=render_ae_error_map(warp(result['error_filtered'],cv2.INTER_LINEAR),original,overlay=False,show_mask=False)
+    truth=application_reference_sample(request.get('reference'),image,(h,w),classes=request.get('defect_classes',[]),
+                                        background=request.get('background',0),ignore=request.get('ignore'))
+    target=None;difference=None
+    if truth is not None:
+        predicted=resize(read_index_mask(experiment_artifact(directory,row['mask'])))>0
+        valid=resize(truth['valid'].astype(np.uint8))>0
+        target=resize(truth['mask'].astype(np.uint8))>0
+        difference=np.zeros_like(original)
+        difference[predicted & target & valid]=(0,255,0)
+        difference[predicted & ~target & valid]=(0,0,255)
+        difference[~predicted & target & valid]=(255,0,0)
+        target=bgr(target.astype(np.uint8)*255)
+    return (original,reconstruction,bgr(roi),error,target,difference)

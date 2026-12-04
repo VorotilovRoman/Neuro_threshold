@@ -58,18 +58,25 @@ def application_config(values=None):
     from copy import deepcopy
     defaults=dict(roi='full',polarity='auto',roi_sigma=1.,roi_components='largest',fill_holes=True,
                   roi_erode=0,roi_morphology=[],metric='mae',sigma=0.,threshold_mode='percentile',
-                  percentile=99.,absolute_threshold=.1,min_area=1.,max_area=0.,units='model',
+                  percentile=99.,absolute_threshold=.1,mad_coefficient=4.,median_size=0,
+                  min_area=1.,max_area=0.,units='model',min_mean_error=0.,min_peak_error=0.,
+                  min_circularity=0.,max_eccentricity=0.,min_solidity=0.,max_aspect_ratio=0.,
+                  min_border_distance=0.,min_contrast=0.,
                   connectivity=8,morphology=[],merge=False,image_rule='candidates',image_threshold=.1,
                   output_mode='segment',class_id=0)
     values=values or {}
     if not isinstance(values,dict) or values.keys()-defaults.keys():raise ValueError('Неизвестные параметры применения AE/VAE.')
     cfg=deepcopy(dict(defaults,**values))
     choices=dict(roi=('full','mask','yolo','otsu_input','otsu_reconstruction'),polarity=('auto','dark','bright'),
-                 roi_components=('largest','all'),metric=('mae','mse'),threshold_mode=('percentile','absolute','calibrated'),
+                 roi_components=('largest','all'),metric=('mae','mse','positive','negative','ssim'),threshold_mode=('percentile','absolute','calibrated','mad','hybrid'),
                  units=('model','source','percent'),image_rule=('candidates','mean','max','area'),output_mode=('detect','obb','segment'))
     for key,options in choices.items():
         if cfg[key] not in options:raise ValueError(f'{key}: {options}')
-    for key in ('roi_sigma','sigma','absolute_threshold','min_area','max_area','image_threshold'):_number(cfg[key],key)
+    for key in ('roi_sigma','sigma','absolute_threshold','min_area','max_area','image_threshold','mad_coefficient','min_mean_error','min_peak_error','min_border_distance','min_contrast','max_aspect_ratio'):_number(cfg[key],key)
+    if type(cfg['median_size']) is not int or cfg['median_size'] not in (0,3,5):
+        raise ValueError('Медианный фильтр: 0, 3 или 5 px.')
+    for key in ('min_circularity','max_eccentricity','min_solidity'):
+        _number(cfg[key],key,0,1)
     _number(cfg['percentile'],'percentile',0,100)
     if not 0<cfg['percentile']<100:raise ValueError('Перцентиль должен быть между 0 и 100.')
     if cfg['max_area'] and cfg['max_area']<cfg['min_area']:raise ValueError('Максимальная площадь меньше минимальной.')
@@ -392,3 +399,23 @@ def training_request(values):
     if result['resume'] and result['initial_weights']:
         raise ValueError('Выберите либо продолжение last.pt, либо начальные веса нового запуска.')
     return result
+
+
+def application_preset(parameters, name, *, description='', provenance=None):
+    """Portable postprocessing settings. Provenance uses content IDs."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError('Укажите имя пресета.')
+    result = dict(schema='ae-application-preset-v1', name=name.strip(),
+                  description=str(description), parameters=application_config(parameters))
+    if provenance is not None:
+        result['provenance'] = dict(provenance)
+    return result
+
+
+def read_application_preset(path):
+    from utils_new.import_export.json_objects import read_json_object
+    data = read_json_object(path)
+    if data.get('schema') != 'ae-application-preset-v1' or not isinstance(data.get('parameters'), dict):
+        raise ValueError('Ожидается JSON пресета применения AE/VAE версии 1.')
+    return application_preset(data['parameters'], data.get('name'), description=data.get('description', ''),
+                              provenance=data.get('provenance'))

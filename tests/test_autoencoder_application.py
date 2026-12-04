@@ -80,6 +80,103 @@ class AEApplicationContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Группа копий'):self.run_case(request,'leak')
         request.pop('duplicate_groups');Path(self.images[2]).write_bytes(Path(self.images[0]).read_bytes())
         with self.assertRaisesRegex(ValueError,'Точные копии'):self.run_case(request,'exact')
+    def test_train_refine_val_freezes_test_and_reuses_reconstruction(self):
+        import csv
+        from utils_new.configuration.autoencoder import read_application_preset
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[3,2,2],
+                             splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+                             search_space=dict(absolute_threshold=[.1,.2,.9],min_area=[1,5]))
+        seen=[]
+        result=self.run_case(request,'three',on_record=lambda row:seen.append(row['split']))
+        summary=result['summary']
+        self.assertEqual(summary['status'],'completed')
+        self.assertEqual(summary['validation'],'train/val/test')
+        self.assertEqual(seen,list(sorted(seen,key=('train','val','test').index)))
+        self.assertEqual(self.network.calls,4)
+        train=[row for row in result['records'] if row['split']=='train']
+        self.assertEqual(len(train),10)
+        self.assertTrue(all('mask' not in row for row in train))
+        val=[row for row in summary['groups'] if row['split']=='val']
+        self.assertEqual(len(val),2)
+        winner=summary['winners'][str(self.model)]
+        test=[row for row in summary['groups'] if row['split']=='test']
+        self.assertEqual(len(test),1)
+        self.assertIsNone(test[0]['quality'])
+        self.assertEqual(test[0]['parameters'],winner['parameters'])
+        preset=read_application_preset(Path(result['root'])/winner['preset'])
+        self.assertEqual(preset['parameters'],winner['parameters'])
+        self.assertEqual(len(preset['provenance']['model_sha256']),64)
+        with (Path(result['root'])/'results.csv').open(encoding='utf-8-sig') as stream:
+            rows=list(csv.DictReader(stream))
+        self.assertTrue(all(row['object_tp']!='' for row in rows))
+        self.assertTrue((Path(result['root'])/'report.html').is_file())
+        self.run_case(request,'three',resume=True)
+        self.assertEqual(self.network.calls,4)
+        # A test annotation change cannot affect shortlist or VAL selection.
+        (self.labels/'image3.txt').write_text('')
+        changed=self.run_case(request,'changed_test')['summary']
+        self.assertEqual(changed['winners'][str(self.model)]['id'],winner['id'])
+        (self.labels/'image3.txt').unlink()
+        missing=self.run_case(request,'missing_test')['summary']
+        self.assertEqual(missing['winners'][str(self.model)]['id'],winner['id'])
+        self.assertEqual(missing['status'],'completed_with_errors')
+
+    def test_fixed_test_control_and_saved_comparison_keep_val_selection(self):
+        from utils_new.import_export.autoencoder import comparison_arrays
+        request=self.request(optimize=True,fixed_control=True,search_depth='custom',custom_budget=[2,1,2],
+                             splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+                             search_space=dict(absolute_threshold=[.1,.9]))
+        stop=threading.Event()
+        partial=self.run_case(request,'control',cancel=stop,on_record=lambda row:stop.set())
+        self.assertEqual(partial['summary']['status'],'cancelled')
+        result=self.run_case(request,'control',resume=True)
+        self.assertEqual(result['summary']['status'],'completed')
+        self.assertEqual(self.network.calls,5)  # Pending recipes on one image plus the resumed phases.
+        test=[row for row in result['records'] if row['split']=='test']
+        control=[row for row in result['records'] if row['split']=='test_fixed']
+        self.assertEqual(len(test),1)
+        self.assertEqual(len(control),1)
+        from utils_new.configuration.autoencoder import application_config
+        self.assertEqual(control[0]['parameters'],application_config(PARAM))
+        self.assertEqual(result['summary']['selected_model'],str(self.model))
+        views=comparison_arrays(result['root'],result['request'],test[0],0)
+        self.assertEqual(len(views),6)
+        self.assertTrue(all(view.shape==(24,40,3) for view in views))
+
+    def test_preflight_rejects_missing_train_and_defect_roi(self):
+        request=self.request(optimize=True,splits={path:[('train','train','val','test')[i]]
+                                                     for i,path in enumerate(self.images)})
+        (self.labels/'image0.txt').unlink()
+        with self.assertRaisesRegex(ValueError,'Указанный файл|Разметка|image0'):
+            self.run_case(request,'missing_train')
+        request['roi_reference']=self.reference
+        with self.assertRaisesRegex(ValueError,'независимые'):
+            self.run_case(request,'leaking_roi')
+
+    def test_residuals_mad_hybrid_and_filtering(self):
+        from utils_new.autoencoders.application import prepare_application,analyze_reconstruction,residual_map
+        image=np.zeros((32,32),np.uint8)
+        _,context=prepare_application(image)
+        source=np.full((1,32,32),.5,np.float32);recon=source.copy()
+        recon[:,8:12,8:12]=.1;recon[:,20:24,20:24]=.9
+        raw=dict(input=source,reconstruction=recon,valid_region=(0,0,32,32),
+                 error=np.abs(source-recon)[0],error_squared=((source-recon)**2)[0])
+        for metric,expected in (('positive',(9,9)),('negative',(21,21))):
+            result=analyze_reconstruction(raw,context,dict(metric=metric,threshold_mode='mad'))
+            self.assertTrue(result['candidates'][expected])
+            self.assertEqual(int(result['candidates'].sum()),16)
+        result=analyze_reconstruction(raw,context,dict(metric='positive',threshold_mode='hybrid',absolute_threshold=.41))
+        self.assertFalse(result['candidates'].any())
+        result=analyze_reconstruction(raw,context,dict(metric='positive',threshold_mode='absolute',absolute_threshold=.1,min_area=17))
+        self.assertFalse(result['candidates'].any())
+        self.assertGreater(residual_map(raw,'ssim')[9,9],0)
+
+    def test_grid_budget_samples_entire_space_instead_of_prefix(self):
+        recipes=search_recipes(PARAM,dict(sigma=list(range(100)),min_area=list(range(1,101))),20,'grid',25)
+        self.assertEqual(len(recipes),20)
+        self.assertGreater(max(row['sigma'] for row in recipes),50)
+        self.assertEqual(recipes,search_recipes(PARAM,dict(sigma=list(range(100)),min_area=list(range(1,101))),20,'grid',25))
+
     def test_offline_and_exports_no_model_or_image_rewrite(self):
         self.run_case();before=[Path(p).read_bytes() for p in self.images];calls=self.network.calls
         result=reprocess_experiment(self.root/'run',self.root/'offline',dict(PARAM,absolute_threshold=.8))
@@ -227,7 +324,12 @@ app=QApplication([]);messages=[]
 QMessageBox.warning=lambda *a:messages.append(str(a[2])) or QMessageBox.Ok
 QMessageBox.critical=lambda *a:messages.append(str(a[2])) or QMessageBox.Ok
 w=YoloInspectWindow();c=w.ae_application
-assert c.tabs.count()==6 and c.mode.currentData()=='images'
+assert c.tabs.count()==7 and c.mode.currentData()=='images'
+assert c.tabs.tabText(6)=='Автооптимизация'
+morph=[dict(operation='open',kernel_px=3,shape='Ellipse',iterations=2),dict(operation='open',kernel_px=5,shape='Cross',iterations=1)]
+c.apply_parameters(dict(morphology=morph,roi_morphology=list(reversed(morph)),absolute_threshold=.000123456789))
+assert c.parameters()['morphology']==morph and c.parameters()['roi_morphology']==list(reversed(morph))
+assert c.parameters()['absolute_threshold']==.000123456789
 c.apply_parameters(dict(sigma=1.5,absolute_threshold=.123));settings=w.preset_manager.get_current_settings();c.restore_settings(settings)
 assert c.parameters()['sigma']==1.5
 class Zero(torch.nn.Module):
