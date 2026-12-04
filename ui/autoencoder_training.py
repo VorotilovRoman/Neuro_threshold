@@ -10,7 +10,7 @@ from path_setup import get_project_root
 from ui import dataset_source as sources
 from ui.DL_train_settings_base import BaseTrainWidget
 from ui.segmentation.jobs import BackgroundTask
-from utils_new.configuration.autoencoder import AE_PROFILES, ARCHITECTURES, TrainConfig, training_request
+from utils_new.configuration.autoencoder import AE_PROFILES, ARCHITECTURES, TrainConfig, training_request, recommend_training_config
 from utils_new.import_export.json_objects import read_json_object, write_json_atomic
 
 
@@ -20,6 +20,8 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self._running = self._applying = False
         self._source_job = self._checkpoint_job = None
         self._checkpoint_error = ''
+        self._source_inventory = None
+        self._recommend_pending = False
         self.options = QWidget()
         layout = QVBoxLayout(self.options)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -67,6 +69,19 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.source_info = self._hint(forms['data'],
             'Маски объектов/TXT не нужны и не читаются. Для калибровки нужны только нормальные снимки. '
             'YAML: train, val, необязательные calibration и test. Без val выделяется доля train по seed.')
+        self.recommend_count = QSpinBox()
+        self.recommend_count.setRange(0, 2147483647)
+        self.recommend_count.setSpecialValueText('По источнику')
+        self.recommend_count.setToolTip('Число train-снимков, не включая val/test. 0 — определить по проверенному источнику; без val число предварительное, до группировки точных копий.')
+        forms['data'].addRow('Размер train для рекомендаций:', self.recommend_count)
+        self.recommend_augmentation = QComboBox()
+        for title, value in [('Нет (точная реконструкция)', 'none'), ('Сдвиг ≤2%, без изменения яркости', 'conservative'),
+                             ('Повороты ±15° и отражения допустимы', 'rotation_invariant')]:
+            self.recommend_augmentation.addItem(title, value)
+        forms['data'].addRow('Допустимые аугментации:', self.recommend_augmentation)
+        self.recommend_apply = QPushButton('Рекомендовать параметры по размеру train')
+        forms['data'].addRow(self.recommend_apply)
+        self.recommend_info = self._hint(forms['data'], 'Применяется только по кнопке. До 500 / 500–4999 / от 5000 train-снимков; архитектура, потери и калибровка сохраняются. После применения проверьте все страницы.')
         self.initial_weights = self._path(forms['data'], 'Начальные веса:', lambda: self._choose_checkpoint(False))
         self.resume = self._path(forms['data'], 'Продолжить last.pt:', lambda: self._choose_checkpoint(True))
         self.checkpoint_info = self._hint(forms['data'], 'Начальные веса: новый запуск, новые оптимизатор и пороги. '
@@ -151,6 +166,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.import_config.clicked.connect(self._import_config)
         self.export_config.clicked.connect(self._export_config)
         self.check_source.clicked.connect(self._check_source)
+        self.recommend_apply.clicked.connect(self._recommend_parameters)
         self.source.textChanged.connect(self._source_changed)
         self.resume.textChanged.connect(self._resume_state)
         for resume, field in ((True,self.resume),(False,self.initial_weights)):
@@ -311,8 +327,32 @@ class AutoencoderTrainWidget(BaseTrainWidget):
             'Обычная предобработка Pillow; тот же режим сохраняется для применения модели.')
 
     def _load_profile(self):
-        try: self.apply_config(read_json_object(Path(get_project_root())/'settings/autoencoders'/(self.profile.currentText()+'.json')))
+        try:
+            self.apply_config(read_json_object(Path(get_project_root())/'settings/autoencoders'/(self.profile.currentText()+'.json')))
+            self.recommend_augmentation.setCurrentIndex(0 if self.profile.currentText()=='bga_conv_ae_128' else 1)
+            self.recommend_info.setText('Загружен исходный профиль. Рекомендации по размеру train применяются отдельной кнопкой; параметры можно изменить вручную.')
         except (OSError,ValueError) as error: QMessageBox.warning(self,'Профиль AE/VAE',str(error))
+
+    def _recommend_parameters(self):
+        if self._running or self.resume.text().strip():return
+        try:
+            cfg = self.config(); count = self.recommend_count.value(); estimated = False
+            if not count:
+                if self._source_inventory is None:
+                    self._recommend_pending = True
+                    self._check_source()
+                    return
+                count = len(self._source_inventory['splits']['train'])
+                if self._source_inventory['auto_split']:
+                    fraction = recommend_training_config(cfg, count)['config']['val_split']
+                    count = max(1, count-max(1, round(count*fraction)))
+                    estimated = True
+            result = recommend_training_config(cfg, count, augmentation=self.recommend_augmentation.currentData())
+            self.apply_config(result['config'])
+            self.recommend_info.setText(f"Train: {count}; режим: {result['tier']}"+
+                (' (предварительно, до проверки копий)' if estimated else '')+'. '+ ' '.join(result['notes']))
+        except (OSError,ValueError) as error:
+            QMessageBox.warning(self, 'Рекомендации AE/VAE', str(error))
 
     def _import_config(self):
         path,_=sources.get_open_file(self,'ae_training_config')
@@ -342,6 +382,9 @@ class AutoencoderTrainWidget(BaseTrainWidget):
 
     def _source_changed(self):
         if self._source_job: self._source_job.close();self._source_job=None
+        self._source_inventory = None
+        self._recommend_pending = False
+        self.recommend_count.setValue(0)
         self.source_info.setText('Нажмите «Проверить источники снимков». Разметка не используется; калибровка требует нормальных снимков.')
 
     def _check_source(self):
@@ -354,12 +397,18 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         job=self._source_job=BackgroundTask(compute)
         def accepted(data):
             if self._source_job is not job or self.source.text().strip()!=path:return
+            self._source_inventory = data
             counts='; '.join(f'{key}: {len(value)}' for key,value in data['splits'].items())
             self.source_info.setText(counts+('; val будет выделен из train' if data['auto_split'] else '')+
                                      '. Маски объектов не читаются. Для калибровки нужны нормальные снимки.')
+            if self._recommend_pending:
+                self._recommend_pending = False
+                self._recommend_parameters()
         job.result_ready.connect(accepted)
         def failed(text):
-            if self._source_job is job:self.source_info.setText('Ошибка источника: '+text)
+            if self._source_job is job:
+                self._recommend_pending = False
+                self.source_info.setText('Ошибка источника: '+text)
         job.failed.connect(failed)
         from ui.operation_progress import track_task
         track_task(self, job, 'Проверка источников AE/VAE' if job is self._source_job else 'Чтение checkpoint AE/VAE')
@@ -379,6 +428,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         locked=bool(self.resume.text().strip())
         for index in range(1,self.pages.count()):self.pages.widget(index).setEnabled(not locked)
         for widget in (self.profile,self.apply_profile,self.import_config):widget.setEnabled(not locked)
+        for widget in (self.recommend_count,self.recommend_augmentation,self.recommend_apply):widget.setEnabled(not locked)
         if not locked:
             self._checkpoint_error=''
             self._capabilities()

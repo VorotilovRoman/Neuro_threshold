@@ -78,6 +78,18 @@ def _batch(item, device):
     )
 
 
+def _batches(loader, cancel):
+    """Check cancellation before creating/advancing an expensive DataLoader."""
+    checkpoint(cancel)
+    iterator = iter(loader)
+    while True:
+        checkpoint(cancel)
+        try:item = next(iterator)
+        except StopIteration:return
+        checkpoint(cancel)
+        yield item
+
+
 def _check_gradient(model, max_norm):
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm)
     if not torch.isfinite(norm):
@@ -96,14 +108,18 @@ def train_epoch(
     opt_d=None,
     use_gan=False,
     cancel=None,
+    on_batch=lambda done, total: None,
 ):
+    checkpoint(cancel)
     model.train()
     if discriminator is not None:
         discriminator.train()
     totals = dict(loss=0.0, recon=0.0, kl=0.0, adv=0.0, discriminator=0.0)
     count = 0
     cfg = criterion.config
-    for item in loader:
+    on_batch(0, len(loader))
+    done = 0
+    for item in _batches(loader, cancel):
         checkpoint(cancel)
         inputs, target, valid = _batch(item, device)
         optimizer.zero_grad(set_to_none=True)
@@ -145,17 +161,22 @@ def train_epoch(
         count += size
         for name, value in zip(totals, (loss, recon, kl, adv, d_value)):
             totals[name] += float(value.detach()) * size
+        done += 1
+        on_batch(done, len(loader))
     if not count:
         raise ValueError("Обучающая выборка пуста.")
     return {key: value / count for key, value in totals.items()}
 
 
 @torch.inference_mode()
-def evaluate(model, loader, criterion, device, *, cancel=None):
+def evaluate(model, loader, criterion, device, *, cancel=None, on_batch=lambda done, total: None):
+    checkpoint(cancel)
     model.eval()
     model.deterministic_eval = criterion.config.model["vae_use_mean"]
     total, count = 0.0, 0
-    for item in loader:
+    on_batch(0, len(loader))
+    done = 0
+    for item in _batches(loader, cancel):
         checkpoint(cancel)
         inputs, target, valid = _batch(item, device)
         reconstruction, extra = (model.forward_masked(inputs,mask=model.validation_mask(inputs,valid),valid=valid)
@@ -174,6 +195,8 @@ def evaluate(model, loader, criterion, device, *, cancel=None):
         size = inputs.shape[0]
         count += size
         total += float(loss) * size
+        done += 1
+        on_batch(done, len(loader))
     if not count:
         raise ValueError("Валидационная выборка пуста.")
     return total / count
@@ -193,7 +216,7 @@ def calibrate(model, loader, config, device, *, cancel=None):
     pixels = np.empty(0, dtype=np.float32)
     priorities = np.empty(0)
     total_pixels = 0
-    for item in loader:
+    for item in _batches(loader, cancel):
         checkpoint(cancel)
         inputs, target, valid = _batch(item, device)
         reconstruction = model(inputs)[0]
@@ -241,7 +264,7 @@ def anomaly_metrics(model, loader, calibration, device, *, cancel=None):
     """Holdout diagnostics under the declared normal-only data assumption."""
     model.eval()
     scores, rejected, pixels, pixel_rejected = [], 0, 0, 0
-    for item in loader:
+    for item in _batches(loader, cancel):
         checkpoint(cancel)
         inputs, target, valid = _batch(item, device)
         reconstruction = model(inputs)[0]
@@ -276,6 +299,9 @@ def run_training(
     initial_weights=None,
 ):
     """Each last.pt is a complete epoch. Interrupted partial epochs never replace it."""
+    from utils_new.configuration.autoencoder import TrainConfig
+    config = TrainConfig.from_dict(config.to_dict())
+    checkpoint(cancel)
     output = Path(output_dir).resolve()
     if resume and initial_weights:
         raise ValueError('Нельзя одновременно выбрать resume и начальные веса.')
@@ -335,6 +361,8 @@ def run_training(
                      annotation_policy='ignored; all selected images assumed normal' if config.calibrate_thresholds
                      else 'ignored; normality not assumed; no anomaly calibration')
     data_info.update(calibration_enabled=config.calibrate_thresholds,
+                     batch_requested=config.batch_size, batch_effective=min(config.batch_size, len(train_paths)),
+                     optimizer='AdamW', scheduler='CosineAnnealingLR', precision='float32', num_workers=config.num_workers,
                      validation_objective='masked_pixel_mse' if config.model['arch'] in ('mae','fcmae') else 'reconstruction_plus_beta_kl')
     write_json_atomic(
         output / "args.json",
@@ -380,6 +408,8 @@ def run_training(
                           if calibration_paths else val_loader)
     test_loader = (DataLoader(AutoencoderDataset(test_paths, config, edge_cache=cache),
                              shuffle=False, generator=val_generator, **arguments) if test_paths else None)
+    checkpoint(cancel)
+    progress(dict(event='stage', stage='Создание модели AE/VAE и размещение на '+str(torch_device)))
     model = build_ae_model_from_cfg(config.model).to(torch_device)
     if initial_weights:
         initial = read_checkpoint(initial_weights)
@@ -447,6 +477,8 @@ def run_training(
             device=str(device),
             start_epoch=start,
             calibration=len(calibration_paths), test=len(test_paths), output=str(output),
+            batch_requested=config.batch_size, batch_effective=arguments['batch_size'],
+            optimizer='AdamW', scheduler='CosineAnnealingLR', precision='float32',
         )
     )
     try:
@@ -455,6 +487,10 @@ def run_training(
             if stale >= config.patience:
                 break
             beta = beta_at(epoch, config.beta_vae_warmup_epochs, config.beta_vae_target)
+            epoch_lr = optimizer.param_groups[0]['lr']
+            def batch_progress(phase, done, total):
+                progress(dict(event='batch', phase=phase, epoch=epoch, epochs=config.epochs, done=done, total=total))
+            progress(dict(event='stage', stage=f'Эпоха {epoch}/{config.epochs}: обучение AE/VAE'))
             stats = train_epoch(
                 model,
                 train_loader,
@@ -466,9 +502,12 @@ def run_training(
                 opt_d=opt_d,
                 use_gan=config.use_gan and epoch >= config.gan_start_epoch,
                 cancel=cancel,
+                on_batch=lambda done, total: batch_progress('train', done, total),
             )
+            progress(dict(event='stage', stage=f'Эпоха {epoch}/{config.epochs}: валидация AE/VAE'))
             val_loss = evaluate(
-                model, val_loader, criterion, torch_device, cancel=cancel
+                model, val_loader, criterion, torch_device, cancel=cancel,
+                on_batch=lambda done, total: batch_progress('val', done, total),
             )
             scheduler.step()
             history.append(
@@ -481,7 +520,7 @@ def run_training(
                     beta=beta,
                     adversarial=stats["adv"],
                     discriminator=stats["discriminator"],
-                    lr=optimizer.param_groups[0]["lr"],
+                    lr=epoch_lr,
                 )
             )
             if val_loss < best_loss:

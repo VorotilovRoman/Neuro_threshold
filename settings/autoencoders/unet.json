@@ -24,7 +24,8 @@
     "edge_lo": 0.1,
     "edge_hi": 0.35,
     "logvar_min": -10.0,
-    "logvar_max": 10.0
+    "logvar_max": 10.0,
+    "skip_mode": "full"
   },
   "epochs": 150,
   "batch_size": 16,
@@ -61,5 +62,6 @@
   "grad_clip": 5.0,
   "image_percentile": 99.0,
   "pixel_percentile": 99.5,
-  "calibration_pixels": 1000000
+  "calibration_pixels": 1000000,
+  "calibrate_thresholds": true
 }

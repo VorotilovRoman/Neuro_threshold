@@ -10,6 +10,49 @@ AE_PROFILES = ('bga_conv_ae_128', 'conv_bn_baseline', 'conv_bn', 'conv_gn', 'une
                'residual_ae', 'residual_vae', 'convnext_v2_ae', 'convnext_v2_vae', 'mae_vit_compact', 'fcmae_convnextv2')
 
 
+def recommend_training_config(values, train_count, *, augmentation='conservative'):
+    """Explicit starting recipe, based on train only; never alter the architecture.
+
+    Dataset size cannot establish normality, invariance or available GPU memory.
+    Keep those choices explicit, and preserve the model/loss/calibration contract.
+    """
+    _integer(train_count, 'train_count')
+    if augmentation not in ('none', 'conservative', 'rotation_invariant'):
+        raise ValueError('Аугментации: none, conservative или rotation_invariant.')
+    cfg = TrainConfig.from_dict(values).to_dict()
+    model = cfg['model']; masked = model['arch'] in ('mae', 'fcmae')
+    tier = 'small' if train_count < 500 else 'medium' if train_count < 5000 else 'large'
+    epochs, patience, batch = {'small': (200, 30, 8), 'medium': (120, 25, 16),
+                               'large': (80, 15, 32)}[tier]
+    if masked:epochs = {'small': 300, 'medium': 200, 'large': 150}[tier]
+    # A conservative FP32 starting bound, not AutoBatch or a VRAM guarantee.
+    budget = (4 if masked else 8 if model['arch']=='convnext_v2' else 16)*256*256
+    batch = min(batch, train_count, max(1, budget//(model['img_h']*model['img_w'])))
+    lr = .00015 if masked else .0003
+    cfg.update(epochs=epochs, patience=patience, batch_size=batch, lr=lr,
+               min_lr=.000001 if masked else .00001, weight_decay=.05 if masked else .0001,
+               val_split=.2, seed=42, num_workers=0, grad_clip=5.,
+               augmentation=augmentation!='none', translate=.02 if augmentation!='none' else 0.,
+               degrees=15. if augmentation=='rotation_invariant' else 0.,
+               hflip=augmentation=='rotation_invariant', vflip=augmentation=='rotation_invariant',
+               brightness=0., contrast=0., noise_std=0.,
+               beta_vae_warmup_epochs=min(20, epochs//5) if cfg['beta_vae_target'] else 0)
+    if cfg['use_gan']:cfg['gan_start_epoch']=epochs//2
+    cfg = TrainConfig.from_dict(cfg).to_dict()
+    notes = ['Стартовая рекомендация, а не найденный оптимум; выбирайте по независимой val.',
+             'AdamW + CosineAnnealing; FP32. Batch уточните по памяти устройства.',
+             'Архитектура, разрешение, потери и режим калибровки сохранены.',
+             'val_split применяется только при отсутствии val в YAML; test не участвует в подборе.',
+             'Яркость, контраст и шум выключены: они могут изменить признаки дефектов.']
+    if train_count < 20:notes.append('Очень мало train-снимков: метрики нестабильны, соберите больше независимых примеров.')
+    if augmentation=='rotation_invariant':notes.append('Повороты ±15° и отражения допустимы только при инвариантности задачи; геометрия входа и цели одинакова.')
+    if cfg['calibrate_thresholds']:notes.append('Калибровка требует только нормальных calibration/val; число снимков не подтверждает их нормальность.')
+    if cfg['use_gan']:notes.append('GAN сохранён по выбранному профилю; на малом наборе начните сравнение с отключённым GAN.')
+    if model['preprocessing_version']=='bga-percentile-pil-v1':
+        notes.append('Статья BGA: 312 нормальных снимков, 128×128 и MSE. Эти параметры оптимизации рекомендованы, а не опубликованы в статье.')
+    return dict(config=cfg, train_count=train_count, tier=tier, augmentation=augmentation, notes=notes)
+
+
 def application_config(values=None):
     """Versioned, model-independent postprocessing recipe (not training settings)."""
     from copy import deepcopy

@@ -61,5 +61,6 @@
   "grad_clip": 5.0,
   "image_percentile": 99.0,
   "pixel_percentile": 99.5,
-  "calibration_pixels": 1000000
+  "calibration_pixels": 1000000,
+  "calibrate_thresholds": true
 }
