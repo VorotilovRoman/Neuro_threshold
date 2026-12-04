@@ -216,3 +216,11 @@ New-Item -ItemType Directory -Force tests/results/coverage | Out-Null
 ```powershell
 .\.venv\Scripts\python.exe tests\run_tests.py full --target test_auto_label_batch --target test_auto_label_integration --target test_unet_labeler --target test_sam_labeler --target test_sahi_workflow --target test_label_save_merge --target test_close_safety
 ```
+
+### Повторная проверка регрессий SAHI и панели прогресса
+
+Windows: 124 теста, 122 PASS / 2 FAIL (4 декабря 2026; все 10 новых тестов авторазметки PASS). Исправлены обработка глобальной CUDA-маски при SAHI и расчёт размеров общего прогресса; добавлены два регрессионных теста. Повторная приёмка ещё не подтверждена. Запуск одной строкой, без PowerShell backtick:
+
+```powershell
+.\.venv\Scripts\python.exe tests\run_tests.py full --target test_sahi_workflow --target test_operation_progress
+```

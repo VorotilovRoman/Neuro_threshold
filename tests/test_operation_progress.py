@@ -76,8 +76,8 @@ for width in (1280,1600,1920):
    QTest.qWait(30);view=toolbar.progress_view
    assert view.isVisible() and view.stop_button.isEnabled()
    anchor=getattr(toolbar,'progress_anchor',toolbar)
-   assert abs(view.mapToGlobal(view.rect().center()).x()-anchor.mapToGlobal(anchor.rect().center()).x())<=1
-   assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight()))
+   assert abs(view.mapToGlobal(view.rect().center()).x()-anchor.mapToGlobal(anchor.rect().center()).x())<=1,(type(owner).__name__,width,toolbar.width(),view.geometry().getRect(),anchor.width())
+   assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight())), (type(owner).__name__, width, toolbar.rect().getRect(), view.geometry().getRect(), view.mapTo(toolbar,view.rect().bottomRight()), view.parentWidget().objectName())
    assert all(bar.objectName()=='activeOperationProgress' for bar in owner.findChildren(QProgressBar) if bar.isVisible())
    for button in toolbar.findChildren(QAbstractButton):
     if button.isVisible() and button.property('fileActionRole'):
@@ -104,6 +104,27 @@ for family in range(training.file_controls.count()):
  assert training.file_controls.currentWidget().progress_view.isVisible()
  assert training.file_controls.currentWidget().progress_view.bar.isVisible()
 hub.finish(token);close(window)
+''')
+
+    def test_narrow_header_progress_stays_inside_and_restores_idle_height(self):
+        self.gui('''
+root=QWidget();layout=QVBoxLayout(root);toolbar=DataControlsWidget(navigation=True);layout.addWidget(toolbar)
+toolbar.setMinimumWidth(440);root.resize(500,240);root.show();QTest.qWait(30)
+idle=toolbar.height()
+hub=toolbar.operations;token=hub.begin('Проверка',lambda:None);hub.update(token,1,3)
+QTest.qWait(50);view=toolbar.progress_view
+assert view.isVisible() and view.stop_button.isEnabled()
+assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().topLeft()))
+assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight()))
+assert abs(view.mapToGlobal(view.rect().center()).x()-toolbar.mapToGlobal(toolbar.rect().center()).x())<=1
+for button in toolbar.findChildren(QAbstractButton):
+ if button.isVisible() and button.property('fileActionRole'):
+  a=button.rect();a.moveTopLeft(button.mapTo(toolbar,button.rect().topLeft()))
+  b=view.rect();b.moveTopLeft(view.mapTo(toolbar,view.rect().topLeft()))
+  assert not a.intersects(b)
+hub.finish(token);QTest.qWait(30)
+assert view.isHidden() and toolbar.height()<=idle+1
+close(root)
 ''')
 
     def test_real_workers_keep_other_jobs_alive_and_shutdown_ignores_late_signals(self):

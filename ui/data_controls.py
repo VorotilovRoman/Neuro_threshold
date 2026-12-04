@@ -154,8 +154,11 @@ class DataControlsWidget(DatasetSourceWidget):
         self.progress_row = QWidget(self)
         self.progress_row_layout = QHBoxLayout(self.progress_row)
         self.progress_row_layout.setContentsMargins(0, 0, 0, 0)
-        self.progress_row_layout.addStretch()
-        self.progress_row_layout.addStretch()
+        self.progress_row_layout.setSpacing(0)
+        self.progress_row.setFixedHeight(self.progress_view.height())
+        self._progress_left = QSpacerItem(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
+        self.progress_row_layout.addItem(self._progress_left)
+        self.progress_row_layout.addStretch(1)
         self.progress_row.hide()
         self._layout.insertWidget(1, self.progress_row)
         self._progress_layout_pending = False
@@ -183,6 +186,42 @@ class DataControlsWidget(DatasetSourceWidget):
                 self.header_layout.setStretch(index, int(expanding))
                 break
 
+    def _layout_progress_row(self, view, left):
+        self._set_progress_gap(False)
+        self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
+        self._bar.setMaximumWidth(16777215)
+        if view.parentWidget() is not self.progress_row:
+            self.progress_row_layout.insertWidget(1, view)
+        self._progress_left.changeSize(left, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
+        self.progress_row.show()
+        view.show()
+        self.progress_row_layout.invalidate()
+        self._refresh_progress_geometry()
+
+    def _refresh_progress_geometry(self):
+        # Re-evaluate the real outer layout, not just its header. On Windows
+        # the header and fallback row can otherwise retain the old idle height.
+        self.header_layout.invalidate()
+        self._layout.invalidate()
+        self.updateGeometry()
+        parent = self.parentWidget()
+        # The task toolbar can be inside a QStackedWidget and its switcher.
+        # Activate ancestors from outside in so the row actually gets space.
+        ancestors = []
+        while parent is not None:
+            if parent.layout() is not None:
+                ancestors.append(parent.layout())
+            if parent.isWindow():
+                break
+            parent = parent.parentWidget()
+        for layout in reversed(ancestors):
+            layout.activate()
+        self._layout.activate()
+        self.header_layout.activate()
+        if not self.progress_row.isHidden():
+            self.progress_row_layout.activate()
+
     def _position_progress(self):
         self._progress_layout_pending = False
         if self._disposed:
@@ -195,12 +234,12 @@ class DataControlsWidget(DatasetSourceWidget):
             self._set_progress_gap(False)
             self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
-            self.header_layout.invalidate()
+            self._refresh_progress_geometry()
             return
-        width = min(360, max(180, self.width() - 8))
+        width = min(360, max(1, self.width() - 8))
         anchor = getattr(self, 'progress_anchor', self)
         center = self.mapFromGlobal(anchor.mapToGlobal(anchor.rect().center())).x()
-        left = max(0, min(self.width() - width, center - width // 2))
+        left = max(0, min(self.width() - width, center - (width - 1) // 2))
         visible_right = [self.header_layout.itemAt(i).widget()
                          for i in range(self.header_layout.indexOf(self._bar) + 1, self.header_layout.count())]
         visible_right = [w for w in visible_right if w is not None and not w.isHidden()]
@@ -219,22 +258,29 @@ class DataControlsWidget(DatasetSourceWidget):
             self.progress_row.hide()
             if not self._bar.isHidden():
                 self._bar.setMaximumWidth(max(0, left - 4))
-            view.move(left, max(0, self.header_layout.geometry().center().y() - view.height() // 2))
-            view.show()
-            view.raise_()
-        else:
-            self._set_progress_gap(False)
-            self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
-            self._bar.setMaximumWidth(16777215)
-            if view.parentWidget() is not self.progress_row:
-                self.progress_row_layout.insertWidget(1, view)
-            self.progress_row_layout.setStretch(0, max(1, left))
-            self.progress_row_layout.setStretch(2, max(1, self.width() - width - left))
-            self.progress_row.show()
-            view.show()
-        self.header_layout.invalidate()
-        self.header_layout.activate()
+            self._refresh_progress_geometry()
+            header = self.header_layout.geometry()
+            y = header.center().y() - (view.height() - 1) // 2
+            # A floating overlay is legal only when the complete rectangle
+            # fits inside the actual header and toolbar after relayout.
+            view.move(left, y)
+            rect = view.geometry()
+            if header.contains(rect) and self.rect().contains(rect):
+                # Check the laid-out controls, not just their size hints.
+                covered = False
+                from PyQt5.QtWidgets import QAbstractButton
+                for button in self.findChildren(QAbstractButton):
+                    if button.isVisible() and button.property('fileActionRole'):
+                        bounds = button.rect()
+                        bounds.moveTopLeft(button.mapTo(self, button.rect().topLeft()))
+                        if rect.intersects(bounds):
+                            covered = True
+                            break
+                if not covered:
+                    view.show()
+                    view.raise_()
+                    return
+        self._layout_progress_row(view, left)
 
     def _manage_button(self, button, role):
         tag_file_action(button, role)

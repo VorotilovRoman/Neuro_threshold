@@ -118,6 +118,29 @@ class SlicedApplication(unittest.TestCase):
         agnostic=predict_yolo(model,self.image(),sahi=self.options(postprocess_class_agnostic=True),device='cpu')[0]
         self.assertEqual(len(agnostic.boxes),1)
 
+    def test_cuda_mask_is_preserved_on_success_failure_and_cancellation(self):
+        for previous in (None, '0', '2,3', '-1', ''):
+            for failure in (None, RuntimeError, CancelledError):
+                with self.subTest(previous=previous, failure=failure), patch.dict(os.environ):
+                    if previous is None:
+                        os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+                    else:
+                        os.environ['CUDA_VISIBLE_DEVICES'] = previous
+
+                    def third_party(*args, **kwargs):
+                        os.environ['CUDA_VISIBLE_DEVICES'] = '0'
+                        if failure:
+                            raise failure('test')
+                        return ['result']
+
+                    with patch('utils_new.dataset.sahi._predict_yolo_sliced', side_effect=third_party):
+                        if failure:
+                            with self.assertRaises(failure):
+                                predict_yolo(ColorBoxModel(), self.image(), sahi=self.options())
+                        else:
+                            self.assertEqual(predict_yolo(ColorBoxModel(), self.image(), sahi=self.options()), ['result'])
+                    self.assertEqual(os.environ.get('CUDA_VISIBLE_DEVICES'), previous)
+
     def test_disabled_sahi_is_native_and_does_not_need_sahi_import(self):
         model=ColorBoxModel()
         with patch.dict(sys.modules,{'sahi':None}):

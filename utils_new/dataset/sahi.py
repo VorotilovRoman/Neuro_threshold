@@ -2,6 +2,9 @@
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from pathlib import Path
+from contextlib import contextmanager
+from threading import RLock
+import os
 import json
 import math
 from time import monotonic
@@ -377,6 +380,30 @@ def validate_sahi_options(options):
     return values
 
 
+_SAHI_DEVICE_LOCK = RLock()
+
+
+@contextmanager
+def _preserve_cuda_visibility():
+    """Keep the caller's CUDA mask across lazy third-party imports and calls.
+
+    SAHI adapters use a torch.device instead of SAHI's environment-changing
+    selector. Some dependencies may still set CUDA_VISIBLE_DEVICES during
+    lazy import or model execution. Restore only that key, even on error.
+    The lock serializes our SAHI scopes; it does not isolate external code
+    in other threads from process-wide environment changes.
+    """
+    with _SAHI_DEVICE_LOCK:
+        previous = os.environ.get('CUDA_VISIBLE_DEVICES')
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+            elif os.environ.get('CUDA_VISIBLE_DEVICES') != previous:
+                os.environ['CUDA_VISIBLE_DEVICES'] = previous
+
+
 def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None, **kwargs):
     """Return native Ultralytics Results for both standard and sliced Detect.
 
@@ -386,6 +413,14 @@ def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None,
     """
     if sahi is None:
         return model(image, **kwargs)
+    if cancel():
+        raise CancelledError('Инференс SAHI отменён')
+    with _preserve_cuda_visibility():
+        return _predict_yolo_sliced(model, image, sahi=sahi, cancel=cancel,
+                                    progress=progress, **kwargs)
+
+
+def _predict_yolo_sliced(model, image, *, sahi, cancel, progress, **kwargs):
     if getattr(model,'task',None) != 'detect':
         raise ValueError('Этот режим SAHI предназначен для YOLO Detect (BBox). Для Segment/OBB/Pose/CLS выключите SAHI.')
     options = validate_sahi_options(sahi)
@@ -434,6 +469,11 @@ def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None,
 
 def predict_sahi(image_path, detection_model, **kwargs):
     """Use the same raw orientation and depth conversion as exported YOLO PNGs."""
+    with _preserve_cuda_visibility():
+        return _predict_sahi_image(image_path, detection_model, **kwargs)
+
+
+def _predict_sahi_image(image_path, detection_model, **kwargs):
     from sahi.predict import get_sliced_prediction
     from utils_new.images.processing import ImageStats
     image = read_image_with_fallback(image_path)
