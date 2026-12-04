@@ -100,6 +100,12 @@ class AEApplicationContracts(unittest.TestCase):
         train=[row for row in result['records'] if row['split']=='train']
         self.assertEqual(len(train),10)
         self.assertTrue(all('mask' not in row for row in train))
+        from utils_new.autoencoders.journal import RecordView
+        self.assertIsInstance(result['records'],RecordView)
+        self.assertTrue((Path(result['root'])/'records.sqlite3').is_file())
+        self.assertFalse((Path(result['root'])/'records.jsonl').exists())
+        self.assertEqual(len(read_experiment(result['root'])['records']),len(result['records']))
+        self.assertTrue(all('mask' not in row and 'maps' not in row for row in result['records'] if row['split']=='val'))
         val=[row for row in summary['groups'] if row['split']=='val']
         self.assertEqual(len(val),2)
         winner=summary['winners'][str(self.model)]
@@ -115,6 +121,7 @@ class AEApplicationContracts(unittest.TestCase):
         with (Path(result['root'])/'results.csv').open(encoding='utf-8-sig') as stream:
             rows=list(csv.DictReader(stream))
         self.assertTrue(all(row['object_tp']!='' for row in rows))
+        self.assertEqual({row['split'] for row in rows},{'test'})
         self.assertTrue((Path(result['root'])/'report.html').is_file())
         self.run_case(request,'three',resume=True)
         self.assertEqual(self.network.calls,4)
@@ -560,6 +567,25 @@ class AEApplicationContracts(unittest.TestCase):
             result=self.run_case(fixed,'fixed_failure')
         self.assertEqual(result['summary']['status'],'completed_with_errors')
         self.assertTrue(all(r['status']=='error' for r in result['records']))
+
+
+    def test_sqlite_journal_upsert_and_group_selection(self):
+        from utils_new.autoencoders.journal import RecordJournal,RecordView
+        path=self.root/'journal.sqlite3'
+        journal=RecordJournal(path)
+        base=dict(id='1',group='g',model='m',split='train',status='error',error='old')
+        try:
+            journal.append(base)
+            journal.append(dict(base,status='ok',error=''))
+            journal.append(dict(base,id='2',group='h',split='test'))
+            self.assertEqual(journal.completed_ids(),{'1'})
+            self.assertEqual(len(journal),2)
+            self.assertEqual([r['id'] for r in journal.select(group='g')],['1'])
+        finally:journal.close()
+        view=RecordView(path)
+        self.assertEqual(view[0]['status'],'ok')
+        self.assertEqual(view[-1]['id'],'2')
+        self.assertEqual([r['id'] for r in view.select(visible=True)],['2'])
 
 
 class AEApplicationGui(unittest.TestCase):

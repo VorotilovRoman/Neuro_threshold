@@ -772,7 +772,7 @@ class AutoencoderApplication:
             def compute(cancel,job):
                 if current_model is not None:current_model.to('cpu')
                 return run_experiment(request,destination,cancel=cancel,resume=resume,
-                    progress=lambda done,total:self._report_progress(job,done,total),on_record=lambda row:job.publish(job.row_ready,row) if row['split']!='train' or row['status']!='ok' else None,log=lambda text:job.publish(job.message,text))
+                    progress=lambda done,total:self._report_progress(job,done,total),on_record=lambda row:job.publish(job.row_ready,row) if row['split']!='train' or row['status']=='error' else None,log=lambda text:job.publish(job.message,text))
             self.active_root=str(Path(destination).resolve());self.active_request=deepcopy(request)
             self._launch(compute,'Автооптимизация AE/VAE' if request.get('optimize') else 'Пакет AE/VAE')
         except Exception as error:QMessageBox.warning(self.owner,'Эксперимент AE/VAE',str(error))
@@ -832,7 +832,10 @@ class AutoencoderApplication:
             control.addItem(model_display_name(path),path)
         control.setCurrentIndex(max(0,control.findData(current)));control.blockSignals(False)
         self._refresh_summary()
-        self.pending=[row for row in self.last['records'] if row['split']!='train' or row['status']!='ok']
+        from utils_new.autoencoders.journal import RecordView
+        records=self.last['records']
+        self.pending=list(records.select(visible=True)) if isinstance(records,RecordView) else [
+            row for row in records if row['split']!='train' or row['status']=='error']
         self.rows=[];self.cases.setRowCount(0);self._flush_rows()
 
     def _refresh_summary(self,*_):

@@ -18,15 +18,21 @@ def read_experiment(directory):
     root=Path(directory).resolve()
     request=json.loads((root/'request.json').read_text(encoding='utf-8'))
     if request.get('schema')!='ae-experiment-v1':raise ValueError('Неизвестная версия эксперимента AE/VAE.')
-    records=[]
-    journal=(root/'records.jsonl').read_text(encoding='utf-8') if (root/'records.jsonl').exists() else ''
-    lines=journal.splitlines()
-    for index,line in enumerate(lines):
-        try:records.append(json.loads(line))
-        except ValueError:
-            if index!=len(lines)-1 or journal.endswith('\n'):raise ValueError('Повреждён журнал эксперимента.')
+    from utils_new.autoencoders.journal import FILENAME,FORMAT,RecordView
+    if request.get('journal_format')==FORMAT:
+        if not (root/FILENAME).is_file():
+            raise ValueError('Отсутствует локальный журнал records.sqlite3; скопируйте полные результаты эксперимента.')
+        records=RecordView(root/FILENAME)
+    else:
+        records=[]
+        journal=(root/'records.jsonl').read_text(encoding='utf-8') if (root/'records.jsonl').exists() else ''
+        lines=journal.splitlines()
+        for index,line in enumerate(lines):
+            try:records.append(json.loads(line))
+            except ValueError:
+                if index!=len(lines)-1 or journal.endswith('\n'):raise ValueError('Повреждён журнал эксперимента.')
+        records=list({row['id']:row for row in records}.values())
     summary=json.loads((root/'summary.json').read_text(encoding='utf-8')) if (root/'summary.json').exists() else dict(status='partial')
-    records=list({row['id']:row for row in records}.values())
     return dict(root=str(root),request=request,records=records,summary=summary)
 
 

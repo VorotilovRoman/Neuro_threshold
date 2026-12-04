@@ -376,18 +376,36 @@ def _group_row(group):
 
 class ExperimentWriter:
     def __init__(self,root,request,resume=False):
+        from utils_new.autoencoders.journal import FILENAME,FORMAT,RecordJournal
         self.root=Path(root).resolve();self.records=[]
+        self.journal=None
+        use_sqlite=request.get('journal_format')==FORMAT
         if self.root.exists() and any(self.root.iterdir()):
             if not resume:raise ValueError('Выберите новую/пустую папку эксперимента.')
             previous=read_experiment(self.root)
             if previous['request']!=request:raise ValueError('Продолжение требует тот же запрос, модели, файлы и эталон.')
             self.records=previous['records']
         self.request_level=request.get('save_level','maps')
-        self._record_index={row['id']:index for index,row in enumerate(self.records)}
         self.root.mkdir(parents=True,exist_ok=True)
         write_json_atomic(self.root/'request.json',request)
-        # Repair a possible incomplete final journal line before appending.
-        write_text_atomic(self.root/'records.jsonl',''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in self.records))
+        if use_sqlite:
+            self.journal=RecordJournal(self.root/FILENAME)
+            self.records=self.journal
+        else:
+            self._record_index={row['id']:index for index,row in enumerate(self.records)}
+            # Repair a possible incomplete final journal line before appending.
+            write_text_atomic(self.root/'records.jsonl',''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in self.records))
+
+    def select(self,*,group=None,model=None,splits=None):
+        from utils_new.autoencoders.journal import RecordView
+        if isinstance(self.records,RecordView):
+            return self.records.select(group=group,model=model,splits=splits)
+        return (row for row in self.records if (group is None or row['group']==group)
+                and (model is None or row['model']==model) and (splits is None or row['split'] in splits))
+
+    def completed_ids(self):
+        if self.journal:return self.journal.completed_ids()
+        return {row['id'] for row in self.records if row['status'] in ('ok','rejected')}
 
     def append(self,row,mask,annotations,values=(),source_preview=None):
         from utils_new.annotations import ImageSize,from_legacy
@@ -433,10 +451,13 @@ class ExperimentWriter:
                             tiles.append(tile)
                         panel=np.vstack([np.hstack(tiles[:3]),np.hstack(tiles[3:])])
                         name=f'images/{identity}_{index}_panel.png';write_image(self.root/name,panel);row.setdefault('panels',[]).append(name)
-        with (self.root/'records.jsonl').open('a',encoding='utf-8') as stream:
-            stream.write(json.dumps(json_values(row),ensure_ascii=False)+'\n');stream.flush()
-        if identity in self._record_index:self.records[self._record_index[identity]]=row
-        else:self._record_index[identity]=len(self.records);self.records.append(row)
+        if self.journal is not None:
+            self.journal.append(json_values(row))
+        else:
+            with (self.root/'records.jsonl').open('a',encoding='utf-8') as stream:
+                stream.write(json.dumps(json_values(row),ensure_ascii=False)+'\n');stream.flush()
+            if identity in self._record_index:self.records[self._record_index[identity]]=row
+            else:self._record_index[identity]=len(self.records);self.records.append(row)
         return row
 
     def freeze_preset(self, model, winner, request):
@@ -462,6 +483,10 @@ class ExperimentWriter:
         winner['pipeline']=str((directory/'optimized_pipeline.json').relative_to(self.root))
 
     def finish(self,status,groups,request):
+        if self.journal is not None:
+            from utils_new.autoencoders.journal import RecordView
+            self.journal.close()
+            self.records=RecordView(self.journal.path);self.journal=None
         artifact_bytes=sum(path.stat().st_size for path in self.root.rglob('*') if path.is_file() and '.work' not in path.parts)
         winners=request.get('winners',{})
         split_groups={key:[row for row in groups if row['split']==key] for key in ('train','val','test','test_fixed','all')}
@@ -489,7 +514,9 @@ class ExperimentWriter:
                       'object_tp','object_fp','object_fn','evaluated_predictions','export_annotations','image_outcome','pixel_tp','pixel_fp','pixel_fn','pixel_tn',
                       'dice','iou','truth_void_percent',
                       'predicted_void_percent','truth_outside_roi']
-        _csv(self.root/'results.csv',case_columns,map(_case_row,self.records))
+        # TRAIN/VAL rankings are already represented in compact per-group tables.
+        rows=self.select(splits=('test','test_fixed')) if request.get('optimize') else self.records
+        _csv(self.root/'results.csv',case_columns,map(_case_row,rows))
         comparisons=list(map(_group_row,groups))
         if comparisons:
             columns=list(comparisons[0])
@@ -500,7 +527,7 @@ class ExperimentWriter:
                     _csv(directory/filename,columns,[row for row in comparisons if row['model']==model and row['split']==split])
                 write_json_atomic(directory/'test_metrics.json',json_values(
                     {group['split']:group['summary'] for group in groups if group['model']==model and group['split'] in ('test','test_fixed')}))
-                test_cases=[row for row in self.records if row['model']==model and row['split'] in ('test','test_fixed')]
+                test_cases=list(self.select(model=model,splits=('test','test_fixed')))
                 _csv(directory/'test_results.csv',case_columns,map(_case_row,test_cases))
                 object_rows=[dict(item,image=row['image'],split=row['split']) for row in test_cases
                              for item in row.get('evaluation',{}).get('objects',[])]
@@ -552,7 +579,8 @@ class ExperimentWriter:
         lines=['# Эксперимент AE/VAE','',info,'','| '+' | '.join(headings)+' |',
                '| '+' | '.join(['---']*len(headings))+' |']
         lines+=['| '+' | '.join(cell(value).replace('|','\\|').replace('\n',' ') for value in row)+' |' for row in rendered]
-        lines+=['','Параметры и числовые результаты: request.json, records.jsonl, summary.json, model_comparison.csv.']
+        journal_name='records.sqlite3' if request.get('journal_format')=='sqlite-v1' else 'records.jsonl'
+        lines+=['',f'Параметры и числовые результаты: request.json, {journal_name}, summary.json, model_comparison.csv.']
         write_text_atomic(self.root/'report.md','\n'.join(lines))
         table=''.join('<tr>'+''.join('<td>'+escape(cell(value))+'</td>' for value in row)+'</tr>' for row in rendered)
         write_text_atomic(self.root/'report.html','<!doctype html><meta charset="utf-8"><title>AE/VAE</title>'
@@ -571,7 +599,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     req=deepcopy(request)
     optimize=bool(req.get('optimize'))
     replay=bool(req.get('replay_pipeline'))
-    if optimize: req.update(tune=True, development=False)
+    if optimize: req.update(tune=True, development=False,journal_format='sqlite-v1')
     req['images']=list(dict.fromkeys(str(Path(p).resolve()) for p in req['images']))
     req['models']=[dict(entry,path=str(Path(entry['path']).resolve())) for entry in req['models']]
     for entry in req['models']:
@@ -659,21 +687,19 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         if replay:testing=list(validation)
     req=json_values(req)
     writer=ExperimentWriter(directory,req,resume);writer.request_level=req.get('save_level','maps')
-    done_ids={row['id'] for row in writer.records if row['status'] in ('ok','rejected')}
+    done_ids=writer.completed_ids()
     groups={};done=0;started=time.monotonic();status='completed'
-    winners={};model_issues={};independence={};records_by_group=defaultdict(dict)
-    for record in writer.records:records_by_group[record['group']][record['id']]=record
+    winners={};model_issues={};independence={}
     split_sizes=dict(train=len(training),val=len(validation),test=len(testing),test_fixed=len(testing),all=len(validation))
     first_split='test' if replay else 'train' if optimize else 'val' if req.get('tune') else 'all'
     def remember(row, mask=None, annotations=(), artifacts=(), source=None):
         saved=writer.append(row,mask,annotations,artifacts,source_preview=source)
-        records_by_group[row['group']][row['id']]=saved
         on_record(saved)
     def rank(items):
         return rank_summaries(items,req.get('objective','object_f1'),req.get('min_recall',0),
                               req.get('max_fpr',1),req.get('max_fp_per_image'))
     def summarize(model,split):
-        candidates=[dict(g,summary=summarize_cases(list(records_by_group[g['id']].values()),g['expected']))
+        candidates=[dict(g,summary=summarize_cases(list(writer.select(group=g['id'])),g['expected']))
                     for g in groups.values() if g['model']==model and g['split']==split]
         return [g for g in rank(candidates) if g['quality'] is not None]
     detector=None;detections_cache={};yolo_bytes=0;cache_limit=int(req.get('cache_mb',1024))*1024*1024
@@ -853,7 +879,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             def artifacts():
                                 for cache_path in values:
                                     check();yield analyzed(cache_path,parameters)
-                            if not optimize or split!='train':annotations=application_annotations(combined,parameters)
+                            if not optimize or split not in ('train','val'):annotations=application_annotations(combined,parameters)
                             score=max(scores,default=0);verdict=any(verdicts)
                             row.update(score=score,verdict=verdict,objects=len(annotations),crop_count=len(values),no_objects=not values,
                                        evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity'],
@@ -870,7 +896,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         except Exception as error:row.update(status='error',error=str(error))
                         row['seconds']=time.monotonic()-post_started
                         row['inference_seconds']=0. if failure else inference_seconds
-                        compact=optimize and split=='train'
+                        compact=optimize and split in ('train','val')
                         remember(row,None if compact else combined,annotations,
                                  artifacts() if not compact and callable(artifacts) and row['status']=='ok' else (),native)
                         if row['status'] in ('ok','rejected'):done_ids.add(identity)
@@ -921,7 +947,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     except Exception as error:status='failed';log(str(error));req['failure']=str(error)
     finally:
         for group in groups.values():
-            group['summary']=summarize_cases(list(records_by_group[group['id']].values()),group['expected'])
+            group['summary']=summarize_cases(list(writer.select(group=group['id'])),group['expected'])
         ranked=[]
         for split in ('train','val','test','test_fixed','all'):
             subset=[group for group in groups.values() if group['split']==split]
@@ -951,15 +977,16 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
     # A changed postprocessing recipe is not the original frozen pipeline.
     request.pop('replay_pipeline',None)
     request.pop('fixed_control',None)
+    request.pop('journal_format',None)
     writer=ExperimentWriter(destination,request);groups={};status='completed'
     unique={}
     for row in old['records']:
-        if old['request'].get('optimize') and row['split']=='train':continue
+        if old['request'].get('optimize') and row['split'] in ('train','val'):continue
         key=(row['model'],row['split'],row['image'])
         if key not in unique or row.get('maps'):unique[key]=row
     records=list(unique.values())
     for row in old['summary'].get('groups',[])+records:
-        if old['request'].get('optimize') and row['split']=='train':continue
+        if old['request'].get('optimize') and row['split'] in ('train','val'):continue
         model,split=row['model'],row['split']
         group=key_for([model,parameters,split])
         members=request.get('splits',{})
