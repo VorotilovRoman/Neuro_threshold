@@ -136,7 +136,11 @@ def load_embedding(path: str):
         return None
     if not values:
         return None
-    return np.asarray(values, dtype=np.float32)
+    vector=np.asarray(values,dtype=np.float32)
+    if not np.isfinite(vector).all() or not np.linalg.norm(vector):
+        print(f'[WARN] некорректный/нулевой эмбеддинг: {path}')
+        return None
+    return vector
 
 
 def find_image_for_embedding(emb_path: str):
@@ -171,7 +175,9 @@ def load_all_embeddings(folder: str, recursive: bool = False):
 def build_reducer(method: str, n_components: int, X: np.ndarray):
     """Обучает reducer. Для маленьких выборок корректирует n_components."""
     n_samples, n_features = X.shape
-    n_components = max(2, min(int(n_components), n_samples - 1, n_features))
+    if X.ndim!=2 or not np.isfinite(X).all() or not n_samples or not n_features:raise ValueError('Ожидается непустая конечная матрица эмбеддингов.')
+    if int(n_components)<1:raise ValueError('Число компонент должно быть положительным.')
+    n_components = max(1,min(int(n_components),n_samples-1,n_features))
 
     if method == "none":
         return None, None
@@ -180,6 +186,10 @@ def build_reducer(method: str, n_components: int, X: np.ndarray):
         red.fit(X)
         return red, "pca"
     if method == "umap":
+        if n_samples<=max(3,n_components+1):
+            red=PCA(n_components=n_components,random_state=42).fit(X)
+            print("[WARN] Для UMAP слишком мало векторов; использую PCA.")
+            return red,"pca"
         try:
             import umap
         except ImportError:
@@ -359,6 +369,9 @@ def save_state(out_dir, centroids, cluster_ids, reducer, reducer_kind,
     np.save(os.path.join(out_dir, "centroids.npy"), centroids)
     if reducer is not None:
         joblib.dump(reducer, os.path.join(out_dir, "reducer.joblib"))
+    else:
+        from pathlib import Path
+        Path(out_dir,"reducer.joblib").unlink(missing_ok=True)
 
     meta_full = dict(meta)
     meta_full["cluster_ids"] = cluster_ids
@@ -379,11 +392,15 @@ def save_state(out_dir, centroids, cluster_ids, reducer, reducer_kind,
 def load_state(model_dir):
     with open(os.path.join(model_dir, "model.json"), "r", encoding="utf-8") as fh:
         meta = json.load(fh)
-    centroids = np.load(os.path.join(model_dir, "centroids.npy"))
+    centroids = np.load(os.path.join(model_dir, "centroids.npy"),allow_pickle=False)
     reducer = None
     red_path = os.path.join(model_dir, "reducer.joblib")
-    if os.path.exists(red_path):
-        reducer = joblib.load(red_path)
+    declared=meta.get("reducer","legacy")
+    if declared not in (None,"none"):
+        if os.path.exists(red_path):reducer=joblib.load(red_path)
+        elif declared!="legacy":raise FileNotFoundError("Отсутствует reducer, указанный в model.json.")
+    if centroids.ndim!=2 or not np.isfinite(centroids).all():raise ValueError("Некорректные центроиды модели.")
+    if len(meta.get("cluster_ids",range(len(centroids))))!=len(centroids):raise ValueError("Число ID не совпадает с центроидами.")
     return centroids, reducer, meta
 
 
@@ -555,13 +572,21 @@ def run_train(args):
 #  Режим предсказания
 # ============================================================================
 def predict_centroid(X_new_red, centroids, cluster_ids):
+    X_new_red=np.asarray(X_new_red,dtype=float);centroids=np.asarray(centroids,dtype=float)
+    if (X_new_red.ndim!=2 or centroids.ndim!=2 or X_new_red.shape[1]!=centroids.shape[1]
+            or not np.isfinite(X_new_red).all() or not np.isfinite(centroids).all()
+            or len(cluster_ids)!=len(centroids) or len(set(cluster_ids))!=len(cluster_ids)):
+        raise ValueError('Несогласованные размерности, ID или NaN/Inf в эмбеддингах/центроидах.')
     if centroids.size == 0:
         return -np.ones(X_new_red.shape[0], dtype=int), np.zeros(X_new_red.shape[0])
-    sims = X_new_red @ centroids.T
-    best = np.argmax(sims, axis=1)
-    labels = np.array([cluster_ids[b] for b in best], dtype=int)
-    confs = sims[np.arange(len(best)), best]
-    return labels, confs
+    query_norm=np.linalg.norm(X_new_red,axis=1);center_norm=np.linalg.norm(centroids,axis=1)
+    # PCA/UMAP changes length: both sides must be normalized AFTER reduction.
+    queries=np.divide(X_new_red,query_norm[:,None],out=np.zeros_like(X_new_red),where=query_norm[:,None]>0)
+    centers=np.divide(centroids,center_norm[:,None],out=np.zeros_like(centroids),where=center_norm[:,None]>0)
+    sims=np.clip(queries@centers.T,-1.,1.);sims[:,center_norm==0]=-np.inf
+    best=np.argmax(sims,axis=1);scores=sims[np.arange(len(best)),best]
+    valid=(query_norm>0)&np.isfinite(scores)
+    return np.where(valid,np.asarray(cluster_ids,dtype=int)[best],-1),np.where(valid,scores,0.)
 
 
 def run_predict(args):

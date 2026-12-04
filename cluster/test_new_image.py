@@ -262,30 +262,20 @@ def embed_images(model, transform, images_bgr, device, batch_size=16):
 #  Загрузка состояния кластеризации
 # ============================================================================
 def load_cluster_state(model_dir):
-    with open(os.path.join(model_dir, "model.json"), "r", encoding="utf-8") as fh:
-        meta = json.load(fh)
-    centroids = np.load(os.path.join(model_dir, "centroids.npy"))
-    reducer = None
-    red_path = os.path.join(model_dir, "reducer.joblib")
-    if os.path.exists(red_path):
-        reducer = joblib.load(red_path)
-    cluster_ids = meta.get("cluster_ids", list(range(len(centroids))))
-    return centroids, reducer, cluster_ids, meta
+    from cluster.cluster_embeddings import load_state
+    centroids,reducer,meta=load_state(model_dir)
+    return centroids,reducer,meta.get('cluster_ids',list(range(len(centroids)))),meta
 
 
 def predict_cluster(emb, centroids, reducer, cluster_ids, min_sim=0.0):
-    X = emb.reshape(1, -1).astype(np.float32)
-    X = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-12)
-    if reducer is not None:
-        X = reducer.transform(X)
-    if centroids.size == 0:
-        return -1, 0.0
-    sims = (X @ centroids.T).ravel()
-    best = int(np.argmax(sims))
-    sim = float(sims[best])
-    if sim < min_sim:
-        return -1, sim
-    return int(cluster_ids[best]), sim
+    from cluster.cluster_embeddings import predict_centroid
+    if not -1<=min_sim<=1:raise ValueError('min_sim должен быть между -1 и 1.')
+    X=np.asarray(emb,dtype=np.float32).reshape(1,-1)
+    if not np.isfinite(X).all():raise ValueError('Эмбеддинг содержит NaN/Inf.')
+    X=X/np.maximum(np.linalg.norm(X,axis=1,keepdims=True),1e-12)
+    if reducer is not None:X=reducer.transform(X)
+    labels,scores=predict_centroid(X,centroids,cluster_ids)
+    score=float(scores[0]);return (int(labels[0]) if score>=min_sim else -1),score
 
 
 # ============================================================================

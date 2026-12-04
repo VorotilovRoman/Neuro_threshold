@@ -169,7 +169,7 @@ for index,(key,title) in enumerate(ALL_TABS):
  if key=='settings':assert not any(widget.buttons for widget in widgets)
  for widget in widgets:
   for action,button in widget.buttons.items():
-   classification_source = key in ('labeler','test') and widget is owner.task_modes.classify.nav.source_widget
+   classification_source = getattr(widget,'task',None)=='classify'
    expected = 'Проект…' if classification_source and action=='yolo_yaml' else ACTIONS[action][0]
    assert button.text()==expected,(key,action,button.text())
    assert button.toolTip(),(key,action)

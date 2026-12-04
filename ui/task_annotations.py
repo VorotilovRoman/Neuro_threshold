@@ -550,12 +550,18 @@ class TaskAnnotationWidget(QWidget):
         self.bar.setValue(n)
 
     def run_job(self, label, compute, accept):
+        if self._closed:
+            return
         self.cancel_job()
         worker = BackgroundTask(compute)
+        # Keep the QObject alive until its queued signals have been delivered.
+        # Bound QWidget slots give Qt an explicit receiver/lifetime context.
+        worker.setParent(self)
+        self.job = worker
+        self._job_accept = accept
         from ui.operation_progress import track_task
         track_task(self, worker, label, bar=self.bar,
                    cancel=lambda: self.cancel_job() if self.job is worker else worker.cancel())
-        self.job = worker
         self.setEnabled(True)
         self.cancel.setEnabled(True)
         self.bar.setRange(0, 0)
@@ -565,42 +571,65 @@ class TaskAnnotationWidget(QWidget):
         self.append.setEnabled(False)
         self.device.setEnabled(False)
         self.kpt_conf.setEnabled(False)
-        for b in self.buttons.values():
-            b.setEnabled(False)
+        for button in self.buttons.values():
+            button.setEnabled(False)
         self.images.setEnabled(False)
         self.view.setEnabled(False)
         self.right_enabled(False)
+        worker.result_ready.connect(self._job_result, Qt.QueuedConnection)
+        worker.failed.connect(self._job_failed, Qt.QueuedConnection)
+        worker.settled.connect(self._job_settled, Qt.QueuedConnection)
+        worker.start()
 
-        def finish():
-            if self.job is not worker or self._closed:
-                return
-            self.job = None
-            self.bar.setRange(0, 100)
-            self.cancel.setEnabled(False)
-            self.nav.set_data_enabled(True)
-            self.images.setEnabled(True)
-            self.view.setEnabled(True)
-            self.update_editability()
+    def _finish_job(self, worker):
+        if worker is None or self.job is not worker or self._closed:
+            return False
+        self.job = None
+        self._job_accept = None
+        self.bar.setRange(0, 100)
+        self.cancel.setEnabled(False)
+        self.nav.set_data_enabled(True)
+        self.images.setEnabled(True)
+        self.view.setEnabled(True)
+        self.update_editability()
+        return True
 
-        def result(value):
-            if self.job is not worker or self._closed:
-                return
-            finish()
-            try:
+    def _job_result(self, value):
+        worker = self.sender()
+        accept = getattr(self, '_job_accept', None)
+        if not self._finish_job(worker):
+            return
+        try:
+            if accept is not None:
                 accept(value)
-            except Exception as error:
-                self.error(error)
+        except Exception as error:
+            self.error(error)
 
-        def fail(message):
-            if self.job is not worker or self._closed:
-                return
-            finish()
+    def _job_failed(self, message):
+        if self._finish_job(self.sender()):
             self.error(message)
 
-        worker.result_ready.connect(result)
-        worker.failed.connect(fail)
-        worker.settled.connect(lambda: finish())
-        worker.start()
+    def _job_settled(self):
+        worker = self.sender()
+        self._finish_job(worker)
+        if worker is not None:
+            worker.compute = None
+            worker.deleteLater()
+
+    @staticmethod
+    def _dispose_cancelled_job(worker):
+        # close() suppresses result/settled signals. Retire only AFTER execute()
+        # returns; deleteLater is thread-safe and targets the GUI QObject thread.
+        def dispose(_future):
+            worker.compute = None
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                pass  # Its parent may already have been destroyed.
+        if worker._future is not None:
+            worker._future.add_done_callback(dispose)
+        else:
+            worker.deleteLater()
 
     def right_enabled(self, enabled):
         for w in (
@@ -625,8 +654,11 @@ class TaskAnnotationWidget(QWidget):
 
     def cancel_job(self):
         if self.job:
-            self.job.close()
+            worker = self.job
+            worker.close()
             self.job = None
+            self._job_accept = None
+            self._dispose_cancelled_job(worker)
         self.bar.setRange(0, 100)
         self.cancel.setEnabled(False)
         self.nav.set_data_enabled(True)

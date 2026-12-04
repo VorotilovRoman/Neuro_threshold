@@ -26,7 +26,9 @@
       "test_dependency_coverage.DependencyCoverageTests.test_all_external_imports_are_declared_in_base_or_optional_requirements",
       "test_obb_export.OBBGeometryContracts",
       "test_sahi_preview.SahiPreviewButtonSmoke",
-      "test_sahi_preview.SahiPreviewContracts.test_preview_needs_no_destination_reads_at_most_three_sources_and_writes_only_examples"
+      "test_sahi_preview.SahiPreviewContracts.test_preview_needs_no_destination_reads_at_most_three_sources_and_writes_only_examples",
+      "test_audit_inventory",
+      "test_cluster_audit"
     ]
   },
   "common": {
@@ -75,7 +77,10 @@
       "test_sahi_workflow.PreparationWorkflow",
       "test_training_presets.TrainingPresetBackend",
       "test_training_presets.TrainingPresetUI.test_all_recipes_roundtrip_and_reach_workers",
-      "test_preprocessing.PreprocessingContracts"
+      "test_preprocessing.PreprocessingContracts",
+      "test_audit_inventory",
+      "test_cluster_audit",
+      "test_application_audit"
     ]
   },
   "full": {

@@ -387,7 +387,10 @@ class Model:
   entered.set();release.wait(4);done.set();return []
 with tempfile.TemporaryDirectory() as directory:
  path=Path(directory)/'image.png';cv2.imwrite(str(path),np.zeros((40,80,3),np.uint8))
- w._load_images([str(path)]);w.update_timer.stop();w.model=Model();w._run_yolo_inference()
+ w.ae_application.mode.setCurrentIndex(1);w._load_images([str(path)]);timer=QElapsedTimer();timer.start()
+ while w.original_image is None and timer.elapsed()<8000:QTest.qWait(10)
+ assert w.original_image is not None
+ w.update_timer.stop();w.model=Model();w._run_yolo_inference()
  timer=QElapsedTimer();timer.start()
  while not entered.is_set() and timer.elapsed()<2000:QTest.qWait(10)
  assert entered.is_set()

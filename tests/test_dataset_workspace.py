@@ -305,7 +305,7 @@ with tempfile.TemporaryDirectory() as directory:
  for action in ('invalidate','close'):
   entered.clear();release.clear();done.clear()
   owner=DatasetAnalysisWindow();owner.show();owner._apply_loaded_pairs([(str(image),str(image.with_suffix('.txt')))],0,'auto',class_names_from_yaml={0:'Object'});wait_dataset(owner)
-  with patch.object(ScanWorker,'job_type',Job):
+  with patch('ui.dataset_audit.tasks.ScanJob',Job):
    owner.btn_run_quality.click();assert entered.wait(2)
    worker=owner.scans.worker
    if action=='invalidate':owner._invalidate_analysis_results()
