@@ -249,20 +249,24 @@ def layerwise_optimizer(
 def resolve_device(value):
     name = str(value).lower()
     if name == "auto":
-        return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        # Some CUDA/NVML configurations report availability while listing no
+        # visible devices. Auto and explicit CUDA use the same device count.
+        name = "cuda:0" if _cuda_device_count() else "cpu"
+        return torch.device(name)
     if name.isdigit():
         name = "cuda:" + name
     if name in ("cuda", "gpu"):
         name = "cuda:0"
     device = torch.device(name)
-    if device.type == "cuda" and (
-        not torch.cuda.is_available()
-        or (device.index or 0) >= torch.cuda.device_count()
-    ):
+    if device.type == "cuda" and (device.index or 0) >= _cuda_device_count():
         raise ValueError(f"Устройство {device} недоступно.")
     if device.type == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS недоступен.")
     return device
+
+
+def _cuda_device_count():
+    return torch.cuda.device_count() if torch.cuda.is_available() else 0
 
 
 def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print, *, check=lambda:None):

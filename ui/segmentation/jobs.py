@@ -56,7 +56,7 @@ class TaskController(QObject):
         return key
 
     def start(
-        self, context, compute, accept, *, frame_sensitive=True, dataset_sensitive=True
+        self, context, compute, accept, *, frame_sensitive=True, dataset_sensitive=True, modal_errors=True
     ):
         if self.closed or self.busy:
             return False
@@ -74,6 +74,7 @@ class TaskController(QObject):
             dataset_sensitive,
             accept,
             context,
+            modal_errors,
         )
         self._controls_enabled = self.owner.controls_panel.isEnabled()
         self.owner.controls_panel.setEnabled(False)
@@ -110,7 +111,7 @@ class TaskController(QObject):
     def _deliver(self, serial, value, error):
         if self.closed or serial != self._serial:
             return
-        epoch, key, frame_sensitive, dataset_sensitive, accept, context = self._request
+        epoch, key, frame_sensitive, dataset_sensitive, accept, context, modal_errors = self._request
         self.busy = False
         progress_token = self._progress_token
         self._progress_token = None
@@ -136,11 +137,11 @@ class TaskController(QObject):
                 if not self._user_cancelled:
                     self.owner.schedule_update()
             elif error is not None:
-                errors.report(self.owner, context, error)
+                errors.report(self.owner, context, error, modal=modal_errors)
             else:
                 accept(value)
         except Exception as exc:
-            errors.report(self.owner, context, exc)
+            errors.report(self.owner, context, exc, modal=modal_errors)
         finally:
             self._progress_hub.finish(progress_token)
             self.settled.emit()

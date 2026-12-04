@@ -400,9 +400,10 @@ class SegFormerSegmentor(UNetSegmentor):
         cfg = semantic_config(dict(architecture, model_path=str(path), pretrained=False), 'segformer')
         model = build_semantic_model(cfg)
         model.load_state_dict(state, strict=True)
-        self.device = str(resolve_device(self.device))
-        model.to(self._get_device())
+        device = self._get_device()
+        model.to(device)
         model.eval()
+        self.device = str(device)
         self.model = model
         self.model_path = str(path)
         self.metadata = dict(meta, model_type='SegFormer', output_kind='logits')

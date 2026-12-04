@@ -246,3 +246,18 @@ Windows: 124 теста, 122 PASS / 2 FAIL (4 декабря 2026; все 10 н�
 ```powershell
 .\.venv\Scripts\python.exe tests\run_tests.py full
 ```
+
+### Полный прогон с весами SAM — 4 декабря 2026
+
+Прогон `20261204T163922Z_full_0fb894` на `93bb9ee` завершился за 1359.532 с.
+Из 840 тестов прошли 838, провалились два, пропусков нет. Все три теста с
+локальными весами SAM прошли. В двух провалах Auto выбрал `cuda:0`, хотя
+устройство оказалось недоступно. У SegFormer за ошибкой загрузки последовал
+сбой модального диалога Qt offscreen. Auto теперь проверяет число видимых
+CUDA-устройств, SAHI выбирает устройство после своих импортов, а ошибка
+фоновой загрузки модели остаётся в статусе результата и логе вкладки.
+В Windows достаточно повторить два провалившихся сценария.
+
+```powershell
+.\.venv\Scripts\python.exe tests\run_tests.py full --target test_sahi_workflow.SahiWorkflowGUI.test_deep_backend_demo_worker_and_annotation_inference_use_native_merged_boxes --target test_segformer.SegFormerGUI.test_native_process_from_form_then_load_and_segment_in_application
+```

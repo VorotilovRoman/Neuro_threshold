@@ -1,5 +1,6 @@
 """Short portability checks using temporary files and mocked Windows startup."""
 from pathlib import Path, PureWindowsPath
+import os
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import subprocess
@@ -13,6 +14,67 @@ from utils_new.import_export.images import _read_with_fallback, write_image
 
 
 class WindowsCompatibilityTests(unittest.TestCase):
+    def test_segformer_auto_load_uses_cpu_if_cuda_has_no_visible_devices(self):
+        code = '''
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from tabs.deep_learning_methods import DeepLearningWindow
+from utils_new.segmentation.result import ResultStatus
+from utils_new.training.optimization import resolve_device
+import torch
+
+app = QApplication([])
+window = DeepLearningWindow()
+window.model_combo.setCurrentText('SegFormer')
+
+def wait_for_load():
+    for _ in range(100):
+        if not window.jobs.busy:
+            return
+        QTest.qWait(10)
+    raise AssertionError('model load did not settle')
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / 'model.pth'
+    path.touch()
+    window.segformer_settings._model_path.setText(str(path))
+    meta = dict(architecture='segformer', encoder='mit_b0', decoder_segmentation_channels=32,
+                num_classes=2, input_size=64, normalize=False, resize_mode='hard')
+    model = torch.nn.Linear(1, 1)
+    with patch.object(torch.cuda, 'is_available', return_value=True), \\
+         patch.object(torch.cuda, 'device_count', return_value=0), \\
+         patch('utils_new.import_export.training.read_semantic_checkpoint', return_value=(model.state_dict(), meta)), \\
+         patch('utils_new.segmentation.training_contracts.build_semantic_model', return_value=model), \\
+         patch.object(QMessageBox, 'critical') as critical:
+        assert window.device == 'auto'
+        window.load_model_from_widget('SegFormer')
+        wait_for_load()
+        assert window.segmentor is not None, window.result_state.error
+        assert window.segmentor.device == 'cpu'
+        assert not window.nav_widget.operations.operations
+
+        window.device = 'cuda:0'
+        window.load_model_from_widget('SegFormer')
+        wait_for_load()
+        assert window.segmentor is None
+        assert window.result_state.status == ResultStatus.ERROR
+        assert 'cuda:0' in window.result_state.error
+        assert window.controls_panel.isEnabled()
+        assert not window.nav_widget.operations.operations
+        critical.assert_not_called()
+
+with patch.object(torch.cuda, 'is_available', return_value=True), patch.object(torch.cuda, 'device_count', return_value=1):
+    assert str(resolve_device('auto')) == 'cuda:0'
+window.close()
+'''
+        result = support.run_process([sys.executable, '-c', code], cwd=support.ROOT,
+                                     env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                                     capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_source_inventory_excludes_virtual_environments_and_results(self):
         with TemporaryDirectory() as directory:
             root=Path(directory)

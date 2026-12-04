@@ -277,9 +277,10 @@ class AutoLabelController(QObject):
 
     def yolo_settings(self):
         o = self.owner
+        sahi = deepcopy(o.auto_sahi.get_params())
         return dict(conf=float(o.auto_conf_spin.value()), iou=float(o.auto_iou_spin.value()),
-                    imgsz=int(o.auto_imgsz_spin.value()), device=o._resolve_auto_device(),
-                    sahi=deepcopy(o.auto_sahi.get_params()), to_bbox=o.chk_auto_to_bbox.isChecked(),
+                    imgsz=int(o.auto_imgsz_spin.value()), device=o._resolve_auto_device(sliced=sahi is not None),
+                    sahi=sahi, to_bbox=o.chk_auto_to_bbox.isChecked(),
                     convex_hull=o.chk_auto_convex_hull.isChecked(), preprocessing=deepcopy(calculation_options(o)))
 
     def preview_yolo(self):

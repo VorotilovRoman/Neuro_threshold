@@ -1038,23 +1038,18 @@ class Labeler(QMainWindow):
     # ======================================================================
     #  AUTO-LABEL (YOLO)
     # ======================================================================
-    def _resolve_auto_device(self):
-        import torch
-
+    def _resolve_auto_device(self, *, sliced=False):
         d = self.auto_device_combo.currentText()
-        if d == "auto":
+        if d == "auto" and sliced:
+            return "auto"  # Resolve inside SAHI after its lazy imports.
+        if d in ("auto", "mps"):
+            from utils_new.training.optimization import resolve_device
+
             try:
-                return "0" if torch.cuda.is_available() else "cpu"
+                device = resolve_device(d)
+                return str(device.index or 0) if device.type == "cuda" else device.type
             except Exception:
                 return "cpu"
-        if d == "mps":
-            try:
-                mps = getattr(torch.backends, "mps", None)
-                if mps is not None and mps.is_available():
-                    return "mps"
-            except Exception:
-                pass
-            return "cpu"
         return d
 
     def load_auto_model(self):
@@ -1110,9 +1105,8 @@ class Labeler(QMainWindow):
         conf = float(self.auto_conf_spin.value())
         iou = float(self.auto_iou_spin.value())
         imgsz = int(self.auto_imgsz_spin.value())
-        device = self._resolve_auto_device()
-
         sahi = self.auto_sahi.get_params()
+        device = self._resolve_auto_device(sliced=sahi is not None)
         if sahi is not None:
             from utils_new.dataset.sahi import predict_yolo
             from ui.operation_progress import run_background_sync

@@ -239,8 +239,13 @@ with patch('utils_new.import_export.model_load.load_yolo',return_value=ColorBoxM
 assert finished[0][0],finished
 assert len(results)==2 and all(len(line.split())==6 for line in results)
 labeler=Labeler();labeler.auto_model=ColorBoxModel();labeler.auto_sahi.set_settings(dict(enabled=True,**options))
-values,kind=labeler._auto_infer_one(image)
+import torch
+with patch.object(torch.cuda,'is_available',return_value=True), patch.object(torch.cuda,'device_count',return_value=0):
+ assert labeler.auto_label_controller.yolo_settings()['device']=='auto'
+ assert labeler._resolve_auto_device()=='cpu'
+ values,kind=labeler._auto_infer_one(image)
 assert kind=='detect' and len(values)==2
+assert all(call['device']==torch.device('cpu') for call in labeler.auto_model.calls)
 assert not labeler.nav_widget.operations.operations
 baseline=list(labeler.all_annotations);stop=Event();labeler.auto_model=ColorBoxModel(stop)
 try:labeler._auto_infer_one(image,cancel=stop.is_set);raise AssertionError('partial result accepted')
