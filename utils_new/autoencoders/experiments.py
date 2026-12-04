@@ -444,8 +444,7 @@ class ExperimentWriter:
         write_json_atomic(directory/'best_preset.json',preset)
         write_json_atomic(directory/'model_meta.json',dict(model=model,config=config,**provenance))
         winner['preset']=str((directory/'best_preset.json').relative_to(self.root))
-        keys=('input_mode','geometry','yolo_path','yolo_parameters','yolo_max_side','yolo_classes',
-              'roi_reference','roi_classes','background','ignore','device','batch_size')
+        from utils_new.autoencoders.pipeline import APPLICATION_KEYS as keys
         pipeline=dict(schema='ae-optimized-pipeline-v1',model=model,model_config=config,
                       provenance=provenance,parameters=winner['parameters'],
                       application={key:request[key] for key in keys if key in request},
@@ -468,7 +467,8 @@ class ExperimentWriter:
                      independence=request.get('independence',{}),
                      selected_model=model_winner['model'] if model_winner else None,
                      rankings={split:[row['id'] for row in rows] for split,rows in split_groups.items()},
-                     validation='exploratory_reprocess' if request.get('exploratory') else
+                     validation='fixed_pipeline_replay' if request.get('replay_pipeline') else
+                                 'exploratory_reprocess' if request.get('exploratory') else
                                  'train/val/test' if request.get('optimize') and request.get('tune') else
                                 'val/test' if request.get('tune') and not request.get('development') else
                                 'development' if request.get('tune') else 'fixed_recipe',
@@ -528,6 +528,7 @@ class ExperimentWriter:
             return 'N/A' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
         info=f'Статус {status}. Протокол {summary["validation"]}. Выборки {counts}.'
         if request.get('exploratory'):info+=' Повторная обработка — исследовательская, не новая независимая оценка TEST.'
+        if request.get('replay_pipeline'):info+=' Повторная проверка фиксированного pipeline на прежнем TEST; не новая независимая оценка.'
         if any(row.get('status')!='exact_hash_checked' for row in summary['independence'].values()):
             info+=' Независимость TEST не подтверждена для всех моделей; результаты исследовательские.'
         if summary['independence']:info+=' Проверка SHA-256 не доказывает независимость групп исходных снимков.'
@@ -576,6 +577,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         except PackageNotFoundError:pass
     if int(req.get('batch_size',1))<1:raise ValueError('Batch должен быть положительным.')
     req['fingerprints']=_fingerprints(req,cancel)
+    from utils_new.autoencoders.pipeline import verify_replay_fingerprints
+    verify_replay_fingerprints(req)
     if req.get('reference') and req.get('defect_classes') and req['reference'].get('classes'):
         names=req['reference']['classes']
         known=set(map(int,names)) if isinstance(names,dict) else set(range(len(names)))
@@ -899,7 +902,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         ranked=[]
         for split in ('train','val','test','test_fixed','all'):
             subset=[group for group in groups.values() if group['split']==split]
-            if split in ('test','test_fixed'):
+            if split in ('test','test_fixed') or req.get('replay_pipeline'):
                 for group in subset:group['quality']=None
                 ranked.extend(subset)
             else:ranked.extend(rank(subset))

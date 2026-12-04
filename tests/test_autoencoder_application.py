@@ -404,6 +404,35 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual([g['id'] for g in diverse_seeds(ranked,2)],['a','c'])
 
 
+    def test_frozen_pipeline_replay_verifies_sources_and_never_tunes(self):
+        from utils_new.autoencoders.pipeline import frozen_test_request
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)})
+        request['search_space']=dict(absolute_threshold=[.1,.2,.4])
+        original=self.run_case(request,'original')
+        winner=original['summary']['winners'][str(self.model)]
+        path=Path(original['root'])/winner['pipeline']
+        replay=frozen_test_request(path)
+        self.assertEqual(replay['images'],[self.images[3]])
+        self.assertEqual(replay['parameters'],winner['parameters'])
+        self.assertFalse(replay['tune'])
+        result=self.run_case(replay,'replayed')
+        self.assertEqual(result['summary']['status'],'completed')
+        self.assertEqual(result['summary']['validation'],'fixed_pipeline_replay')
+        self.assertIsNone(result['summary']['groups'][0]['quality'])
+        original_test=next(row for row in original['records'] if row['split']=='test')
+        np.testing.assert_array_equal(read_index_mask(Path(original['root'])/original_test['mask']),
+                                      read_index_mask(Path(result['root'])/result['records'][0]['mask']))
+        self.model.write_bytes(b'changed checkpoint')
+        with self.assertRaisesRegex(ValueError,'Источник pipeline'):
+            self.run_case(replay,'changed_replay')
+        pipeline=json.loads(path.read_text(encoding='utf-8'))
+        pipeline['parameters']['absolute_threshold']=.987
+        path.write_text(json.dumps(pipeline),encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'победителя VAL'):
+            frozen_test_request(path)
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

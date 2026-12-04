@@ -161,6 +161,7 @@ class AutoencoderApplication:
         self.groups.setSelectionBehavior(QAbstractItemView.SelectRows);self.forms['reference'].addRow(self.groups)
         self._button(self.forms['reference'],'Применить параметры выбранной строки',self.apply_group)
         self._button(self.forms['reference'],'Экспортировать пресет, выбранный на VAL…',self.export_winner)
+        self._button(self.forms['reference'],'Повторить сохранённый TEST pipeline…',self.replay_pipeline)
         self.field(self.forms['reference'],'result_split','Выборка результатов',[('Все','all'),('TRAIN','train'),('VAL','val'),('TEST','test'),('TEST общий пресет','test_fixed')],'all').currentIndexChanged.connect(self._refresh_summary)
         self.field(self.forms['reference'],'result_model','Модель результатов',[('Все модели','')],'').currentIndexChanged.connect(self._refresh_summary)
         self.cases=QTableWidget(0,6);self.cases.setHorizontalHeaderLabels(['Снимок','Статус','MAE/MSE / причина','FP','FN','Секунды']);self.cases.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -904,6 +905,31 @@ class AutoencoderApplication:
         job.result_ready.connect(accepted);job.failed.connect(lambda text:QMessageBox.warning(self.owner,'Эксперимент',text))
         from ui.operation_progress import track_task
         track_task(self.owner,job,'Открытие эксперимента');job.start()
+
+    def replay_pipeline(self):
+        if self.job:return
+        from PyQt5.QtWidgets import QFileDialog
+        from utils_new.autoencoders.pipeline import frozen_test_request
+        from utils_new.autoencoders.experiments import run_experiment
+        path,_=QFileDialog.getOpenFileName(self.owner,'Выберите optimized_pipeline.json','','JSON (*.json)')
+        if not path:return
+        try:
+            request=frozen_test_request(path)
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            QMessageBox.warning(self.owner,'Pipeline AE/VAE',str(error));return
+        if QMessageBox.question(self.owner,'Pipeline AE/VAE',
+            f"Повторить фиксированный pipeline на {len(request['images'])} исходных TEST снимках? Это не новая независимая оценка.")!=QMessageBox.Yes:return
+        output=sources.get_directory(self.owner,'model_export_dir')
+        if not output:return
+        current_model=self.owner.ae_model
+        def compute(cancel,job):
+            if current_model is not None:current_model.to('cpu')
+            return run_experiment(request,output,cancel=cancel,
+                progress=lambda done,total:self._report_progress(job,done,total),
+                on_record=lambda row:job.publish(job.row_ready,row),
+                log=lambda text:job.publish(job.message,text))
+        self.active_root=str(Path(output).resolve());self.active_request=deepcopy(request)
+        self._launch(compute,'Повтор фиксированного TEST pipeline')
 
     def reprocess(self):
         if not self.last:return
