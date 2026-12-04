@@ -809,7 +809,7 @@ class AutoencoderApplication:
         mode=self.controls['case_filter'].currentData()
         for index,row in enumerate(self.rows):
             evaluation=row.get('evaluation',{})
-            visible=mode=='all' or mode in ('tp','fp','fn') and evaluation.get('object_'+mode,0)>0 or mode=='error' and row['status']=='error' or mode=='no_objects' and row.get('no_objects')
+            visible=mode=='all' or mode in ('tp','fp','fn') and evaluation.get('object_'+mode,0)>0 or mode=='error' and row['status'] in ('error','rejected') or mode=='no_objects' and row.get('no_objects')
             split=self.value(self.controls['result_split'])
             model=self.value(self.controls['result_model'])
             visible=visible and (split=='all' or row['split']==split) and (not model or row['model']==model)
@@ -849,7 +849,7 @@ class AutoencoderApplication:
                     *(summary['object_counts'][key] for key in ('tp','fp','fn')),
                     objects.get('precision'),objects.get('recall'),objects.get('f1'),pixel.get('Dice'),pixel.get('IoU'),
                     summary.get('fp_per_image'),row.get('quality'))
-            details=('Полная оценка' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}; кропов={summary.get("crops",0)}; без YOLO={summary["no_objects"]}'
+            details=('Полная оценка' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}; отклонено={summary.get("rejected",0)}; кропов={summary.get("crops",0)}; без YOLO={summary["no_objects"]}'
             for col,value in enumerate(values):
                 text='—' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
                 item=QTableWidgetItem(text);item.setData(Qt.UserRole,row);item.setToolTip(row['model']+'\n'+details+'\n'+str(row.get('model_config',{})));self.groups.setItem(index,col,item)

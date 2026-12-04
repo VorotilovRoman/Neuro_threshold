@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from utils_new.autoencoders.application import prepare_application,analyze_reconstruction,scale_detection,check_cancel,application_annotations,source_map
 from utils_new.autoencoders.evaluation import evaluate_anomaly,summarize_cases,rank_summaries
+from utils_new.autoencoders.geometric_roi import RejectedROI
 from utils_new.configuration.autoencoder import application_config
 from utils_new.import_export.autoencoder import (load_autoencoder,read_experiment,save_application_maps,load_application_maps,experiment_artifact)
 from utils_new.import_export.atomic import write_text_atomic
@@ -363,6 +364,7 @@ def _group_row(group):
     return dict(model=group['model'],model_name=model_display_name(group['model'],group.get('model_config')),
                 latent_dim=(group.get('model_config') or {}).get('latent_dim'),split=group['split'],group=group['id'],quality=group.get('quality'),
                 checked=stats['checked'],expected=stats['expected'],known=stats['known'],errors=stats['errors'],
+                rejected=stats.get('rejected',0),attempted=stats.get('attempted',stats['checked']+stats['errors']),
                 precision=objects.get('precision'),recall=objects.get('recall'),f1=objects.get('f1'),
                 dice=pixel.get('Dice'),iou=pixel.get('IoU'),fp_per_image=stats.get('fp_per_image'),
                 void_error_pp=stats.get('void_error_pp'),roi_missed_pixels=stats.get('roi_missed_pixels'),
@@ -523,7 +525,11 @@ class ExperimentWriter:
                                             **request.get('fingerprints',{}).get(image,{})) for image in request.get('images',[])})))
         if request.get('optimize'):
             summary['search']=dict(budget=search_budget(request),space=request.get('search_space',{}),
-                                   tested_by_split={split:len(rows) for split,rows in split_groups.items()})
+                                   tested_by_split={split:len(rows) for split,rows in split_groups.items()},
+                                   rejected_by_split={split:sum(row['summary'].get('rejected',0) for row in rows)
+                                                      for split,rows in split_groups.items()},
+                                   rejected_groups_by_split={split:sum(row['summary'].get('rejected',0)>0 for row in rows)
+                                                             for split,rows in split_groups.items()})
         write_json_atomic(self.root/'summary.json',json_values(summary))
         headings=('Модель','Split','Проверено','TP','FP','FN','Precision','Recall','F1','Dice','IoU','FP / снимок')
         rendered=[]
@@ -541,6 +547,8 @@ class ExperimentWriter:
         if summary['independence']:info+=' Проверка SHA-256 не доказывает независимость групп исходных снимков.'
         if model_winner:info+=' Модель выбрана на VAL: '+model_display_name(model_winner['model'],model_winner.get('model_config'))+'.'
         if request.get('model_issues'):info+=' '+str(request['model_issues'])
+        if request.get('optimize'):
+            info+=' Отклонённые оценки поиска (не системные ошибки): '+str(summary['search']['rejected_by_split'])+'.'
         lines=['# Эксперимент AE/VAE','',info,'','| '+' | '.join(headings)+' |',
                '| '+' | '.join(['---']*len(headings))+' |']
         lines+=['| '+' | '.join(cell(value).replace('|','\\|').replace('\n',' ') for value in row)+' |' for row in rendered]
@@ -651,7 +659,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         if replay:testing=list(validation)
     req=json_values(req)
     writer=ExperimentWriter(directory,req,resume);writer.request_level=req.get('save_level','maps')
-    done_ids={row['id'] for row in writer.records if row['status']=='ok'}
+    done_ids={row['id'] for row in writer.records if row['status'] in ('ok','rejected')}
     groups={};done=0;started=time.monotonic();status='completed'
     winners={};model_issues={};independence={};records_by_group=defaultdict(dict)
     for record in writer.records:records_by_group[record['group']][record['id']]=record
@@ -854,13 +862,18 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                                                                    objects=(optimize or replay) and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
                         except CancelledError:raise
+                        except RejectedROI as error:
+                            # Invalid search recipes are not missing data or runtime failures.
+                            # No partial score can make a rejected recipe eligible.
+                            row.update(status='rejected' if optimize and split in ('train','val') else 'error',
+                                       error=str(error))
                         except Exception as error:row.update(status='error',error=str(error))
                         row['seconds']=time.monotonic()-post_started
                         row['inference_seconds']=0. if failure else inference_seconds
                         compact=optimize and split=='train'
                         remember(row,None if compact else combined,annotations,
                                  artifacts() if not compact and callable(artifacts) and row['status']=='ok' else (),native)
-                        if row['status']=='ok':done_ids.add(identity)
+                        if row['status'] in ('ok','rejected'):done_ids.add(identity)
                         done+=1
                         if done==1 or done%max(1,total//1000)==0 or done==total:progress(done,total)
                     if image not in raw_cache:shutil.rmtree(scratch,ignore_errors=True)
@@ -916,7 +929,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                 for group in subset:group['quality']=None
                 ranked.extend(subset)
             else:ranked.extend(rank(subset))
-        if status=='completed' and (model_issues or any(not g['summary']['complete'] for g in ranked)):
+        def expected_rejection(group):
+            stats=group['summary']
+            return (optimize and group['split'] in ('train','val') and
+                    stats['attempted']==stats['expected'] and stats['rejected']>0 and
+                    stats['errors']==0 and stats['checked']+stats['rejected']==stats['expected'])
+        if status=='completed' and (model_issues or any(not g['summary']['complete'] and
+                not expected_rejection(g) for g in ranked)):
             status='completed_with_errors'
         result=writer.finish(status,ranked,dict(req,winners=winners,model_issues=model_issues,independence=independence))
         if status=='completed':progress(total,total)

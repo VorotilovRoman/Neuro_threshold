@@ -107,7 +107,9 @@ def summarize_cases(records,expected):
         key=str(float(threshold))
         values=[row['object_iou_counts'][key] for row in known if key in row.get('object_iou_counts',{})]
         if values:iou_counts[key]=_counts(**{name:sum(row[name] for row in values) for name in ('tp','fp','fn')})
-    return dict(expected=expected,checked=len(ok),known=len(known),errors=sum(row['status']=='error' for row in records),
+    return dict(expected=expected,attempted=len(records),checked=len(ok),known=len(known),
+                rejected=sum(row['status']=='rejected' for row in records),
+                errors=sum(row['status']=='error' for row in records),
                 no_objects=sum(row.get('no_objects',False) for row in ok),crops=sum(row.get('crop_count',len(row.get('crops',[]))) for row in ok),
                 complete=len(records)==expected and len(ok)==expected,
                 eligible=len(known)==expected and len(ok)==expected,

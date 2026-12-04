@@ -536,6 +536,32 @@ class AEApplicationContracts(unittest.TestCase):
                 self.assertEqual(row['evaluated_predictions'],'0')
 
 
+    def test_roi_rejection_is_not_runtime_error_and_test_stays_strict(self):
+        from utils_new.autoencoders.geometric_roi import RejectedROI
+        from utils_new.autoencoders.application import analyze_reconstruction as original
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+            search_space=dict(roi=['full','otsu_input_circle']))
+        def reject(raw,context,parameters,*args,**kwargs):
+            if parameters['roi']=='otsu_input_circle':raise RejectedROI('fixture ROI')
+            return original(raw,context,parameters,*args,**kwargs)
+        with patch('utils_new.autoencoders.experiments.analyze_reconstruction',side_effect=reject):
+            result=self.run_case(request,'reject')
+        self.assertEqual(result['summary']['status'],'completed')
+        rejected=[g for g in result['summary']['groups'] if g['summary']['rejected']]
+        self.assertTrue(rejected)
+        self.assertTrue(all(not g['summary']['eligible'] and not g['summary']['errors'] for g in rejected))
+        self.assertEqual(result['summary']['search']['rejected_by_split']['train'],
+                         sum(g['summary']['rejected'] for g in rejected))
+        self.assertTrue(all(r['status']!='rejected' for r in result['records'] if r['split']=='test'))
+        # Outside search a bad ROI must remain a real case error, not a rejection.
+        fixed=self.request();fixed['parameters']=dict(PARAM,roi='otsu_input_circle')
+        with patch('utils_new.autoencoders.experiments.analyze_reconstruction',side_effect=reject):
+            result=self.run_case(fixed,'fixed_failure')
+        self.assertEqual(result['summary']['status'],'completed_with_errors')
+        self.assertTrue(all(r['status']=='error' for r in result['records']))
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

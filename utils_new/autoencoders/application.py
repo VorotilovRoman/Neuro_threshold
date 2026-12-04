@@ -74,6 +74,7 @@ def residual_map(raw, metric):
 
 
 def _analysis_roi(raw,context,cfg):
+    from utils_new.autoencoders.geometric_roi import RejectedROI
     valid=_on_grid(context['valid'],raw,context)
     roi=valid.copy();warning=[]
     if cfg['roi'] in ('mask','yolo'):
@@ -86,7 +87,7 @@ def _analysis_roi(raw,context,cfg):
             weights=ndi.gaussian_filter(valid.astype(np.float32),cfg['roi_sigma'],mode='constant')
             gray=np.divide(ndi.gaussian_filter(gray*valid,cfg['roi_sigma'],mode='constant'),weights,out=np.zeros_like(gray),where=weights>1e-8)
         values=np.rint(np.clip(gray,0,1)*255).astype(np.uint8)
-        if not valid.any() or np.unique(values[valid]).size<2:raise ValueError('Оцу: в полезной области недостаточно разных интенсивностей.')
+        if not valid.any() or np.unique(values[valid]).size<2:raise RejectedROI('Оцу: в полезной области недостаточно разных интенсивностей.')
         threshold,_=cv2.threshold(values[valid].reshape(-1,1),0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)
         bright=values>threshold
         polarity=cfg['polarity']
@@ -106,7 +107,7 @@ def _analysis_roi(raw,context,cfg):
             if cfg['fill_holes']:roi=ndi.binary_fill_holes(roi)&valid
     if cfg['roi_morphology']:roi=(apply_morphology(roi.astype(np.uint8)*255,cfg['roi_morphology'])>0)&valid
     if cfg['roi_erode']:roi=ndi.binary_erosion(roi,iterations=cfg['roi_erode'])
-    if not roi.any():raise ValueError('Область анализа пуста; это не результат «дефектов нет».')
+    if not roi.any():raise RejectedROI('Область анализа пуста; это не результат «дефектов нет».')
     if roi.sum()<.05*valid.sum():warning.append('ROI занимает менее 5% полезного входа.')
     return valid,roi,warning
 
