@@ -211,3 +211,25 @@ with TemporaryDirectory() as directory:
     assert not owner.dirty_annotation_indices()
     close()
 ''')
+
+    def test_changed_sidecar_is_protected_even_in_missing_only_mode(self):
+        self.run_case(r'''
+with TemporaryDirectory() as directory:
+    paths = setup(directory, 2)
+    sidecar = Path(paths[0]).with_suffix('.txt')
+    sidecar.write_text('8 .25 .25 .1 .1\n', encoding='utf-8')
+    load(paths)
+    assert owner.current_annotations and owner.current_annotations[0][1] == 8
+    sidecar.write_text('9 .5 .5 .2 .2\n', encoding='utf-8')
+    expected = sidecar.read_text()
+    shared.controls['YOLO'][0].setChecked(True)
+    start('YOLO', lambda *args: [ANN])
+    wait(lambda: not shared.busy)
+    assert paths[0] in shared.protected_sources
+    assert owner.current_annotations[0][1] == 8
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), patch.object(QMessageBox, 'information'), patch.object(QMessageBox, 'warning'):
+        owner.save_all_annotations()
+    assert sidecar.read_text() == expected
+    assert Path(paths[1]).with_suffix('.txt').exists()
+    close()
+''')

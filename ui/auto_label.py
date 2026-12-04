@@ -234,7 +234,9 @@ class AutoLabelController(QObject):
         self.update_buttons()
 
     def refresh_protected_session(self):
-        session = self.session()
+        # A resize rebuilds only pixel buffers, not the annotation source.
+        o = self.owner
+        session = (id(o.image_paths), id(o.all_annotations), o._label_folder, id(o._yaml_label_map))
         if self.protected_session != session:
             self.protected_sources.clear()
             self.protected_session = session
@@ -518,9 +520,6 @@ class AutoLabelController(QObject):
                 self.stats['error'] += 1
                 self.status(self.provider, f'{Path(path).name}: {error}')
                 return
-            if state == 'skip':
-                self.stats['skip'] += 1
-                return
             try:
                 changed = file_stamp(label) != stamp
             except OSError:
@@ -543,6 +542,9 @@ class AutoLabelController(QObject):
                 self.stats['skip'] += 1
                 return
             self.protected_sources.discard(path)
+            if state == 'skip':
+                self.stats['skip'] += 1
+                return
             validation = [self.validate(a) for a in anns]
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
