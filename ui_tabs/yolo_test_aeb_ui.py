@@ -67,7 +67,7 @@ def setup_yolo_ae_vae_ui(parent):
     parent.btn_save_errmap = parent.nav_widget.add_output("error_map", caption="🗺 Сохранить карту дефектов",
         enabled_when=lambda: getattr(parent, '_error_bgr', None) is not None)
     parent.btn_save_errmap.setToolTip(
-        "Сохранить текущую карту ошибок AE/VAE (то, что в 4-м окне)."
+        "Сохранить карту ошибок из панели «Карта ошибки»."
     )
     parent.btn_save_errmap.setStyleSheet(
         "QPushButton { background-color: #16a085; color: white; font-weight: 600; }"
@@ -108,54 +108,41 @@ def setup_yolo_ae_vae_ui(parent):
     # ---------- Основной сплиттер ----------
     main_splitter = QSplitter(Qt.Horizontal)
 
-    # ----- Результаты: исходный снимок / кроп / реконструкция / маска -----
+    # ----- Шесть стадий просмотра -----
     left_widget = QWidget()
     left_layout = QVBoxLayout(left_widget)
     left_layout.setContentsMargins(0, 0, 0, 0)
     grid = QGridLayout()
-    grid.setSpacing(10)
-
-    def add_result(view, title, row, column):
-        panel = QGroupBox(title)
+    grid.setSpacing(8)
+    panels = (
+        ("yolo_view", "1. Исходный снимок"),
+        ("transformed_view", "2. Вход модели"),
+        ("reconstruction_view", "3. Реконструкция"),
+        ("roi_view", "4. Область анализа (ROI)"),
+        ("heatmap_view", "5. Карта ошибки"),
+        ("error_view", "6. Результат"),
+    )
+    views = []
+    for index, (name, title) in enumerate(panels):
+        view = DatasetReviewGraphicsView()
+        view.selection_enabled = name == "yolo_view"
+        view.setMinimumSize(200, 160)
+        view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         view.setAccessibleName(title)
-        view.setToolTip(title + ". Колесо — масштаб; средняя кнопка — сброс. Сохранение — в верхнем меню.")
+        view.setToolTip("Колесо — масштаб. Средняя кнопка — сброс.")
+        setattr(parent, name, view)
+        views.append(view)
+        panel = QGroupBox(title)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(view)
+        row, column = divmod(index, 3)
         grid.addWidget(panel, row, column)
-
-    # Верх слева: исходный снимок и найденные объекты YOLO.
-    parent.yolo_view = DatasetReviewGraphicsView()
-    parent.yolo_view.setMinimumSize(400, 300)
-    parent.yolo_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-    add_result(parent.yolo_view, "1. Исходный снимок", 0, 0)
-
-    # Верх справа: кроп с выбранными преобразованиями, вход AE/VAE.
-    parent.transformed_view = DatasetReviewGraphicsView()
-    parent.transformed_view.selection_enabled = (
-        False  # only pan/zoom, not object selection
-    )
-    parent.transformed_view.setMinimumSize(400, 300)
-    parent.transformed_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-    add_result(parent.transformed_view, "2. Кроп объекта / вход AE/VAE", 0, 1)
-
-    parent.reconstruction_view = DatasetReviewGraphicsView()
-    parent.reconstruction_view.selection_enabled = False
-    parent.reconstruction_view.setMinimumSize(400, 300)
-    parent.reconstruction_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-    add_result(parent.reconstruction_view, "3. Реконструкция AE/VAE", 1, 0)
-
-    # Низ справа: карта ошибок AE/VAE.
-    parent.error_view = DatasetReviewGraphicsView()
-    parent.error_view.selection_enabled = False  # only pan/zoom, not object selection
-    parent.error_view.setMinimumSize(400, 300)
-    parent.error_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-    add_result(parent.error_view, "4. Результат с маской / карта ошибок", 1, 1)
-
-    grid.setRowStretch(0, 1)
-    grid.setRowStretch(1, 1)
-    grid.setColumnStretch(0, 1)
-    grid.setColumnStretch(1, 1)
+    parent.result_views = tuple(views)
+    for row in range(2):
+        grid.setRowStretch(row, 1)
+    for column in range(3):
+        grid.setColumnStretch(column, 1)
     left_layout.addLayout(grid)
 
     parent.info_label = QLabel("Снимки не загружены")
@@ -295,7 +282,8 @@ def setup_yolo_ae_vae_ui(parent):
     parent.chk_ae_overlay.setChecked(True)
     ae_row1.addWidget(parent.chk_ae_overlay, 2, 0)
 
-    parent.chk_ae_show_mask = QCheckBox("Подсветить > порога")
+    parent.chk_ae_show_mask = QCheckBox("Контуры кандидатов")
+    parent.chk_ae_show_mask.setChecked(True)
     ae_row1.addWidget(parent.chk_ae_show_mask, 2, 1)
     controls_layout.addLayout(ae_row1)
 
@@ -435,7 +423,7 @@ def setup_yolo_ae_vae_ui(parent):
 
     main_splitter.addWidget(left_widget)
     main_splitter.addWidget(right_scroll_area)
-    main_splitter.setSizes([400, 500])
+    main_splitter.setSizes([850, 430])
     main_layout.addWidget(main_splitter, 1)
     parent.nav_widget.collect_file_actions(parent)
     parent.log_widget.bind_toggle(parent.toggle_log_btn)

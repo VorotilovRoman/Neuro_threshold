@@ -472,7 +472,7 @@ class YoloInspectWindow(QMainWindow):
         self.current_detections = []
         self._manual_ops = []
         self._clear_ae_view()
-        for view in (self.yolo_view, self.transformed_view, self.reconstruction_view, self.error_view):
+        for view in self.result_views:
             view.set_annotations([], 0, 0)
             view.set_pixmap(numpy_to_qpixmap(None))
         self._sync_processing_state()
@@ -481,7 +481,7 @@ class YoloInspectWindow(QMainWindow):
         self.update_navigation_state()
 
     def reset_all_zooms(self):
-        for view in (self.yolo_view, self.transformed_view, self.reconstruction_view, self.error_view):
+        for view in self.result_views:
             view.reset_view()
 
     def closeEvent(self, event):
@@ -508,6 +508,10 @@ class YoloInspectWindow(QMainWindow):
         from ui.dataset_loading import request_cached_frame
         if not request_cached_frame(self,self._lazy_cache,idx,self.display_current_image):
             self.original_image=self.displayed_image=None;self.current_detections=[];self.objects_list.clear();self._clear_ae_view()
+            self._last_yolo_pixmap_source = None
+            for view in self.result_views[:2]:
+                view.set_annotations([], 0, 0)
+                view.set_pixmap(numpy_to_qpixmap(None))
             self.processing_status.setText('Чтение снимка в фоне…');self.update_navigation_state();return
         item = self._lazy_cache.get(idx)
         if item is None:
@@ -756,7 +760,9 @@ class YoloInspectWindow(QMainWindow):
         self.transformed_view.set_suggested_save_name(
             f"aeb_transformed_{base_name}{suf}"
         )
-        self.error_view.set_suggested_save_name(f"aeb_errmap_{base_name}{suf}")
+        self.roi_view.set_suggested_save_name(f"aeb_roi_{base_name}{suf}")
+        self.heatmap_view.set_suggested_save_name(f"aeb_errmap_{base_name}{suf}")
+        self.error_view.set_suggested_save_name(f"aeb_candidates_{base_name}{suf}")
         self.reconstruction_view.set_suggested_save_name(f"aeb_reconstruction_{base_name}{suf}")
 
     # --------------------------------------------------------
@@ -1244,15 +1250,15 @@ class YoloInspectWindow(QMainWindow):
         if hasattr(self,'ae_application'):
             self.ae_application.current=None;self.ae_application._object_signature=None
             self.ae_application.object_inspector.clear();self.ae_application.candidate_list.clear()
-        for view in (self.reconstruction_view,self.error_view):view.set_annotations([],0,0)
+        for view in self.result_views[2:]:
+            view.set_annotations([], 0, 0)
+            view.set_pixmap(numpy_to_qpixmap(None))
         self._error_bgr = None
         self._ae_err_hw = None
         self._ae_valid_region = None
         self._ae_base_bgr = None
         self._ae_threshold = float("nan")
         self.ae_score_label.setText("Ошибка снимка: —")
-        self.reconstruction_view.set_pixmap(numpy_to_qpixmap(None))
-        self.error_view.set_pixmap(numpy_to_qpixmap(None))
 
     def apply_ae(self, silent=False):
         if hasattr(self,'ae_application'):return self.ae_application.apply(silent)

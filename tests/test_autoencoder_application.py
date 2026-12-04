@@ -48,6 +48,10 @@ class AEApplicationContracts(unittest.TestCase):
         single=apply_autoencoder(read_index_mask(self.images[0]),self.network,CFG,'cpu',parameters=PARAM)
         result=self.run_case();self.assertEqual(result['summary']['status'],'completed')
         row=result['records'][0];saved=load_application_maps(self.root/'run'/row['maps'][0])
+        self.assertEqual(set(row['preview_images'][0]),{'input','reconstruction','roi','heatmap','overlay'})
+        panel=read_index_mask(self.root/'run'/row['preview_images'][0]['roi'])
+        np.testing.assert_array_equal(panel,single['result']['roi'].astype(np.uint8)*255)
+        self.assertEqual(cv2.imread(str(self.root/'run'/row['panels'][0])).shape[:2],(512,768))
         np.testing.assert_array_equal(single['raw']['error'],saved['raw']['error'])
         np.testing.assert_array_equal(single['result']['source_mask'],read_index_mask(self.root/'run'/row['mask'])>0)
         calls=self.network.calls;self.run_case(resume=True);self.assertEqual(self.network.calls,calls)
@@ -340,7 +344,9 @@ with tempfile.TemporaryDirectory() as directory:
  w._load_images([str(path)]);deadline=time.monotonic()+10
  while (w._ae_task or c.current is None) and time.monotonic()<deadline:QTest.qWait(10)
  assert c.current is not None,w.processing_status.text()
- before=c.current['raw']['error'].copy();c.controls['map_view'].setCurrentIndex(1)
+ assert len(w.result_views)==6
+ assert all(view._current_pixmap is not None for view in w.result_views)
+ before=c.current['raw']['error'].copy();c.controls['map_view'].setCurrentIndex(c.controls['map_view'].findData('raw'))
  np.testing.assert_array_equal(before,c.current['raw']['error'])
  weights=Path(directory)/'weights.pt';weights.write_bytes(b'dummy');w.ae_model_edit.setText(str(weights))
  from types import SimpleNamespace
@@ -352,12 +358,17 @@ with tempfile.TemporaryDirectory() as directory:
  c.last=read_experiment(result['root']);c._show_summary();c.show_record(0);deadline=time.monotonic()+10
  while w._ae_task and time.monotonic()<deadline:QTest.qWait(10)
  assert c.current and c.current['image']==str(path),w.processing_status.text()
+ assert all(view._current_pixmap is not None for view in w.result_views)
  c.object_inspector.set_checked_indices([]);c.object_inspector.set_checked_indices([0])
  with patch('ui.autoencoder_application.sources.get_directory',return_value=str(Path(directory)/'saved')):
   c.save_current();deadline=time.monotonic()+10
   while c.job and time.monotonic()<deadline:QTest.qWait(10)
  assert (Path(directory)/'saved'/'request.json').exists(),str(messages)+w.processing_status.text()
  assert c.last['summary']['groups']
+ c.last=read_experiment(result['root']);c.last['records'][0]['maps']=[]
+ c._show_summary();c.show_record(0);deadline=time.monotonic()+10
+ while w._ae_task and time.monotonic()<deadline:QTest.qWait(10)
+ assert all(view._current_pixmap is not None for view in w.result_views)
  # Inspect an already written case while the next network calls still run.
  class SlowZero(Zero):
   def forward(self,x):time.sleep(.35);return super().forward(x)
@@ -378,6 +389,8 @@ with tempfile.TemporaryDirectory() as directory:
   while c.job and time.monotonic()<deadline:QTest.qWait(10)
  assert c.last['summary']['status']=='cancelled',c.last['summary']
  c.mode.setCurrentIndex(1);w.update_timer.stop();w.apply_ae();assert 'Выберите' in w.processing_status.text()
+ w.clear_images()
+ assert all(view._current_pixmap is None for view in w.result_views)
  w.shutdown_processing()
 print('AE UI OK')
 '''

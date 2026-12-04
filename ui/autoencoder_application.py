@@ -330,7 +330,9 @@ class AutoencoderApplication:
         self.owner.error_view.set_selected_index(ids.index(index) if index in ids else -1)
 
     def _build_view_controls(self,form):
-        self.field(form,'map_view','Вид результата',[('Сглаженная ошибка','filtered'),('Сырая ошибка','raw'),('ROI','roi'),('Кандидаты','candidates'),('Эталон: TP зелёный / FP красный / FN синий','reference')],'filtered')
+        selector=self.field(form,'map_view','Вид панели результатов',[('Кандидаты на входе модели','result'),('Сглаженная ошибка','filtered'),('Сырая ошибка','raw'),('ROI','roi'),('Кандидаты','candidates'),('Эталон: TP зелёный / FP красный / FN синий','reference')],'result')
+        selector.currentIndexChanged.disconnect(self.changed)
+        selector.currentIndexChanged.connect(self.render_only)
         self.candidate_list.currentRowChanged.connect(self.focus_candidate)
         self._hint(form,'BBox ROI ограничивает прямоугольник, а не контур объекта. На сетке модели мелкие дефекты могут исчезнуть при уменьшении.')
 
@@ -465,24 +467,30 @@ class AutoencoderApplication:
 
     def render(self,value):
         o=self.owner;self.current=value;raw=value['raw'];result=value['result']
-        def bgr(array):
-            pixels=(np.clip(array,0,1)*255).astype(np.uint8).transpose(1,2,0)
-            return cv2.cvtColor(pixels,cv2.COLOR_GRAY2BGR if pixels.shape[2]==1 else cv2.COLOR_RGB2BGR)
-        source=bgr(raw['input']);reconstruction=bgr(raw['reconstruction'])
+        from utils_new.images.error_map import ae_preview_images
+        view=self.controls['map_view'].currentData()
+        images=ae_preview_images(raw,result,raw_error=view=='raw',
+                                 overlay=o.chk_ae_overlay.isChecked(),alpha=o.ae_alpha_slider.value()/100)
+        source=images['input']
+        for widget,key in zip(o.result_views[1:5],('input','reconstruction','roi','heatmap')):
+            widget.set_pixmap(numpy_to_qpixmap(images[key]))
         h,w=value['context']['source_shape']
         signature=str(result['annotations'])
         if getattr(self,'_object_signature',None)!=signature:
             self._object_signature=signature;self.object_inspector.set_objects(result['annotations'],(w,h),(w,h))
-        from utils_new.images.error_map import render_ae_error_map
-        view=self.controls['map_view'].currentData()
-        error=result['error_raw'] if view=='raw' else result['error_filtered']
-        overlay=render_ae_error_map(error,source,overlay=o.chk_ae_overlay.isChecked(),alpha=o.ae_alpha_slider.value()/100,show_mask=False)
-        if view in ('roi','candidates'):
-            plane=result['roi'] if view=='roi' else result['candidates']
-            overlay=cv2.cvtColor(plane.astype(np.uint8)*255,cv2.COLOR_GRAY2BGR)
-        if o.chk_ae_show_mask.isChecked():
-            contours,_=cv2.findContours(result['candidates'].astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE);cv2.drawContours(overlay,contours,-1,(0,255,0),1)
-        o.transformed_view.set_pixmap(numpy_to_qpixmap(source));o.reconstruction_view.set_pixmap(numpy_to_qpixmap(reconstruction))
+        if view in ('raw','filtered'):
+            overlay=images['heatmap'].copy()
+        elif view=='roi':
+            overlay=cv2.cvtColor(images['roi'],cv2.COLOR_GRAY2BGR)
+        elif view=='candidates':
+            overlay=cv2.cvtColor(result['candidates'].astype(np.uint8)*255,cv2.COLOR_GRAY2BGR)
+        elif o.chk_ae_show_mask.isChecked():
+            overlay=images['overlay']
+        else:
+            overlay=source
+        if o.chk_ae_show_mask.isChecked() and view in ('raw','filtered','roi','candidates'):
+            contours,_=cv2.findContours(result['candidates'].astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(overlay,contours,-1,(0,255,0),1)
         if view=='reference' and value.get('evaluation_truth'):
             pred=result['source_mask'];truth=value['evaluation_truth'];valid=truth['valid']
             native=np.zeros((*pred.shape,3),np.uint8)
@@ -499,7 +507,7 @@ class AutoencoderApplication:
         self._visible_objects(self.object_inspector.checked_indices)
         from utils_new.images.processing import resize_to_max_side
         o.error_view.set_pixmap(numpy_to_qpixmap(resize_to_max_side(overlay,1024 if o.nav_widget.is_resize_enabled() else 8192)))
-        o._error_bgr=overlay;o.displayed_image=source
+        o._error_bgr=images['heatmap'];o.displayed_image=source
         o._ae_err_hw=raw['error'];o._ae_valid_region=raw['valid_region'];o._ae_base_bgr=source;o._ae_threshold=result['threshold']
         o.ae_score_label.setText(f'{result["config"]["metric"].upper()}: {result["score"]:.6f}; порог: {result["threshold"]:.6f}; кандидатов: {len(result["objects"])}. '+('Есть кандидат.' if result['verdict'] else 'Кандидатов нет.'))
         if result['config']['image_rule']!='candidates':o.ae_score_label.setText(o.ae_score_label.text()+f' Решение по снимку: {result["config"]["image_rule"]}, порог {result["config"]["image_threshold"]:.6f}.')
@@ -812,10 +820,16 @@ class AutoencoderApplication:
                             reference=None;value['reference_warning']='Эталон изменён; сохранённые метрики оставлены без пересчёта.';break
                 try:value['evaluation_truth']=application_reference_sample(reference,row['image'],value['context']['source_shape'],classes=request.get('defect_classes',[]),background=request.get('background',0),ignore=request.get('ignore'))
                 except (OSError,ValueError) as error:value['reference_warning']='Эталон недоступен; показаны сохранённые результаты: '+str(error)
-            elif row.get('previews') and crop<len(row['previews']):value['preview']=read_image_with_fallback(experiment_artifact(root,row['previews'][crop]))
+            elif crop<len(row.get('preview_images',[])):
+                value['previews']={
+                    key:read_image_with_fallback(experiment_artifact(root,path))
+                    for key,path in row['preview_images'][crop].items()
+                }
+            elif crop<len(row.get('previews',[])):
+                value['previews']={'overlay':read_image_with_fallback(experiment_artifact(root,row['previews'][crop]))}
             return value
         def accepted(value):
-            self.current=None;self.previewing_record=True
+            self.owner._clear_ae_view();self.previewing_record=True
             self.owner.current_detections=[];self.owner.objects_list.clear()
             self.owner.info_label.setText('Сохранённый случай: '+row['image'])
             self.owner.original_image=value['display_original']
@@ -823,8 +837,10 @@ class AutoencoderApplication:
                 value['application_request']=request
                 self.apply_parameters(row['parameters']);self.render(value)
             else:
-                for view in (self.owner.transformed_view,self.owner.reconstruction_view,self.owner.error_view):view.set_pixmap(numpy_to_qpixmap(None))
-                if 'preview' in value:self.owner.error_view.set_pixmap(numpy_to_qpixmap(value['preview']))
+                previews=value.get('previews',{})
+                for widget,key in zip(self.owner.result_views[1:],('input','reconstruction','roi','heatmap','overlay')):
+                    widget.set_pixmap(numpy_to_qpixmap(previews.get(key)))
+                self.owner._error_bgr=previews.get('heatmap')
             self.owner.yolo_view.set_annotations([],0,0);self.owner.yolo_view.set_pixmap(numpy_to_qpixmap(value['display_original']))
             self.owner.processing_status.setText(str(row.get('evaluation',{}))+' '+row.get('error','')+' '+value.get('reference_warning',''))
         self.owner._cancel_task('_ae_task');self.owner._start_task('_ae_task',compute,accepted,'Чтение сохранённого результата',model_access=False)

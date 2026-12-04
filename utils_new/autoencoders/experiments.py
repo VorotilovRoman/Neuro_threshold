@@ -326,23 +326,31 @@ class ExperimentWriter:
                 if level in ('maps','problems') and (level!='problems' or problem):
                     path=f'maps/{identity}_{index}.npz';save_application_maps(self.root/path,value);row['maps'].append(path)
                 if level in ('images','maps') or level=='problems' and problem:
-                    raw=value['raw'];result=value['result']
-                    images=[np.clip(array,0,1).transpose(1,2,0) for array in (raw['input'],raw['reconstruction'])]
-                    images=[cv2.cvtColor((image*255).astype(np.uint8),cv2.COLOR_GRAY2BGR if image.shape[2]==1 else cv2.COLOR_RGB2BGR) for image in images]
-                    from utils_new.images.error_map import render_ae_error_map
-                    overlay=render_ae_error_map(result['error_filtered'],images[0],overlay=True,show_mask=False)
-                    contours,_=cv2.findContours(result['candidates'].astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-                    cv2.drawContours(overlay,contours,-1,(0,255,0),1)
-                    images.append(overlay)
-                    for name,image in zip(('input','reconstruction','overlay'),images):write_image(self.root/f'images/{identity}_{index}_{name}.png',image)
-                    row.setdefault('previews',[]).append(f'images/{identity}_{index}_overlay.png')
+                    from utils_new.images.error_map import ae_preview_images
+                    images=ae_preview_images(value['raw'],value['result'],overlay=False)
+                    paths={name:f'images/{identity}_{index}_{name}.png' for name in images}
+                    for name,image in images.items():
+                        write_image(self.root/paths[name],image)
+                    row.setdefault('previews',[]).append(paths['overlay'])
+                    row.setdefault('preview_images',[]).append(paths)
                     if source_preview is not None:
                         from utils_new.images.processing import normalize_to_uint8
                         original=normalize_to_uint8(source_preview)
                         if original.ndim==2:original=cv2.cvtColor(original,cv2.COLOR_GRAY2BGR)
                         if original.shape[2]==4:original=cv2.cvtColor(original,cv2.COLOR_BGRA2BGR)
-                        tiles=[cv2.resize(image,(256,256),interpolation=cv2.INTER_AREA) for image in (original,*images)]
-                        panel=np.vstack([np.hstack(tiles[:2]),np.hstack(tiles[2:])])
+                        tiles=[]
+                        for image in (original,*images.values()):
+                            if image.ndim==2:image=cv2.cvtColor(image,cv2.COLOR_GRAY2BGR)
+                            h,w=image.shape[:2]
+                            scale=256/max(h,w)
+                            height,width=max(1,round(h*scale)),max(1,round(w*scale))
+                            interpolation=cv2.INTER_AREA if scale<1 else cv2.INTER_LINEAR
+                            resized=cv2.resize(image,(width,height),interpolation=interpolation)
+                            top,left=(256-height)//2,(256-width)//2
+                            tile=np.zeros((256,256,3),np.uint8)
+                            tile[top:top+height,left:left+width]=resized
+                            tiles.append(tile)
+                        panel=np.vstack([np.hstack(tiles[:3]),np.hstack(tiles[3:])])
                         name=f'images/{identity}_{index}_panel.png';write_image(self.root/name,panel);row.setdefault('panels',[]).append(name)
         with (self.root/'records.jsonl').open('a',encoding='utf-8') as stream:
             stream.write(json.dumps(json_values(row),ensure_ascii=False)+'\n');stream.flush()
@@ -809,7 +817,7 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
         for index,row in enumerate(records):
             check_cancel(cancel);tick=time.monotonic()
             group=key_for([row['model'],parameters,row['split']])
-            result={key:value for key,value in row.items() if key not in ('maps','previews','mask','labels','annotations','error','crops','panels')}
+            result={key:value for key,value in row.items() if key not in ('maps','previews','mask','labels','annotations','error','crops','panels','preview_images')}
             result.update(id=key_for([group,row['image']]),group=group,parameters=parameters)
             mask=None;annotations=[];values=()
             try:

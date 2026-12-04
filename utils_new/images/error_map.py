@@ -48,3 +48,23 @@ def render_ae_error_map(
         )
         cv2.drawContours(image, contours, -1, (255, 255, 255), 2)
     return image
+
+
+def ae_preview_images(raw, result, *, raw_error=False, overlay=True, alpha=0.5):
+    """Render the five model-grid panels shared by the live viewer and exports."""
+    def bgr(tensor):
+        image = (np.clip(tensor, 0, 1) * 255).astype(np.uint8).transpose(1, 2, 0)
+        mode = cv2.COLOR_GRAY2BGR if image.shape[2] == 1 else cv2.COLOR_RGB2BGR
+        return cv2.cvtColor(image, mode)
+
+    source = bgr(raw['input'])
+    reconstruction = bgr(raw['reconstruction'])
+    roi = result['roi'].astype(np.uint8) * 255
+    error = result['error_raw' if raw_error else 'error_filtered']
+    heatmap = render_ae_error_map(error, source, overlay=overlay, alpha=alpha)
+    candidates = result['candidates'].astype(np.uint8)
+    contours, _ = cv2.findContours(candidates, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    marked = source.copy()
+    cv2.drawContours(marked, contours, -1, (0, 255, 0), 1)
+    return dict(input=source, reconstruction=reconstruction, roi=roi,
+                heatmap=heatmap, overlay=marked)
