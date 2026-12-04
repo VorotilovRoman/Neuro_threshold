@@ -1,5 +1,5 @@
 """Resize cancellation and shared histogram disclosure preserve workspace state."""
-from runtime_test_support import run_process
+from runtime_test_support import run_process, modal_test_environment
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS') == '1', 'opt-in Qt')
 class ResizeToolbarGUI(unittest.TestCase):
-    def gui(self, body):
+    def gui(self, body, *, real_modal=False):
         header = '''
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +29,7 @@ def wait(condition):
  assert condition()
 '''
         result = run_process([sys.executable, '-c', header + body], cwd=ROOT,
+                                env=modal_test_environment() if real_modal else None,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -46,7 +47,7 @@ def cancel():
 QTimer.singleShot(50,cancel);controls._resize_cb.click()
 assert seen and controls.is_resize_enabled() and len(spy)==1
 root.close()
-''')
+''', real_modal=True)
 
     def test_all_nine_workspaces_cancel_keeps_loaded_images_results_and_annotations(self):
         self.gui('''

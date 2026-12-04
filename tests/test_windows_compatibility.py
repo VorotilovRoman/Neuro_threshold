@@ -36,6 +36,13 @@ class WindowsCompatibilityTests(unittest.TestCase):
             self.assertEqual(env['PYTHONPATH'],'custom')
             self.assertEqual(parent['QT_SCALE_FACTOR'],'2')
 
+    def test_modal_environment_uses_windows_backend_only_for_selected_tests(self):
+        parent = {'QT_QPA_PLATFORM': 'offscreen'}
+        self.assertEqual(support.modal_test_environment(parent, platform='win32')['QT_QPA_PLATFORM'], 'windows')
+        self.assertEqual(support.modal_test_environment(parent, platform='linux')['QT_QPA_PLATFORM'], 'offscreen')
+        self.assertEqual(support.modal_test_environment(dict(parent, NEURO_MODAL_QPA_PLATFORM='offscreen'), platform='win32')['QT_QPA_PLATFORM'], 'offscreen')
+        self.assertEqual(parent['QT_QPA_PLATFORM'], 'offscreen')
+
     def test_gui_subprocess_prepares_windows_torch_before_qt(self):
         code='from __future__ import annotations\nfrom PyQt5.QtWidgets import QApplication\napp=QApplication([])\n'
         with patch.object(support.sys,'platform','win32'),patch.object(support.subprocess,'run',

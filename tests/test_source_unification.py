@@ -1,5 +1,5 @@
 """Source capabilities, shared import dialogs and real cross-tab input actions."""
-from runtime_test_support import run_process
+from runtime_test_support import run_process, modal_test_environment
 
 import ast
 import textwrap
@@ -115,7 +115,7 @@ widget.set_current_index(999999,1234567)
 assert widget._page_spin.text()=='1000000' and widget._total_label.text()=='/ 1234567'
 """)
 
-    def gui(self, code):
+    def gui(self, code, *, real_modal=False):
         code = ("from unittest.mock import patch as _source_patch\n"
                 "_source_patch('ui.dataset_source.confirm_dataset_import', side_effect=lambda owner, paths, kind: paths).start()\n" + code)
         with tempfile.TemporaryDirectory() as directory:
@@ -139,7 +139,7 @@ assert widget._page_spin.text()=='1000000' and widget._total_label.text()=='/ 12
             result = run_process(
                 [sys.executable, "-c", script],
                 cwd=ROOT,
-                env=env,
+                env=modal_test_environment(env) if real_modal else env,
                 text=True,
                 capture_output=True,
                 timeout=70,
@@ -302,7 +302,7 @@ with tempfile.TemporaryDirectory() as directory:
  choose('Отмена')
  with patch.object(QFileDialog,'getOpenFileNames') as picker:
   assert choose_coco_sources(None)==[];picker.assert_not_called()
-""")
+""", real_modal=True)
 
     def test_compact_sources_keep_hidden_actions_available_with_correct_state(self):
         self.gui("""

@@ -127,6 +127,21 @@ assert view.isHidden() and toolbar.height()<=idle+1
 close(root)
 ''')
 
+    def test_progress_handles_ancestor_with_layout_attribute(self):
+        self.gui('''
+root=QWidget();root.layout=QVBoxLayout(root)
+controls=DataControlsWidget(navigation=True);root.layout.addWidget(controls)
+root.resize(650,300);root.show();QTest.qWait(30)
+idle=controls.height()
+token=controls.operations.begin('Проверка',lambda:None)
+controls.operations.update(token,1,2);QTest.qWait(40)
+assert controls.progress_view.isVisible()
+assert controls.rect().contains(controls.progress_view.mapTo(controls,controls.progress_view.rect().bottomRight()))
+controls.operations.finish(token);QTest.qWait(30)
+assert controls.progress_view.isHidden() and controls.height()<=idle+1
+close(root)
+''')
+
     def test_shared_header_stack_ignores_hidden_page_height_and_restores_current(self):
         self.gui('''
 from ui.data_controls import CurrentHeaderStack

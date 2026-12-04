@@ -1,5 +1,5 @@
 """Reviewed sources: explicit labels, missing annotations, real dialogs and native YOLO."""
-from runtime_test_support import run_process
+from runtime_test_support import run_process, modal_test_environment
 
 from copy import deepcopy
 import json
@@ -255,7 +255,7 @@ class ImportPlans(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("NEURO_RUN_GUI_TESTS") == "1", "opt-in GUI checks")
 class ImportDialogTests(unittest.TestCase):
-    def gui(self, code):
+    def gui(self, code, *, real_modal=False):
         with TemporaryDirectory() as directory:
             env = dict(
                 os.environ,
@@ -272,7 +272,7 @@ class ImportDialogTests(unittest.TestCase):
             result = run_process(
                 [sys.executable, "-c", prefix + code],
                 cwd=ROOT,
-                env=env,
+                env=modal_test_environment(env) if real_modal else env,
                 capture_output=True,
                 text=True,
                 timeout=90,
@@ -410,7 +410,7 @@ with TemporaryDirectory() as directory:
    assert len(window.image_paths if hasattr(window,'image_paths') else window.pairs)==2
   window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 timer.stop();app.processEvents()
-""")
+""", real_modal=True)
 
     def test_deeplab_preset_keeps_selected_paths_after_temporary_view_is_deleted(self):
         self.gui("""

@@ -212,8 +212,11 @@ class DataControlsWidget(DatasetSourceWidget):
         # Activate ancestors from outside in so the row actually gets space.
         ancestors = []
         while parent is not None:
-            if parent.layout() is not None:
-                ancestors.append(parent.layout())
+            # Some workspaces store their layout as self.layout, shadowing
+            # QWidget.layout(). Call the Qt base method explicitly.
+            layout = QWidget.layout(parent)
+            if layout is not None:
+                ancestors.append(layout)
             if parent.isWindow():
                 break
             parent = parent.parentWidget()

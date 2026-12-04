@@ -230,3 +230,11 @@ Windows: 124 теста, 122 PASS / 2 FAIL (4 декабря 2026; все 10 н�
 Прогон до 6bb9790: 830 тестов — 819 PASS, 7 FAIL, 1 ERROR, 3 SKIP. На 6bb9790 повтор SAHI и прогресса: 21/22 PASS; SAHI полностью PASS, остаток — YoloTrainWindow (высота 59 → 89). Исправлены подсказки размера стека активного заголовка, выбор split.json через общую службу, тестовые фикстуры Unicode PNG и время жизни временного снимка. Добавлен тест стека. Проверка Windows ожидается.
 
 Открытые задачи: воспроизведение трёх нативных сбоев модальных диалогов COCO/resize (0xC0000005), проверка исчезновения двух сбоев чтения снимков после исправления фикстур, диагностика отсутствующего XGBoost (find_spec возвращает None). Нативные падения не считаются закрытыми до успешного прогона. Не ослаблять assertions и не скрывать ERROR/FAIL пропусками.
+
+### Повторный аудит на 28da08e (4 декабря 2026)
+
+66 тестов: 61 PASS, 5 FAIL, 0 ERROR/SKIP. Подтверждены авторазметка (10/10), панель прогресса (12/12), XGBoost после установки xgboost-cpu 3.4.1, исправления Unicode/временных изображений и единый диалог AE. Две новые ошибки: атрибут layout затеняет QWidget.layout(); исправлено вызовом базового метода, добавлен тест. Три повторных падения QMessageBox (0xC0000005) под Windows offscreen требуют проверки реальных диалогов на обычном QPA windows; только эти тесты переведены на него, assertions не изменены. Запускать на интерактивном рабочем столе. Для воспроизведения прежнего режима NEURO_MODAL_QPA_PLATFORM=offscreen. Успех на windows не означает исправление offscreen-бэкенда.
+
+```powershell
+.\.venv\Scripts\python.exe tests\run_tests.py full --target test_operation_progress --target test_dataset_import --target test_resize_toolbar --target test_source_unification --target test_windows_compatibility
+```

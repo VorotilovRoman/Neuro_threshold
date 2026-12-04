@@ -47,6 +47,19 @@ def test_environment(parent=None, *, platform=None):
     return env
 
 
+def modal_test_environment(parent=None, *, platform=None):
+    """Exercise real modal dialogs on an interactive Windows desktop.
+
+    The offscreen backend crashed in the Windows QMessageBox scenarios.
+    Keep every assertion and dialog; allow an override to reproduce it.
+    """
+    env = dict(os.environ if parent is None else parent)
+    platform = sys.platform if platform is None else platform
+    if platform == 'win32':
+        env['QT_QPA_PLATFORM'] = env.get('NEURO_MODAL_QPA_PLATFORM', 'windows')
+    return env
+
+
 def _gui_script(code):
     try:
         tree = ast.parse(code)
