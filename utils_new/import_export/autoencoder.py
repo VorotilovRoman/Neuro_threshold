@@ -71,11 +71,22 @@ def load_application_maps(path):
     return dict(raw=raw,context=context)
 
 
+def _dataset_split(row):
+    split = row.get('split')
+    if split in ('test', 'test_fixed'):
+        return 'test'
+    return split if split in ('train', 'val') else 'train'
+
+
 def export_experiment(directory,group_id,destination,format='yolo',cancel_check=lambda:False):
     """Reuse dataset exporters; predictions are stored in ORIGINAL coordinates."""
+    from utils_new.autoencoders.journal import RecordView
     from utils_new.import_export.dataset_export import export_subset
     data=read_experiment(directory);root=Path(data['root'])
-    rows=[row for row in data['records'] if row['group']==group_id and row['status']=='ok']
+    records = data['records']
+    if isinstance(records, RecordView):
+        records = records.select(group=group_id)
+    rows=[row for row in records if row['group']==group_id and row['status']=='ok']
     if not rows:raise ValueError('В группе нет готовых результатов.')
     if any('mask' not in row for row in rows):raise ValueError('Группа содержит только численные метрики.')
     from utils_new.import_export.ground_truth import digest_file
@@ -97,8 +108,7 @@ def export_experiment(directory,group_id,destination,format='yolo',cancel_check=
                 image=Path(row['image']);alias=Path(temporary)/(row['id']+image.suffix)
                 shutil.copy2(image,alias)
                 pairs.append((str(alias),str(experiment_artifact(root,row['mask' if format=='masks' else 'labels']))))
-                split=row.get('split')
-                members[str(alias)]=['test' if split=='test_fixed' else split if split in ('train','val','test') else 'train']
+                members[str(alias)]=[_dataset_split(row)]
             stage=Path(temporary)/'dataset'
             mode=rows[0]['parameters'].get('output_mode','segment')
             hint='obb_corners' if mode=='obb' else mode
@@ -121,14 +131,17 @@ def export_experiment(directory,group_id,destination,format='yolo',cancel_check=
     if target.exists() and any(target.iterdir()):raise ValueError('Выберите пустую папку экспорта.')
     target.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.ae-export-',dir=target.parent) as temporary:
-        stage=Path(temporary)/'dataset';stage.mkdir();coco=[]
+        stage=Path(temporary)/'dataset';stage.mkdir();coco={}
         for row in rows:
             if cancel_check():raise InterruptedError('Экспорт отменён.')
             image=Path(row['image']);name=row['id']+image.suffix
-            copied=stage/'images'/'train'/name;copied.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(image,copied)
+            split=_dataset_split(row)
+            copied=stage/'images'/split/name;copied.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(image,copied)
             mask=read_index_mask(experiment_artifact(root,row['mask']))
-            coco.append((name,ImageSize(mask.shape[1],mask.shape[0]),None,mask))
-        write_coco_split(stage,'train',coco,{0:'anomaly'},masks_offset=1)
+            coco.setdefault(split,[]).append((name,ImageSize(mask.shape[1],mask.shape[0]),None,mask))
+        for split, entries in coco.items():
+            write_coco_split(stage,split,entries,{0:'anomaly'},masks_offset=1)
+        if cancel_check():raise InterruptedError('Экспорт отменён.')
         if target.exists():target.rmdir()
         os.replace(stage,target)
     return str(target)

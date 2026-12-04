@@ -233,3 +233,31 @@ with TemporaryDirectory() as directory:
     assert Path(paths[1]).with_suffix('.txt').exists()
     close()
 ''')
+
+    def test_sidecar_created_during_save_confirmation_does_not_overwrite_external_edit(self):
+        self.run_case(r'''
+with TemporaryDirectory() as directory:
+    paths = setup(directory, 2)
+    sidecar = Path(paths[0]).with_suffix('.txt')
+    load(paths)
+    start('YOLO', lambda *args: [ANN], True)
+    wait(lambda: not shared.busy)
+    external = '9 .5 .5 .2 .2\n'
+    def confirm(*args):
+        sidecar.write_text(external, encoding='utf-8')
+        return QMessageBox.Yes
+    with patch.object(QMessageBox, 'question', side_effect=confirm), patch.object(QMessageBox, 'information'):
+        owner.save_all_annotations()
+    assert sidecar.read_text(encoding='utf-8') == external
+    assert Path(paths[1]).with_suffix('.txt').exists()
+    assert owner.dirty_annotation_indices() == [0]
+    assert paths[0] in shared.protected_sources
+    with patch.object(QMessageBox, 'warning'):
+        assert not owner._save_dirty_annotations([0])
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as confirm, patch.object(QMessageBox, 'information'):
+        owner.save_labels()
+    assert confirm.call_count == 2
+    assert sidecar.read_text(encoding='utf-8').startswith('3 ')
+    assert not owner.dirty_annotation_indices()
+    close()
+''')

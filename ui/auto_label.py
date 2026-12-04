@@ -135,6 +135,7 @@ class AutoLabelController(QObject):
         self.mode = None
         self.controls = {}
         self.protected_sources = set()
+        self.proposal_sources = {}
         self.protected_session = None
         owner.btn_auto_accept.clicked.connect(self.accept_yolo)
         owner.btn_auto_reset = QPushButton('Сбросить предпросмотр')
@@ -239,7 +240,24 @@ class AutoLabelController(QObject):
         session = (id(o.image_paths), id(o.all_annotations), o._label_folder, id(o._yaml_label_map))
         if self.protected_session != session:
             self.protected_sources.clear()
+            self.proposal_sources.clear()
             self.protected_session = session
+
+    def source_conflicts(self, image_path):
+        entry = self.proposal_sources.get(image_path)
+        if entry is not None:
+            label, stamp = entry
+            try:
+                changed = file_stamp(label) != stamp
+            except OSError:
+                changed = True
+            if changed:
+                self.protected_sources.add(image_path)
+        return image_path in self.protected_sources
+
+    def label_saved(self, image_path):
+        self.protected_sources.discard(image_path)
+        self.proposal_sources.pop(image_path, None)
 
     def provider_changed(self, *_):
         self.invalidate()
@@ -560,6 +578,7 @@ class AutoLabelController(QObject):
             new = list(anns) if self.replace else list(existing) + list(anns)
             o._annotation_baselines.setdefault(path, self.signature(disk or []))
             o.all_annotations[index] = new
+            self.proposal_sources[path] = label, stamp
             o._validation_per_image[index] = [self.validate(a) for a in new]
             if index == o.current_index and o._current_frame_ready():
                 o.current_annotations = list(new)

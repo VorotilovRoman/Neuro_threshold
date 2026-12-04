@@ -495,7 +495,7 @@ class Labeler(QMainWindow):
         shared = getattr(self, 'auto_label_controller', None)
         if shared is not None:
             shared.refresh_protected_session()
-        if shared is not None and any(self.image_paths[i] in shared.protected_sources for i in indices):
+        if shared is not None and any(shared.source_conflicts(self.image_paths[i]) for i in indices):
             QMessageBox.warning(self, 'Сохранение изменений',
                                 'Есть конфликтующие или нечитаемые TXT. Проверьте их и сохраните снимки отдельно.')
             return False
@@ -505,6 +505,8 @@ class Labeler(QMainWindow):
             if plan is None:
                 return False
             for index, (image, target) in zip(indices, plan.entries):
+                if shared is not None and shared.source_conflicts(image):
+                    raise OSError(f'Исходный TXT изменился перед записью: {image}')
                 if not save_annotations_for_image(self.all_annotations[index], target, image,
                                                   obb_as_xywhr=self.chk_obb_xywhr.isChecked()):
                     raise OSError(f'Не удалось сохранить разметку: {target}')
@@ -1700,7 +1702,8 @@ class Labeler(QMainWindow):
             QMessageBox.warning(self, "No Image", "No image loaded.")
             return
         img_path = self.image_paths[self.current_index]
-        if shared is not None and img_path in shared.protected_sources and QMessageBox.question(
+        conflict = shared is not None and shared.source_conflicts(img_path)
+        if conflict and QMessageBox.question(
                 self, 'Конфликт разметки', 'Исходный TXT изменился или не читается. Явно перезаписать его?',
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
@@ -1709,6 +1712,9 @@ class Labeler(QMainWindow):
             plan = self._confirm_label_save([img_path], "Save", as_xywhr)
             if plan is None:
                 return
+            if not conflict and shared is not None and shared.source_conflicts(img_path):
+                QMessageBox.warning(self, "Save", "Исходный TXT изменился. Повторите сохранение для подтверждения перезаписи.")
+                return
             txt_path = plan.entries[0][1]
             success = save_annotations_for_image(
                 self.current_annotations, txt_path, img_path, obb_as_xywhr=as_xywhr
@@ -1716,8 +1722,6 @@ class Labeler(QMainWindow):
             if success:
                 self._sync_current_annotations_to_storage()
                 self._after_label_saved(img_path, txt_path, index=self.current_index)
-                if shared is not None:
-                    shared.protected_sources.discard(img_path)
                 self.log(f"Saved {len(self.current_annotations)} labels to {txt_path}")
                 QMessageBox.information(self, "Save", f"Labels saved to {txt_path}")
             else:
@@ -1772,6 +1776,9 @@ class Labeler(QMainWindow):
             self._annotation_baselines[image_path] = _annotation_signature(self.all_annotations[index])
         if self._save_source_kind in ("yolo", "coco", "unet"):
             self._yaml_label_map[image_path] = target_path
+        shared = getattr(self, 'auto_label_controller', None)
+        if shared is not None:
+            shared.label_saved(image_path)
 
     def save_all_annotations(self):
         shared = getattr(self, 'auto_label_controller', None)
@@ -1795,7 +1802,7 @@ class Labeler(QMainWindow):
             anns = self.all_annotations[i]
             if anns is None:
                 continue
-            if shared is not None and self.image_paths[i] in shared.protected_sources:
+            if shared is not None and shared.source_conflicts(self.image_paths[i]):
                 protected += 1
                 continue
             loaded.append((i, anns))
@@ -1828,9 +1835,12 @@ class Labeler(QMainWindow):
 
         ok = 0
         err = 0
-        for idx, anns in loaded:
-            img_path = self.image_paths[idx]
-            txt_path = self._resolve_save_path_for_img(img_path)
+        conflicts_after_confirm = 0
+        for (idx, anns), (img_path, txt_path) in zip(loaded, plan.entries):
+            if shared is not None and shared.source_conflicts(img_path):
+                conflicts_after_confirm += 1
+                self.log(f'[Save All] Исходный TXT изменился перед записью: {img_path}')
+                continue
             try:
                 success = save_annotations_for_image(
                     anns,
@@ -1848,9 +1858,10 @@ class Labeler(QMainWindow):
                 err += 1
                 self.log(f"[Save All] исключение для {txt_path}: {e}")
 
-        self.log(f"[Save All] сохранено: {ok}, ошибок: {err} (формат OBB: {fmt})")
+        skipped = protected + conflicts_after_confirm
+        self.log(f"[Save All] сохранено: {ok}, ошибок: {err}, конфликтов: {skipped} (формат OBB: {fmt})")
         QMessageBox.information(
-            self, "Save All", f"Сохранено изображений: {ok}\nОшибок: {err}"
+            self, "Save All", f"Сохранено изображений: {ok}\nОшибок: {err}\nПропущено из-за конфликтов TXT: {skipped}"
         )
 
     # ----------------------------------------------------------------------

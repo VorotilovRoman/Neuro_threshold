@@ -123,6 +123,13 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertTrue(all(row['object_tp']!='' for row in rows))
         self.assertEqual({row['split'] for row in rows},{'test'})
         self.assertTrue((Path(result['root'])/'report.html').is_file())
+        destination=self.root/'test_coco'
+        export_experiment(result['root'],test[0]['id'],destination,'coco')
+        dataset=json.loads((destination/'annotations_test.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(dataset['images']),1)
+        name=dataset['images'][0]['file_name']
+        self.assertTrue(name.startswith('images/test/'))
+        self.assertTrue((destination/name).is_file())
         self.run_case(request,'three',resume=True)
         self.assertEqual(self.network.calls,4)
         # A test annotation change cannot affect shortlist or VAL selection.
@@ -133,6 +140,9 @@ class AEApplicationContracts(unittest.TestCase):
         missing=self.run_case(request,'missing_test')['summary']
         self.assertEqual(missing['winners'][str(self.model)]['id'],winner['id'])
         self.assertEqual(missing['status'],'completed_with_errors')
+        failed=[row for row in read_experiment(self.root/'missing_test')['records'] if row['split']=='test']
+        self.assertEqual([row['status'] for row in failed],['error'])
+        self.assertIn('image3.txt',failed[0]['error'])
 
     def test_fixed_test_control_and_saved_comparison_keep_val_selection(self):
         from utils_new.import_export.autoencoder import comparison_arrays
@@ -661,6 +671,25 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(result['summary']['status'],'completed')
         self.assertTrue(result['summary']['winners'])
         self.assertTrue(all(row['status']=='ok' for row in result['records']))
+
+    def test_resume_after_timestamp_change_keeps_frozen_request_and_rejects_new_bytes(self):
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+            search_space=dict(absolute_threshold=[.1,.2]))
+        output=self.root/'resume_touched'
+        initial=self.run_case(request,output.name)
+        snapshot=(output/'request.json').read_bytes()
+        target=self.labels/'image3.txt'
+        stat=target.stat()
+        os.utime(target,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+        calls=self.network.calls
+        resumed=self.run_case(request,output.name,resume=True)
+        self.assertEqual(self.network.calls,calls)
+        self.assertEqual(resumed['summary']['winners'],initial['summary']['winners'])
+        self.assertEqual((output/'request.json').read_bytes(),snapshot)
+        target.write_bytes(target.read_bytes().replace(b'.3',b'.6',1))
+        with self.assertRaisesRegex(ValueError,'содержимое источника.*image3.txt'):
+            self.run_case(request,output.name,resume=True)
 
 
 class AEApplicationGui(unittest.TestCase):

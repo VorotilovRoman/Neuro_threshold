@@ -290,12 +290,14 @@ def _unchanged(request,path,*,cancel=None):
     """
     expected=request['fingerprints'].get(path,{})
     expected_hash=expected.get('sha256')
+    if not expected_hash:
+        # An input unavailable during the initial scan is a data error, not a
+        # mutation of a verified source. In TEST it gets an explicit error row.
+        raise ValueError('Источник не был подтверждён при запуске: '+path)
     try:
         stat=Path(path).stat()
-        if expected_hash and (stat.st_size,stat.st_mtime_ns)==(expected.get('size'),expected.get('mtime_ns')):
+        if (stat.st_size,stat.st_mtime_ns)==(expected.get('size'),expected.get('mtime_ns')):
             return
-        if not expected_hash:
-            raise SourceChangedError('Источник не был подтверждён при запуске: '+path)
         if stat.st_size!=expected.get('size'):
             raise SourceChangedError(f'Источник изменился после запуска (размер {expected.get("size")} → {stat.st_size} байт): {path}')
         digest=digest_file(path,cancel_check=cancel.is_set if cancel is not None else None)
@@ -410,7 +412,7 @@ class ExperimentWriter:
         if self.root.exists() and any(self.root.iterdir()):
             if not resume:raise ValueError('Выберите новую/пустую папку эксперимента.')
             previous=read_experiment(self.root)
-            if previous['request']!=request:raise ValueError('Продолжение требует тот же запрос, модели, файлы и эталон.')
+            self._validate_resume(previous['request'],request)
             self.records=previous['records']
         self.request_level=request.get('save_level','maps')
         self.root.mkdir(parents=True,exist_ok=True)
@@ -422,6 +424,19 @@ class ExperimentWriter:
             self._record_index={row['id']:index for index,row in enumerate(self.records)}
             # Repair a possible incomplete final journal line before appending.
             write_text_atomic(self.root/'records.jsonl',''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in self.records))
+
+    @staticmethod
+    def _validate_resume(previous, current):
+        old = previous.get('fingerprints', {})
+        new = current.get('fingerprints', {})
+        if previous != dict(current, fingerprints=old) or old.keys() != new.keys():
+            raise ValueError('Продолжение требует тот же запрос, модели, файлы и эталон.')
+        for path, prior in old.items():
+            identity = prior.get('sha256'), prior.get('size')
+            if prior != new[path] and (not identity[0] or identity != (new[path].get('sha256'), new[path].get('size'))):
+                raise ValueError('Продолжение требует тот же запрос и содержимое источника: '+path)
+        # Preserve the original provenance and its hash in frozen pipelines.
+        current['fingerprints'] = old
 
     def select(self,*,group=None,model=None,splits=None):
         from utils_new.autoencoders.journal import RecordView
@@ -796,6 +811,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     if group['model']==path:group.update(model_config=loaded.config,calibration=loaded.calibration)
             except CancelledError:raise
             except Exception as error:
+                if isinstance(error,SourceChangedError) and (optimize or replay):
+                    raise
                 if optimize or testing:
                     model_issues[path]=str(error);log(path+': '+str(error))
                     if testing:independence[path]=dict(status='rejected',reason=str(error))

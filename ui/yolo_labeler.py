@@ -234,4 +234,3 @@ def _segment_convex_hull(poly):
         return hull.reshape(-1, 2)
     except Exception:
         return poly
-
