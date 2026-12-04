@@ -641,6 +641,7 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(summary['status'],'failed')
         self.assertIn('image1.txt',summary['failure'])
         self.assertIn('размер',summary['failure'])
+        self.assertIn(summary['failure'],(Path(result['root'])/'report.md').read_text(encoding='utf-8'))
         self.assertLessEqual(len(seen),2)
         self.assertFalse(summary['winners'])
         self.assertFalse(any(row['split'] in ('val','test','test_fixed') for row in result['records']))

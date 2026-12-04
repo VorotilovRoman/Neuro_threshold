@@ -600,6 +600,7 @@ class ExperimentWriter:
             info+=' Независимость TEST не подтверждена для всех моделей; результаты исследовательские.'
         if summary['independence']:info+=' Проверка SHA-256 не доказывает независимость групп исходных снимков.'
         if model_winner:info+=' Модель выбрана на VAL: '+model_display_name(model_winner['model'],model_winner.get('model_config'))+'.'
+        if summary.get('failure'):info+=' Причина остановки: '+str(summary['failure'])
         if request.get('model_issues'):info+=' '+str(request['model_issues'])
         if request.get('optimize'):
             info+=' Отклонённые оценки поиска (не системные ошибки): '+str(summary['search']['rejected_by_split'])+'.'
