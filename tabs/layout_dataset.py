@@ -231,12 +231,15 @@ class Labeler(QMainWindow):
 
         # Начальное состояние
         self.sam_controller = SamController(LabelerSamHost(self))
+        from ui.unet_labeler import UnetLabeler
+        self.unet_controller = UnetLabeler(self)
         self.update_navigation_state()
         self.log_widget.setVisible(False)
 
         settings.settings_changed.connect(self.on_global_settings_changed)
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,True)
+        self.task_modes.controls.current_changed.connect(self.unet_controller.provider_changed)
         from ui.dataset_loading import DatasetTasks
         self._dataset_tasks = DatasetTasks(self, close_on_event=False)
 
@@ -560,6 +563,7 @@ class Labeler(QMainWindow):
         if hasattr(self, 'task_modes'):
             self.task_modes.close_jobs()
         self.sam_controller.close()
+        self.unet_controller.close()
         self.image_view._source_image_provider = None
         self._histogram_source = None
         self.overlap_review.close_review()
@@ -654,6 +658,7 @@ class Labeler(QMainWindow):
     # ----------------------------------------------------------------------
     def display_current_image(self):
         self.sam_controller.frame_changed()
+        self.unet_controller.frame_changed()
         if self._lazy_cache is None or len(self._lazy_cache) == 0:
             return
 
@@ -738,6 +743,7 @@ class Labeler(QMainWindow):
         или редактировании рамок, а слой Qt перерисовывается самостоятельно.
         """
         self.sam_controller.frame_changed()
+        self.unet_controller.frame_changed()
         if self._lazy_cache is None or not self.image_paths:
             return
         if not self._lazy_cache.is_loaded(self.current_index):
@@ -932,6 +938,7 @@ class Labeler(QMainWindow):
                 getattr(self, '_displayed_frame', None) == (self._lazy_cache, self.current_index))
 
     def update_navigation_state(self):
+        self.unet_controller.update_buttons()
         self.nav_widget.set_navigation_enabled(bool(self.image_paths))
         has_images = self._current_frame_ready()
         self.save_button.setEnabled(has_images)
@@ -1328,6 +1335,9 @@ class Labeler(QMainWindow):
         return None
 
     def run_auto_label(self, all_images=False):
+        if self.unet_controller.job is not None:
+            self.log("Дождитесь завершения работы U-Net.")
+            return
         if self.auto_model is None:
             QMessageBox.warning(
                 self,

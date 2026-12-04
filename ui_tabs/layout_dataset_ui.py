@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 from ui.dataset_source import make_source_button
 from ui.data_controls import DataControlsWidget
 from ui.sam.panel import AutoLabelStack, SamPanel
+from ui.unet_labeler import UnetLabelerPanel
 from ui.segmentation.prompt_view import PromptInputView
 from ui.log_widget import LogWidget
 
@@ -147,7 +148,7 @@ def setup_layout_dataset_ui(parent):
     provider_row = QHBoxLayout()
     provider_row.addWidget(QLabel("Авторазметка:"))
     parent.auto_backend_combo = QComboBox()
-    parent.auto_backend_combo.addItems(["YOLO", "SAM"])
+    parent.auto_backend_combo.addItems(["YOLO", "SAM", "U-Net"])
     provider_row.addWidget(parent.auto_backend_combo, 1)
     right_layout.addLayout(provider_row)
     parent.auto_stack = AutoLabelStack()
@@ -288,6 +289,8 @@ def setup_layout_dataset_ui(parent):
     parent.auto_stack.addWidget(parent.auto_group)
     parent.sam_panel = SamPanel()
     parent.auto_stack.addWidget(parent.sam_panel)
+    parent.unet_panel = UnetLabelerPanel()
+    parent.auto_stack.addWidget(parent.unet_panel)
 
     # ============================================================
     # Строка предупреждения о некорректной разметке (перенесена сюда)

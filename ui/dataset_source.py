@@ -169,6 +169,11 @@ ACTIONS = {
         "Папка модели…", "Выберите локальную папку модели", "", True,
         "Полная папка Transformers: config.json, веса, настройки препроцессора и токенизатор.",
     ),
+    "model_unet_labeler": (
+        "Модель U-Net…", "Выберите семантическую модель U-Net / U-Net++",
+        "Модели (*.pth *.pt *.onnx *.param)", False,
+        "Checkpoint с метаданными или экспорт ONNX / NCNN.",
+    ),
     "model_onnx": (
         "ONNX / NCNN…",
         "Выберите семантическую модель ONNX или NCNN",

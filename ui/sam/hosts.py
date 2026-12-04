@@ -53,6 +53,10 @@ class LabelerSamHost(SamHost):
             self.owner.auto_stack.setCurrentIndex(self.owner.auto_backend_combo.currentIndex())
         self.owner.auto_backend_combo.currentIndexChanged.connect(changed)
 
+    def can_start(self):
+        unet = getattr(self.owner, 'unet_controller', None)
+        return unet is None or unet.job is None
+
     def image_ready(self):
         return self.owner._current_frame_ready()
 
