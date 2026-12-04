@@ -554,6 +554,10 @@ assert [c.tabs.tabText(i) for i in range(4)]==['Вход / модели','Нас
 assert 'search_method' not in c.controls and 'development' not in c.controls
 assert c.controls['fixed_control'].isChecked()
 assert c._search_settings()['search_depth']=='standard'
+assert c.groups.columnCount()==12
+assert c.groups.horizontalHeaderItem(5).text()=='Precision'
+assert c.forms['filters'].parentWidget().isHidden()
+assert c.forms['advanced'].parentWidget().isHidden()
 c.apply_parameters(dict(roi='otsu_reconstruction_ellipse'))
 assert c.parameters()['roi']=='otsu_reconstruction_ellipse'
 assert not c.controls['fill_holes'].isEnabled()

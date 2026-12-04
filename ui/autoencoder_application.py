@@ -189,8 +189,8 @@ class AutoencoderApplication:
         self.field(advanced,'background','Фон индексной маски',(0,65535),0)
         self.field(advanced,'ignore','Ignore ID (пусто — нет)',str,'')
         self.field(self.forms['auto'],'iou','IoU сопоставления',(0.001,1.),.5)
-         self.field(self.forms['auto'],'objective','Цель',[('F1 объектов','object_f1'),('F2 объектов','object_f2'),('Recall объектов','object_recall'),('Precision объектов','object_precision'),('F1 снимков','image_f1'),('Dice масок','dice'),('IoU масок','iou'),('Доля дефекта в ROI','void_area')],'object_f1')
-        self.groups=QTableWidget(0,13);self.groups.setHorizontalHeaderLabels(['Модель / split','Эталон','F1 объектов','Dice','Качество цели','Полнота','F1 снимков','Recall объектов','ROC-AUC','Время, с','TP','FP','FN'])
+        self.field(self.forms['auto'],'objective','Цель',[('F1 объектов','object_f1'),('F2 объектов','object_f2'),('Recall объектов','object_recall'),('Precision объектов','object_precision'),('F1 снимков','image_f1'),('Dice масок','dice'),('IoU масок','iou'),('Доля дефекта в ROI','void_area')],'object_f1')
+        self.groups=QTableWidget(0,12);self.groups.setHorizontalHeaderLabels(['Модель / split','Оценено','TP','FP','FN','Precision','Recall','F1 объектов','Dice','IoU','FP / снимок','Целевая метрика'])
         self.groups.setSelectionBehavior(QAbstractItemView.SelectRows);self.forms['reference'].addRow(self.groups)
         self._button(self.forms['reference'],'Применить параметры выбранной строки',self.apply_group)
         self._button(self.forms['reference'],'Экспортировать пресет, выбранный на VAL…',self.export_winner)
@@ -215,8 +215,6 @@ class AutoencoderApplication:
         nav=o.nav_widget
         nav.requested.connect(lambda key:self.load_source(key) if key in ('yolo_yaml','unet_yaml','coco') else None)
         nav.add_output('ae_save',caption='Сохранить текущий эксперимент…',callback=self.save_current,enabled_when=lambda:self.current is not None)
-        nav.add_output('ae_open',caption='Открыть эксперимент…',callback=self.open_saved)
-        nav.add_output('ae_reprocess',caption='Пересчитать постобработку…',callback=self.reprocess)
         for fmt in ('yolo','masks','coco'):nav.add_output('ae_export_'+fmt,caption='Экспорт '+fmt.upper()+'…',callback=lambda checked=False,fmt=fmt:self.export(fmt))
         o.ae_perc_spin.hide();o.chk_ae_use_ckpt_thr.hide();o.ae_threshold_label.hide()
         self._build_view_controls(preview)
@@ -243,7 +241,7 @@ class AutoencoderApplication:
                 widget.setVisible(visible)
                 form.labelForField(widget).setVisible(visible)
             total=models*((broad+refine)*counts['train']+finalists*counts['val']+counts['test']*(1+self.controls['fixed_control'].isChecked()))
-            self.budget_info.setText(f'До {total:,} оценок «снимок × комбинация». Для TEST используется один пресет на модель.')
+            self.budget_info.setText(f'До {total:,} оценок «снимок × комбинация». TEST: оптимизированный пресет'+(' и общий контроль.' if self.controls['fixed_control'].isChecked() else '.'))
         self.budget_info=self._hint(form,'')
         self._update_budget=update_budget
         for widget in custom:widget.valueChanged.connect(update_budget)
@@ -432,8 +430,6 @@ class AutoencoderApplication:
                 self.render(self.current)
             except Exception as error:self.owner.processing_status.setText(str(error));self.owner.log("Постобработка: "+str(error))
 
-    def bga_profile(self):self.apply_parameters(dict(roi='otsu_reconstruction',polarity='dark',roi_sigma=1.,sigma=1.5,percentile=95.,min_area=15.,units='model'))
-
     def mode_changed(self,*_):
         yolo=self.mode.currentData()=='yolo';o=self.owner
         for widget in (o.btn_load_model,o.conf_spin,o.iou_spin,o.imgsz_spin,o.chk_show_boxes,o.objects_list):widget.setEnabled(yolo)
@@ -569,6 +565,11 @@ class AutoencoderApplication:
                 self.reference_jobs.pop('reference').close()
             self.source_descriptor=result['reference'];self.splits=(result['reference'] or {}).get('members',{})
             self.duplicate_groups=[]
+            self.search_info.setText('Группы копий не должны пересекать TRAIN / VAL / TEST.')
+            if getattr(self,'reference_jobs',{}).get('roi_reference'):
+                self.reference_jobs.pop('roi_reference').close()
+            self.roi_reference=None
+            self.roi_info.setText('Для нового набора независимая ROI-разметка не назначена.')
             self.reference=deepcopy(self.source_descriptor)
             self.ref_info.setText('Эталон: разметка загруженного источника.' if self.reference else 'Эталон дефектов не выбран.')
             self.owner._load_images(result['images']);self.populate_files(result['images'])
@@ -622,11 +623,6 @@ class AutoencoderApplication:
         from ui.operation_progress import track_task
         track_task(self.owner,job,'Чтение эталона',progress=job.progress_changed);job.start()
 
-    def source_as_reference(self):
-        if self.source_descriptor:
-            self.reference=deepcopy(self.source_descriptor);self.ref_info.setText('Эталон: разметка загруженного источника. Проверьте классы дефектов.')
-            self._show_splits()
-
     def add_models(self):
         paths,_=sources.get_open_file(self.owner,'model_torch',multiple=True)
         for path in paths:
@@ -678,6 +674,8 @@ class AutoencoderApplication:
         try:
             request=deepcopy(self.last['request']) if resume and self.last else self.request()
             if optimize:
+                if not self.reference or not all(self._split_counts().values()):
+                    raise ValueError('Загрузите размеченный набор с непустыми TRAIN / VAL / TEST на странице «Запуск».')
                 fp_limit=self.value(self.controls['max_fp_per_image'])
                 request.update(self._search_settings(),images=list(self.owner.image_paths),optimize=True,tune=True,
                                search_method='random',development=False,fixed_control=self.value(self.controls['fixed_control']),max_fp_per_image=None if fp_limit<0 else fp_limit,
@@ -687,6 +685,8 @@ class AutoencoderApplication:
                 raise ValueError('Эксперимент завершён. Для нового запуска выберите новую папку.')
             if resume and request.get('tune') and not request.get('optimize'):
                 raise ValueError('Старый VAL-only подбор больше не поддерживается в интерфейсе; запустите новый полный эксперимент.')
+            if not request.get('images') or not request.get('models'):
+                raise ValueError('Загрузите снимки и хотя бы одну модель AE/VAE.')
             destination=self.last['root'] if resume else self.output.text().strip()
             if not destination:raise ValueError('Укажите новую/пустую папку результатов.')
             from utils_new.autoencoders.experiments import run_experiment
@@ -765,9 +765,16 @@ class AutoencoderApplication:
                 if (split=='all' or row['split']==split) and (not model or row['model']==model)]
         self.groups.setRowCount(len(groups))
         for index,row in enumerate(groups):
-            summary=row['summary'];values=(model_display_name(row['model'],row.get('model_config'))+' / '+row['split'],f'{summary["known"]}/{summary["expected"]}',summary['object_metrics'].get('f1'),(summary.get('pixel_metrics') or {}).get('Dice'),row.get('quality'),('Готово' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}, кропов={summary.get("crops",0)}, без YOLO={summary["no_objects"]}',summary['image_metrics'].get('f1'),summary['object_metrics'].get('recall'),summary['image_metrics'].get('roc_auc'),round(summary['seconds'],3),*(summary['object_counts'][key] for key in ('tp','fp','fn')))
+            summary=row['summary'];objects=summary['object_metrics'];pixel=summary.get('pixel_metrics') or {}
+            values=(model_display_name(row['model'],row.get('model_config'))+' / '+row['split'],
+                    f'{summary["known"]}/{summary["expected"]}',
+                    *(summary['object_counts'][key] for key in ('tp','fp','fn')),
+                    objects.get('precision'),objects.get('recall'),objects.get('f1'),pixel.get('Dice'),pixel.get('IoU'),
+                    summary.get('fp_per_image'),row.get('quality'))
+            details=('Полная оценка' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}; кропов={summary.get("crops",0)}; без YOLO={summary["no_objects"]}'
             for col,value in enumerate(values):
-                item=QTableWidgetItem('—' if value is None else str(value));item.setData(Qt.UserRole,row);item.setToolTip(row['model']+'\n'+str(row.get('model_config',{})));self.groups.setItem(index,col,item)
+                text='—' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
+                item=QTableWidgetItem(text);item.setData(Qt.UserRole,row);item.setToolTip(row['model']+'\n'+details+'\n'+str(row.get('model_config',{})));self.groups.setItem(index,col,item)
         self._filter_cases()
 
     def apply_group(self):
@@ -901,31 +908,6 @@ class AutoencoderApplication:
         job.result_ready.connect(accepted);job.failed.connect(lambda text:QMessageBox.warning(self.owner,'Эксперимент',text))
         from ui.operation_progress import track_task
         track_task(self.owner,job,'Открытие эксперимента');job.start()
-
-    def replay_pipeline(self):
-        if self.job:return
-        from PyQt5.QtWidgets import QFileDialog
-        from utils_new.autoencoders.pipeline import frozen_test_request
-        from utils_new.autoencoders.experiments import run_experiment
-        path,_=QFileDialog.getOpenFileName(self.owner,'Выберите optimized_pipeline.json','','JSON (*.json)')
-        if not path:return
-        try:
-            request=frozen_test_request(path)
-        except (OSError,ValueError,TypeError,KeyError) as error:
-            QMessageBox.warning(self.owner,'Pipeline AE/VAE',str(error));return
-        if QMessageBox.question(self.owner,'Pipeline AE/VAE',
-            f"Повторить фиксированный pipeline на {len(request['images'])} исходных TEST снимках? Это не новая независимая оценка.")!=QMessageBox.Yes:return
-        output=sources.get_directory(self.owner,'model_export_dir')
-        if not output:return
-        current_model=self.owner.ae_model
-        def compute(cancel,job):
-            if current_model is not None:current_model.to('cpu')
-            return run_experiment(request,output,cancel=cancel,
-                progress=lambda done,total:self._report_progress(job,done,total),
-                on_record=lambda row:job.publish(job.row_ready,row),
-                log=lambda text:job.publish(job.message,text))
-        self.active_root=str(Path(output).resolve());self.active_request=deepcopy(request)
-        self._launch(compute,'Повтор фиксированного TEST pipeline')
 
     def reprocess(self):
         if not self.last:return
