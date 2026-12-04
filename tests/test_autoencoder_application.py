@@ -609,6 +609,59 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertTrue(set(ranges['mse']['observed'])<={r['absolute_threshold'] for r in recipes})
 
 
+    def test_source_metadata_change_accepts_identical_bytes_not_changed_content(self):
+        from utils_new.autoencoders.experiments import _fingerprints,_unchanged,SourceChangedError
+        request=self.request()
+        request['fingerprints']=_fingerprints(request,None)
+        path=self.labels/'image1.txt'
+        original=path.read_bytes()
+        fingerprint=dict(request['fingerprints'][str(path)])
+        stat=path.stat()
+        os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+        self.assertNotEqual(path.stat().st_mtime_ns,fingerprint['mtime_ns'])
+        _unchanged(request,str(path))
+        self.assertEqual(request['fingerprints'][str(path)],fingerprint)
+        path.write_bytes(original.replace(b'.3',b'.2',1))
+        self.assertEqual(path.stat().st_size,fingerprint['size'])
+        os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns+4_000_000_000))
+        with self.assertRaisesRegex(SourceChangedError,'SHA-256'):
+            _unchanged(request,str(path))
+
+    def test_optimization_aborts_on_changed_label_without_repeated_case_errors(self):
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+            search_space=dict(absolute_threshold=[.1,.2]))
+        target=self.labels/'image1.txt'
+        seen=[]
+        def mutate(row):
+            seen.append(row)
+            if len(seen)==1:target.write_text('0 .2 .4 .3 .4\n\n')
+        result=self.run_case(request,'changed_source',on_record=mutate)
+        summary=result['summary']
+        self.assertEqual(summary['status'],'failed')
+        self.assertIn('image1.txt',summary['failure'])
+        self.assertIn('размер',summary['failure'])
+        self.assertLessEqual(len(seen),2)
+        self.assertFalse(summary['winners'])
+        self.assertFalse(any(row['split'] in ('val','test','test_fixed') for row in result['records']))
+
+    def test_optimization_accepts_label_timestamp_only_change(self):
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)},
+            search_space=dict(absolute_threshold=[.1,.2]))
+        target=self.labels/'image1.txt'
+        seen=[]
+        def touch(row):
+            seen.append(row)
+            if len(seen)==1:
+                stat=target.stat()
+                os.utime(target,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+        result=self.run_case(request,'touched_source',on_record=touch)
+        self.assertEqual(result['summary']['status'],'completed')
+        self.assertTrue(result['summary']['winners'])
+        self.assertTrue(all(row['status']=='ok' for row in result['records']))
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

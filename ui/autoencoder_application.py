@@ -792,7 +792,8 @@ class AutoencoderApplication:
             if self.job is not job:return
             from utils_new.import_export.autoencoder import read_experiment
             self.last=value if value.get('request') else read_experiment(value['root']);self._show_summary()
-            if value['summary'].get('validation')=='train/val/test':
+            summary=value['summary']
+            if summary.get('validation')=='train/val/test' and any(g['split']=='test' for g in summary.get('groups',[])):
                 self.controls['result_split'].setCurrentIndex(self.controls['result_split'].findData('test'))
             else:self.controls['result_split'].setCurrentIndex(self.controls['result_split'].findData('all'))
             self.tabs.setCurrentIndex(3)

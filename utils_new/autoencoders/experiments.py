@@ -216,9 +216,13 @@ def validate_optimization_sources(request, parts, cancel):
             # Test annotations are checked only after the winner is frozen.
             if split=='test':
                 continue
+            _unchanged(request,image,cancel=cancel)
+            for label_path in _reference_paths(request,image):_unchanged(request,label_path,cancel=cancel)
             shape=image_size_from_file(image)[::-1]
             truth=require_truth(request,image,reference,shape)
             independent_roi(request,image,shape,truth)
+            _unchanged(request,image,cancel=cancel)
+            for label_path in _reference_paths(request,image):_unchanged(request,label_path,cancel=cancel)
             negative_counts[split]+=not truth['positive']
     if request.get('max_fpr',1)<1 and not all(negative_counts.values()):
         raise ValueError('FPR не определён без отрицательных снимков в train и val; используйте FP/снимок.')
@@ -274,11 +278,34 @@ def _fingerprints(request,cancel):
     return result
 
 
-def _unchanged(request,path):
+class SourceChangedError(ValueError):
+    """The current input cannot be verified against the frozen experiment."""
+
+
+def _unchanged(request,path,*,cancel=None):
+    """Fast metadata check, then content verification if metadata changed.
+
+    Do not mutate the request fingerprint: it is part of the saved provenance.
+    A timestamp-only change is not a change to image or annotation content.
+    """
     expected=request['fingerprints'].get(path,{})
-    stat=Path(path).stat()
-    if (stat.st_size,stat.st_mtime_ns)!=(expected.get('size'),expected.get('mtime_ns')):
-        raise ValueError('Источник изменился после запуска: '+path)
+    expected_hash=expected.get('sha256')
+    try:
+        stat=Path(path).stat()
+        if expected_hash and (stat.st_size,stat.st_mtime_ns)==(expected.get('size'),expected.get('mtime_ns')):
+            return
+        if not expected_hash:
+            raise SourceChangedError('Источник не был подтверждён при запуске: '+path)
+        if stat.st_size!=expected.get('size'):
+            raise SourceChangedError(f'Источник изменился после запуска (размер {expected.get("size")} → {stat.st_size} байт): {path}')
+        digest=digest_file(path,cancel_check=cancel.is_set if cancel is not None else None)
+        after=Path(path).stat()
+        if (stat.st_size,stat.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
+            raise SourceChangedError('Источник изменяется во время повторной проверки SHA-256: '+path)
+        if digest!=expected_hash:
+            raise SourceChangedError(f'Источник изменился после запуска (SHA-256 {expected_hash} → {digest}): {path}')
+    except OSError as error:
+        raise SourceChangedError(f'Источник недоступен после запуска: {path}: {error}') from error
 
 
 def _reference_paths(request,image):
@@ -795,13 +822,11 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     cached=raw_cache.get(image) if optimize else None
                     if not cached:shutil.rmtree(scratch,ignore_errors=True)
                     try:
-                        stat=Path(image).stat();fingerprint=req['fingerprints'][image]
-                        if (stat.st_size,stat.st_mtime_ns)!=(fingerprint['size'],fingerprint['mtime_ns']):raise ValueError('Источник изменился после запуска.')
-                        for label_path in _reference_paths(req,image):_unchanged(req,label_path)
+                        _unchanged(req,image,cancel=cancel)
+                        for label_path in _reference_paths(req,image):_unchanged(req,label_path,cancel=cancel)
                         native=read_image_for_ae(image,loaded.config)
                         if native is None:raise ValueError('Снимок не прочитан.')
-                        after=Path(image).stat()
-                        if (after.st_size,after.st_mtime_ns)!=(fingerprint['size'],fingerprint['mtime_ns']):raise ValueError('Источник изменился во время чтения.')
+                        _unchanged(req,image,cancel=cancel)
                         detections=[None]
                         if detector is not None:
                             cache=writer.root/'.work'/('yolo_'+key_for(image)+'.json')
@@ -848,8 +873,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             independent_roi(req,image,native.shape[:2],truth)
                         else:
                             truth=application_reference_sample(req.get('reference'),image,native.shape[:2],classes=req.get('defect_classes',[]),background=req.get('background',0),ignore=req.get('ignore'))
-                        for label_path in _reference_paths(req,image):_unchanged(req,label_path)
+                        for label_path in _reference_paths(req,image):_unchanged(req,label_path,cancel=cancel)
                     except CancelledError:raise
+                    except SourceChangedError as error:
+                        # All recipes depend on the same frozen inputs; a genuine
+                        # change invalidates the optimization, not just one case.
+                        if optimize or replay:raise
+                        failure=str(error)
                     except Exception as error:failure=str(error)
                     if optimize and (split=='train' or split=='test' and req.get('fixed_control')) and not failure and not cached and crop_bytes+raw_bytes+yolo_bytes<=cache_limit:
                         raw_cache[image]=(values,batch,crop_bytes);raw_bytes+=crop_bytes
