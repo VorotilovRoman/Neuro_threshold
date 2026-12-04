@@ -7,6 +7,8 @@ from PyQt5.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QLayout
 
 # Stable action keys; one caption/filter/meaning across every consumer.
 ACTIONS = {
+    'ae_split_manifest': ('Разбиение AE…', 'Выберите split.json', 'JSON (*.json)', False,
+                          'Манифест происхождения обучающей выборки выбранного checkpoint.'),
     'sahi_manifest': ('Параметры SAHI из манифеста…','Параметры SAHI из sahi_manifest.json','JSON (*.json)',False,
                       'Размер тайла и перекрытие из манифеста подготовки SAHI. Пороги модели и объединения не меняются.'),
     'audit_report': ('Отчёт анализа…', 'Отчёт анализа датасета', 'Отчёт (*.json *.md)', False,

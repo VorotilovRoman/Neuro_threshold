@@ -127,6 +127,28 @@ assert view.isHidden() and toolbar.height()<=idle+1
 close(root)
 ''')
 
+    def test_shared_header_stack_ignores_hidden_page_height_and_restores_current(self):
+        self.gui('''
+from ui.data_controls import CurrentHeaderStack
+from ui.operation_progress import share_progress
+root=QWidget();layout=QVBoxLayout(root);stack=CurrentHeaderStack()
+layout.addWidget(stack);layout.addStretch()
+first=DataControlsWidget(navigation=True);second=DataControlsWidget(navigation=True)
+stack.addWidget(first);stack.addWidget(second)
+hub=share_progress(root,[first,second]);root.resize(550,300);root.show();QTest.qWait(40)
+idle=first.height()
+second.setMinimumHeight(idle+60);second.updateGeometry();QTest.qWait(30)
+assert first.height()==idle,(first.height(),idle)
+token=hub.begin('Проверка',lambda:None);hub.update(token,1,3);QTest.qWait(40)
+view=first.progress_view
+assert view.isVisible() and first.rect().contains(view.mapTo(first,view.rect().bottomRight()))
+hub.finish(token);QTest.qWait(40)
+assert view.isHidden() and first.height()<=idle+1,(first.height(),idle)
+stack.setCurrentIndex(1);QTest.qWait(30);assert second.height()>=idle+60
+stack.setCurrentIndex(0);QTest.qWait(30);assert first.height()<=idle+1
+close(root)
+''')
+
     def test_real_workers_keep_other_jobs_alive_and_shutdown_ignores_late_signals(self):
         self.gui('''
 root=QMainWindow();controls=DataControlsWidget();root.setCentralWidget(controls);root.show()

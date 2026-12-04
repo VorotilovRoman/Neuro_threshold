@@ -698,12 +698,11 @@ class AutoencoderApplication:
             item=QListWidgetItem(model_display_name(path));item.setToolTip(path);item.setData(Qt.UserRole,dict(path=path));self.model_list.addItem(item)
 
     def assign_split_manifest(self):
-        from PyQt5.QtWidgets import QFileDialog
         items=self.model_list.selectedItems()
         if not items:
             QMessageBox.information(self.owner,'Происхождение AE','Выберите checkpoint в списке моделей.')
             return
-        path,_=QFileDialog.getOpenFileName(self.owner,'Выберите split.json','','JSON (*.json)')
+        path,_=sources.get_open_file(self.owner,'ae_split_manifest')
         if path:
             for item in items:
                 row=item.data(Qt.UserRole);row['split_manifest']=path;item.setData(Qt.UserRole,row)

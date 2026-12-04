@@ -215,7 +215,8 @@ keys=['threshold','gradient','interactive','traditional_ml','deep_learning','lab
 app=QApplication([]);window=ImagePlayer([(key,key) for key in keys]);window.show();app.processEvents()
 window._tab_widgets[7].auto_run_yolo=False
 with tempfile.TemporaryDirectory() as directory:
- image=Path(directory)/'снимок.png';cv2.imwrite(str(image),np.full((40,80,3),100,np.uint8))
+ from utils_new.import_export.images import write_image
+ image=Path(directory)/'снимок.png';assert write_image(image,np.full((40,80,3),100,np.uint8)) is not False and image.is_file()
  for key,owner in zip(keys,window._tab_widgets):
   panel=owner.nav_widget.source_widget
   with patch.object(QFileDialog,'getOpenFileNames',return_value=([str(image)],'')) as picker:

@@ -5,7 +5,7 @@ model inference or filesystem writes happen while configuring this component.
 """
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer, QSignalBlocker
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QSpacerItem)
+                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QSpacerItem, QLayout)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
 
 TOOLBAR_STYLE = """
@@ -206,6 +206,8 @@ class DataControlsWidget(DatasetSourceWidget):
         self._layout.invalidate()
         self.updateGeometry()
         parent = self.parentWidget()
+        if isinstance(parent, CurrentHeaderStack) and parent.currentWidget() is self:
+            parent.sync_current_height()
         # The task toolbar can be inside a QStackedWidget and its switcher.
         # Activate ancestors from outside in so the row actually gets space.
         ancestors = []
@@ -774,6 +776,49 @@ class DataControlsWidget(DatasetSourceWidget):
 
 
 
+class CurrentHeaderStack(QStackedWidget):
+    """A shared toolbar occupies only the height of its current page.
+
+    QStackedWidget's default height hint is the maximum of *all* pages.
+    Hidden training families share the progress hub and can have taller
+    headers, so that default leaves a blank row after operations settle.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.layout().setSizeConstraint(QLayout.SetNoConstraint)
+        self.currentChanged.connect(self.sync_current_height)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        page = self.currentWidget()
+        if page is not None:
+            hint.setHeight(page.sizeHint().height() + 2 * self.frameWidth())
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        page = self.currentWidget()
+        if page is not None:
+            hint.setHeight(page.minimumSizeHint().height() + 2 * self.frameWidth())
+        return hint
+
+    def sync_current_height(self, *_):
+        page = self.currentWidget()
+        if page is None:
+            return
+        height = max(self.sizeHint().height(), self.minimumSizeHint().height())
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+            self.updateGeometry()
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.LayoutRequest:
+            self.sync_current_height()
+        return handled
+
+
 class DataControlsSwitcher(QWidget):
     """Common task selector for independent source/output/navigation sessions."""
     current_changed = pyqtSignal(int)
@@ -789,7 +834,7 @@ class DataControlsSwitcher(QWidget):
         self.selector.setMinimumWidth(112)
         self.selector.setToolTip("Задача разметки; полное название доступно в раскрытом списке.")
         layout.addWidget(self.selector)
-        self.stack = QStackedWidget()
+        self.stack = CurrentHeaderStack()
         layout.addWidget(self.stack, 1)
         self.selector.currentIndexChanged.connect(self._change)
 

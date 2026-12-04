@@ -183,7 +183,9 @@ w=ImagePlayer([('interactive','Interactive')]);w.show();owner=w._tab_widgets[0]
 with tempfile.TemporaryDirectory() as directory:
     path=Path(directory)/'frame.png'
     image=np.full((40,80,3),220,np.uint8);image[10:30,20:60]=20
-    cv2.imwrite(str(path),image);owner._load_images([str(path)]);app.processEvents()
+    from utils_new.import_export.images import write_image
+    assert write_image(path,image) is not False and path.is_file()
+    owner._load_images([str(path)]);until(lambda: owner._lazy_cache.is_loaded(0));app.processEvents()
     view=owner.image_view;owner.params_widget.brush_radius.setValue(2)
     def point(x,y):return view.mapFromScene(QPointF(x,y))
     owner.activate_fg_tool()
@@ -206,8 +208,8 @@ with tempfile.TemporaryDirectory() as directory:
     owner.params_widget.mcv_iterations.setValue(20)
     owner.run_segmentation();until(lambda:not owner.jobs.busy and owner.mask is not None)
     assert owner.mask[20,40]==255 and owner.mask[0,0]==0
-    owner._lazy_cache.shutdown()
-QTimer.singleShot(10,w.close);assert exec_window(w,app)==0
+    # Keep the fixture alive until pending display events and window close finish.
+    QTimer.singleShot(10,w.close);assert exec_window(w,app)==0
 """)
 
 
