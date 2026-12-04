@@ -116,7 +116,7 @@ python dependency_health.py --load --extra all
 | [Обучение модели](docs/yolo_train.md) | YOLO, U-Net, DeepLab, SAM/SAM2, AE/VAE, MAE/FCMAE; экспорт ONNX/NCNN |
 | [Демонстрация результата](docs/yolo_demo.md) | YOLO, пороговые пресеты и ансамбль |
 | [Сортировка с YOLO](docs/yolo_sort.md) | Поиск и отбор снимков по объектам |
-| [YOLO + AE/VAE](docs/yolo_aeb.md) | Кропы, реконструкция и карта ошибок |
+| [Применение AE/VAE](docs/yolo_aeb.md) | Снимки/YOLO-кропы, пакетные эксперименты, эталон, сравнение и подбор |
 | [Настройки](docs/settings.md) | Шрифты, тема, оформление аннотаций/Pose/SAM, классы и навигация |
 
 Каждая инструкция содержит актуальный скриншот. Они сняты с текущего приложения
