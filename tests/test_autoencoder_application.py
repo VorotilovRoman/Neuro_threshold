@@ -315,6 +315,48 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(result['summary']['status'],'cancelled');self.assertFalse(result['summary']['groups'][0]['summary']['eligible'])
         self.assertEqual(result['summary']['groups'][0]['expected'],4)
 
+    def test_reprocess_partial_source_keeps_denominator(self):
+        stop=threading.Event()
+        self.run_case(cancel=stop,on_record=lambda _:stop.set())
+        result=reprocess_experiment(self.root/'run',self.root/'derived',PARAM)
+        group=result['summary']['groups'][0]
+        self.assertEqual(group['expected'],4)
+        self.assertEqual(group['summary']['checked'],1)
+        self.assertFalse(group['summary']['eligible'])
+        self.assertEqual(result['summary']['status'],'completed_with_errors')
+        self.assertEqual(result['summary']['validation'],'exploratory_reprocess')
+
+    def test_test_exposure_and_copied_roi(self):
+        import hashlib, shutil
+        digest=hashlib.sha256(Path(self.images[3]).read_bytes()).hexdigest()
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)})
+        self.loaded.metadata=dict(data_info=dict(exposure_sha256=dict(train=['a'*64],val=[digest],calibration=[]),exposure_complete=True))
+        result=self.run_case(request,'leaked')
+        self.assertEqual(result['summary']['status'],'completed_with_errors')
+        self.assertEqual(result['summary']['independence'][str(self.model)]['status'],'rejected')
+        self.assertEqual(self.network.calls,0)
+        self.loaded.metadata={}
+        request['strict_independence']=True
+        result=self.run_case(request,'unknown')
+        self.assertEqual(result['summary']['independence'][str(self.model)]['status'],'rejected')
+        request['strict_independence']=False
+        copied=self.root/'copied';shutil.copytree(self.labels,copied)
+        request['roi_reference']=load_application_reference(copied,kind='labels',images=self.images,format_hint='detect')
+        with self.assertRaisesRegex(ValueError,'ROI совпадает'):
+            self.run_case(request,'copied_roi')
+
+    def test_reprocess_test_not_ranked(self):
+        request=self.request(tune=True,splits={path:['val' if i<2 else 'test'] for i,path in enumerate(self.images)},
+                             search_space=dict(absolute_threshold=[.1,.2]))
+        self.run_case(request)
+        result=reprocess_experiment(self.root/'run',self.root/'derived',PARAM)
+        test=[g for g in result['summary']['groups'] if g['split']=='test']
+        self.assertEqual(len(test),1)
+        self.assertIsNone(test[0]['quality'])
+        self.assertEqual(result['summary']['validation'],'exploratory_reprocess')
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

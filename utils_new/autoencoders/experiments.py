@@ -171,7 +171,9 @@ def validate_optimization_sources(request, parts, cancel):
             # Test annotations are checked only after the winner is frozen.
             if split=='test':
                 continue
-            require_truth(request,image,reference,image_size_from_file(image)[::-1])
+            shape=image_size_from_file(image)[::-1]
+            truth=require_truth(request,image,reference,shape)
+            independent_roi(request,image,shape,truth)
 
 
 def require_truth(request,image,reference,shape):
@@ -187,8 +189,20 @@ def require_truth(request,image,reference,shape):
     return truth
 
 
+def independent_roi(request,image,shape,truth):
+    roi=application_reference_sample(request.get('roi_reference'),image,shape,
+        classes=request.get('roi_classes',[]),background=request.get('background',0),ignore=request.get('ignore'))
+    if roi is not None and truth is not None:
+        valid=truth['valid'] & roi['valid']
+        target=truth['mask'] & valid
+        if target.any() and np.array_equal(target,roi['mask'] & valid):
+            raise ValueError('ROI совпадает с непустой маской дефектов: '+image)
+    return roi
+
+
 def _fingerprints(request,cancel):
     files=set(request['images'])|{row['path'] for row in request['models']}
+    files.update(row['split_manifest'] for row in request['models'] if row.get('split_manifest'))
     if request.get('input_mode')=='yolo' and request.get('yolo_path'):
         path=Path(request['yolo_path']);related=[path]
         if path.is_dir():related=list(path.rglob('*'));related=[p for p in related if p.is_file()]
@@ -383,9 +397,11 @@ class ExperimentWriter:
         summary=dict(artifact_bytes=artifact_bytes,status=status,failure=request.get('failure'),input_mode=request.get('input_mode','images'),
                      roi_source=(request.get('roi_reference') or {}).get('source'),groups=groups,records=len(self.records),
                      comparison=request.get('comparison','common'),winners=winners,model_issues=request.get('model_issues',{}),
+                     independence=request.get('independence',{}),
                      selected_model=model_winner['model'] if model_winner else None,
                      rankings={split:[row['id'] for row in rows] for split,rows in split_groups.items()},
-                     validation='train/val/test' if request.get('optimize') and request.get('tune') else
+                     validation='exploratory_reprocess' if request.get('exploratory') else
+                                 'train/val/test' if request.get('optimize') and request.get('tune') else
                                 'val/test' if request.get('tune') and not request.get('development') else
                                 'development' if request.get('tune') else 'fixed_recipe',
                      warnings=['Семантическая маска: соприкасающиеся дефекты могут образовать один объект.',
@@ -439,6 +455,10 @@ class ExperimentWriter:
         def cell(value):
             return 'N/A' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
         info=f'Статус {status}. Протокол {summary["validation"]}. Выборки {counts}.'
+        if request.get('exploratory'):info+=' Повторная обработка — исследовательская, не новая независимая оценка TEST.'
+        if any(row.get('status')!='exact_hash_checked' for row in summary['independence'].values()):
+            info+=' Независимость TEST не подтверждена для всех моделей; результаты исследовательские.'
+        if summary['independence']:info+=' Проверка SHA-256 не доказывает независимость групп исходных снимков.'
         if model_winner:info+=' Модель выбрана на VAL: '+Path(model_winner['model']).name+'.'
         if request.get('model_issues'):info+=' '+str(request['model_issues'])
         lines=['# Эксперимент AE/VAE','',info,'','| '+' | '.join(headings)+' |',
@@ -450,7 +470,7 @@ class ExperimentWriter:
         write_text_atomic(self.root/'report.html','<!doctype html><meta charset="utf-8"><title>AE/VAE</title>'
                           '<h1>Эксперимент AE/VAE</h1><p>'+escape(info)+'</p><table border="1"><thead><tr>'
                           +''.join('<th>'+escape(value)+'</th>' for value in headings)+'</tr></thead><tbody>'+table+'</tbody></table>')
-        return dict(root=str(self.root),request={key:value for key,value in request.items() if key not in ('winners','model_issues','failure')},
+        return dict(root=str(self.root),request={key:value for key,value in request.items() if key not in ('winners','model_issues','failure','independence')},
                     summary=summary,records=self.records)
 
 
@@ -465,6 +485,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     if optimize: req.update(tune=True, development=False)
     req['images']=list(dict.fromkeys(str(Path(p).resolve()) for p in req['images']))
     req['models']=[dict(entry,path=str(Path(entry['path']).resolve())) for entry in req['models']]
+    for entry in req['models']:
+        if entry.get('split_manifest'):
+            entry['split_manifest']=str(Path(entry['split_manifest']).resolve())
+        else:
+            parent=Path(entry['path']).parent
+            candidate=(parent.parent if parent.name=='weights' else parent)/'split.json'
+            if candidate.is_file():entry['split_manifest']=str(candidate.resolve())
     req['models']=list({key_for(entry):entry for entry in req['models']}.values())
     if req.get('yolo_path'):req['yolo_path']=str(Path(req['yolo_path']).resolve())
     if not req['images'] or not req['models']:raise ValueError('Загрузите снимки и выберите модели.')
@@ -536,7 +563,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     writer=ExperimentWriter(directory,req,resume);writer.request_level=req.get('save_level','maps')
     done_ids={row['id'] for row in writer.records if row['status']=='ok'}
     groups={};done=0;started=time.monotonic();status='completed'
-    winners={};model_issues={};records_by_group=defaultdict(dict)
+    winners={};model_issues={};independence={};records_by_group=defaultdict(dict)
     for record in writer.records:records_by_group[record['group']][record['id']]=record
     split_sizes=dict(train=len(training),val=len(validation),test=len(testing),test_fixed=len(testing),all=len(validation))
     first_split='train' if optimize else 'val' if req.get('tune') else 'all'
@@ -583,16 +610,19 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
             try:
                 _unchanged(req,path);loaded=load_autoencoder(path,'cpu');_unchanged(req,path);device=resolve_device(req.get('device','auto'));loaded.model.to(device)
                 log(f'arch={loaded.config.get("arch")}; input={loaded.config.get("img_w")}×{loaded.config.get("img_h")}; preprocessing={loaded.config.get("preprocessing_version")}; device={device}')
+                if testing:
+                    from utils_new.autoencoders.provenance import check_test_exposure
+                    split_path=model_entry.get('split_manifest')
+                    if split_path:_unchanged(req,split_path)
+                    independence[path]=check_test_exposure(
+                        getattr(loaded,'metadata',{}) or {},
+                        {req['fingerprints'][image]['sha256'] for image in testing},
+                        split_path=split_path,strict=bool(req.get('strict_independence')))
+                    if split_path:_unchanged(req,split_path)
+                    if independence[path]['status']=='unverified':
+                        log('Независимость test не подтверждена полными встроенными метаданными: '+path)
                 if optimize:
                     from utils_new.autoencoders.search import compatible_recipe
-                    metadata=getattr(loaded,'metadata',{}) or {}
-                    training_hashes=set((metadata.get('data_info') or {}).get('train_sha256',[]))
-                    state=metadata.get('training_state') or {}
-                    training_hashes.update(item['sha256'] for item in state.get('split_manifest',{}).get('train',[]))
-                    if training_hashes & {req['fingerprints'][image]['sha256'] for image in testing}:
-                        raise ValueError('Точный снимок test использовался для обучения checkpoint.')
-                    if not training_hashes:
-                        log('В checkpoint нет хешей обучения: пересечение с обучением модели не подтверждено.')
                     def allowed(recipe):
                         return compatible_recipe(recipe,req,loaded.calibration)
                     base=application_config((model_entry.get('parameters') if req.get('comparison')=='per_model' else None) or req['parameters'])
@@ -608,8 +638,9 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     if group['model']==path:group.update(model_config=loaded.config,calibration=loaded.calibration)
             except CancelledError:raise
             except Exception as error:
-                if optimize:
+                if optimize or testing:
                     model_issues[path]=str(error);log(path+': '+str(error))
+                    if testing:independence[path]=dict(status='rejected',reason=str(error))
                     continue
                 for image in validation:
                     for parameters in variants:
@@ -684,6 +715,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         inference_seconds=0. if cached else time.monotonic()-inference_started
                         if optimize:
                             truth=require_truth(req,image,req['reference'],native.shape[:2])
+                            independent_roi(req,image,native.shape[:2],truth)
                         else:
                             truth=application_reference_sample(req.get('reference'),image,native.shape[:2],classes=req.get('defect_classes',[]),background=req.get('background',0),ignore=req.get('ignore'))
                         for label_path in _reference_paths(req,image):_unchanged(req,label_path)
@@ -787,7 +819,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
             else:ranked.extend(rank(subset))
         if status=='completed' and (model_issues or any(not g['summary']['complete'] for g in ranked)):
             status='completed_with_errors'
-        result=writer.finish(status,ranked,dict(req,winners=winners,model_issues=model_issues))
+        result=writer.finish(status,ranked,dict(req,winners=winners,model_issues=model_issues,independence=independence))
         if status=='completed':progress(total,total)
         shutil.rmtree(writer.root/'.work',ignore_errors=True)
     return result
@@ -797,7 +829,7 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
     """One new recipe per model/split; cached inputs never rerun the network."""
     from utils_new.import_export.images import read_index_mask
     old=read_experiment(directory);parameters=application_config(parameters)
-    request=deepcopy(old['request']);request.update(parameters=parameters,derived_from=old['root'],tune=False,optimize=False)
+    request=deepcopy(old['request']);request.update(parameters=parameters,derived_from=old['root'],tune=False,optimize=False,exploratory=True)
     writer=ExperimentWriter(destination,request);groups={};status='completed'
     unique={}
     for row in old['records']:
@@ -805,9 +837,18 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
         key=(row['model'],row['split'],row['image'])
         if key not in unique or row.get('maps'):unique[key]=row
     records=list(unique.values())
-    for row in records:
-        group=key_for([row['model'],parameters,row['split']])
-        groups.setdefault(group,dict(id=group,model=row['model'],parameters=parameters,split=row['split'],expected=0))['expected']+=1
+    for row in old['summary'].get('groups',[])+records:
+        if old['request'].get('optimize') and row['split']=='train':continue
+        model,split=row['model'],row['split']
+        group=key_for([model,parameters,split])
+        members=request.get('splits',{})
+        expected=(len(request['images']) if split=='all' else
+                  sum(('test' if split=='test_fixed' else split) in members.get(image,[]) for image in request['images']))
+        if split=='val' and old['request'].get('development'):
+            expected=sum('test' not in members.get(image,[]) for image in request['images'])
+        expected=max(expected,row.get('expected',0),groups.get(group,{}).get('expected',0))
+        groups[group]=dict(id=group,model=model,parameters=parameters,split=split,expected=expected)
+    if not groups:raise ValueError('Нет сохранённых групп для повторной обработки.')
     try:
         for role in ('reference','roi_reference'):
             paths={entry.get('label') for entry in (request.get(role) or {}).get('items',{}).values()}-{None}
@@ -847,5 +888,9 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
     except CancelledError:status='cancelled'
     except Exception as error:status='failed';request['failure']=str(error)
     for group in groups.values():group['summary']=summarize_cases([r for r in writer.records if r['group']==group['id']],group['expected'])
-    if status=='completed' and any(not g['summary']['complete'] for g in groups.values()):status='completed_with_errors'
-    return writer.finish(status,rank_summaries(list(groups.values()),request.get('objective','object_f1')),request)
+    if status=='completed' and (old['summary'].get('status')!='completed' or any(not g['summary']['complete'] for g in groups.values())):
+        status='completed_with_errors'
+    development=[g for g in groups.values() if g['split'] not in ('test','test_fixed')]
+    holdout=[g for g in groups.values() if g['split'] in ('test','test_fixed')]
+    for group in holdout:group['quality']=None
+    return writer.finish(status,rank_summaries(development,request.get('objective','object_f1'))+holdout,request)

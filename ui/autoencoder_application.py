@@ -244,6 +244,8 @@ class AutoencoderApplication:
         self.controls['search_depth'].currentIndexChanged.connect(update_budget)
         self.field(form,'fixed_control','Сравнить также общий пресет на TEST',bool,False).toggled.connect(update_budget)
         self.field(form,'max_fp_per_image','Лимит FP на снимок (−1 — выкл.)',(-1.,1000000.),-1.)
+        self.field(form,'strict_independence','Требовать полные метаданные независимости TEST',bool,False)
+        self._hint(form,'Для старых checkpoint проверяется соседний split.json, если есть. Без полных встроенных метаданных оценка исследовательская.')
         self._hint(form,'TRAIN подбирает настройки применения. VAL выбирает победителя. TEST оценивает зафиксированный пресет.')
         self.optimize_button=self._button(form,'Запустить полный эксперимент',lambda:self.start(True,optimize=True))
         self._button(form,'Продолжить открытый эксперимент',lambda:self.start(resume=True))
@@ -660,7 +662,8 @@ class AutoencoderApplication:
                     request['parameters']=self.parameters()
                 fp_limit=self.value(self.controls['max_fp_per_image'])
                 request.update(self._search_settings(),images=list(self.owner.image_paths),optimize=True,tune=True,
-                               search_method='random',development=False,fixed_control=self.value(self.controls['fixed_control']),max_fp_per_image=None if fp_limit<0 else fp_limit)
+                               search_method='random',development=False,fixed_control=self.value(self.controls['fixed_control']),max_fp_per_image=None if fp_limit<0 else fp_limit,
+                               strict_independence=self.value(self.controls['strict_independence']))
             if resume and not self.last:raise ValueError('Сначала откройте незавершённый эксперимент.')
             destination=self.last['root'] if resume else self.output.text().strip()
             if not destination:raise ValueError('Укажите новую/пустую папку результатов.')

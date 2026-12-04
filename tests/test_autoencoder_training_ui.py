@@ -113,9 +113,17 @@ class AETrainingArtifacts(unittest.TestCase):
             after=infer_autoencoder(image,loaded.model,loaded.config,'cpu')
             np.testing.assert_array_equal(before['error'],after['error'])
             self.assertEqual(loaded.metadata['epoch'],1)
+            info=loaded.metadata['data_info']
+            self.assertTrue(info['exposure_complete'])
+            self.assertEqual(set(info['exposure_sha256']),{'train','val','calibration'})
+            self.assertEqual(len(info['exposure_sha256']['calibration']),2)
             cfg=config();cfg.lr/=2
             warm=run_training(cfg,source,root/'warm',initial_weights=best,plots=False)
-            self.assertEqual(read_checkpoint(warm['checkpoint'])['epoch'],1)
+            warm_checkpoint=read_checkpoint(warm['checkpoint'])
+            self.assertEqual(warm_checkpoint['epoch'],1)
+            self.assertTrue(warm_checkpoint['data_info']['exposure_complete'])
+            self.assertEqual(set(warm_checkpoint['data_info']['ancestor_sha256']),
+                             set().union(*map(set,info['exposure_sha256'].values())))
             source.write_text(yaml.safe_dump(dict(path=str(root/'data'),train='images/val',val='images/train')))
             with self.assertRaisesRegex(ValueError,'Датасет изменился'):
                 run_training(config(),source,run,resume=last,plots=False)

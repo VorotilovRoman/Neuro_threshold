@@ -360,7 +360,23 @@ def run_training(
                      calibration_split='calibration' if calibration_paths else 'val',
                      annotation_policy='ignored; all selected images assumed normal' if config.calibrate_thresholds
                      else 'ignored; normality not assumed; no anomaly calibration')
-    data_info['train_sha256'] = sorted({item['sha256'] for item in data['manifest']['train']})
+    from utils_new.autoencoders.provenance import checkpoint_exposure, ROLES
+    initial = read_checkpoint(initial_weights) if initial_weights else None
+    data_info['exposure_sha256'] = {
+        role: sorted({item['sha256'] for item in data['manifest'][role]})
+        for role in ROLES
+    }
+    data_info['train_sha256'] = data_info['exposure_sha256']['train']
+    data_info['ancestor_sha256'] = []
+    data_info['exposure_complete'] = True
+    if initial:
+        roles, ancestors, complete = checkpoint_exposure(initial)
+        data_info['ancestor_sha256'] = sorted(ancestors.union(*roles.values()))
+        data_info['exposure_complete'] = complete
+    if restored:
+        previous_info = restored.get('data_info') or {}
+        data_info['ancestor_sha256'] = previous_info.get('ancestor_sha256', [])
+        data_info['exposure_complete'] = previous_info.get('exposure_complete') is True
     data_info.update(calibration_enabled=config.calibrate_thresholds,
                      batch_requested=config.batch_size, batch_effective=min(config.batch_size, len(train_paths)),
                      optimizer='AdamW', scheduler='CosineAnnealingLR', precision='float32', num_workers=config.num_workers,
@@ -413,7 +429,6 @@ def run_training(
     progress(dict(event='stage', stage='Создание модели AE/VAE и размещение на '+str(torch_device)))
     model = build_ae_model_from_cfg(config.model).to(torch_device)
     if initial_weights:
-        initial = read_checkpoint(initial_weights)
         for key in ('arch', 'model_type', 'in_channels', 'model_in_channels', 'out_channels'):
             if initial['config'][key] != config.model[key]:
                 raise ValueError(f'Начальные веса не соответствуют выбранной модели: {key}.')
