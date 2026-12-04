@@ -189,7 +189,7 @@ def analyze_reconstruction(raw,context,parameters=None,calibration=None,*,cache=
     annotations=application_annotations(original_mask,cfg)
     score=float(error[roi].mean())
     value=dict(mean=score,max=float(error[roi].max()),area=float(cleaned.sum()/roi.sum()),candidates=float(filtered[cleaned].max()) if cleaned.any() else 0.)[cfg['image_rule']]
-    verdict=bool(value) if cfg['image_rule']=='candidates' else value>cfg['image_threshold']
+    verdict=bool(cleaned.any()) if cfg['image_rule']=='candidates' else value>cfg['image_threshold']
     return dict(config=cfg,threshold=threshold,score=float(value),verdict=verdict,roi=roi,valid=valid,
                 error_raw=error,error_filtered=filtered,candidates=cleaned,source_mask=original_mask,
                 annotations=annotations,objects=objects,warnings=warning,

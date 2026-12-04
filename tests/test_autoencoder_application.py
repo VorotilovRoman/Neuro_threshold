@@ -357,6 +357,25 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(result['summary']['validation'],'exploratory_reprocess')
 
 
+    def test_object_search_ignores_verdict_and_stratifies(self):
+        from utils_new.autoencoders.search import default_search_space,stratified_search,metric_thresholds
+        from utils_new.configuration.autoencoder import application_config
+        base=application_config(PARAM)
+        space=default_search_space(dict(parameters=base,objective='object_f1'))
+        self.assertNotIn('image_rule',space)
+        self.assertNotIn('image_threshold',space)
+        first=stratified_search(base,space,30,42,lambda _:True,None)
+        self.assertEqual(first,stratified_search(base,space,30,42,lambda _:True,None))
+        self.assertEqual(len(first),30)
+        self.assertEqual({r['metric'] for r in first},set(space['metric']))
+        self.assertEqual({r['roi'] for r in first},set(space['roi']))
+        self.assertLess(max(metric_thresholds('mse')),max(metric_thresholds('mae')))
+
+    def test_undefined_fpr_cannot_satisfy_constraint(self):
+        result=self.run_case()
+        self.assertIsNone(rank_summaries(result['summary']['groups'],max_fpr=.1)[0]['quality'])
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

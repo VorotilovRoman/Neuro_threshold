@@ -109,13 +109,17 @@ def search_recipes(parameters, space, limit=100, method='grid', seed=42, *, allo
     return recipes
 
 
-def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed):
+def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metric_specific=False):
     """Explore one-control neighbours around the best train recipes."""
     rng=Random(seed);seen={_canonical_recipe(recipe) for recipe in excluded}
-    options=[(name,value) for name,values in space.items() for value in values]
     pools=[]
     for finalist in finalists:
-        candidates=list(options)
+        choices=dict(space)
+        if metric_specific:
+            from utils_new.autoencoders.search import metric_thresholds
+            choices['absolute_threshold']=metric_thresholds(finalist['metric'])
+            choices.pop('metric',None)
+        candidates=[(name,value) for name,values in choices.items() for value in values]
         rng.shuffle(candidates)
         pools.append((finalist,iter(candidates)))
     result=[]
@@ -158,7 +162,7 @@ def validate_optimization_sources(request, parts, cancel):
                            pinned=role_by_path,cancelled=cancel.is_set if cancel is not None else lambda:False)
     except ValueError as error:
         raise ValueError('Группа копий пересекает train/val/test: '+str(error)) from error
-    seen={}
+    seen={};negative_counts={'train':0,'val':0}
     for split,images in parts.items():
         for image in images:
             check_cancel(cancel)
@@ -174,6 +178,9 @@ def validate_optimization_sources(request, parts, cancel):
             shape=image_size_from_file(image)[::-1]
             truth=require_truth(request,image,reference,shape)
             independent_roi(request,image,shape,truth)
+            negative_counts[split]+=not truth['positive']
+    if request.get('max_fpr',1)<1 and not all(negative_counts.values()):
+        raise ValueError('FPR не определён без отрицательных снимков в train и val; используйте FP/снимок.')
 
 
 def require_truth(request,image,reference,shape):
@@ -512,7 +519,12 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     if optimize:
         from utils_new.autoencoders.search import default_search_space
         broad_limit,refine_limit,val_limit=search_budget(req)
+        req['search_space_source']=req.get('search_space_source') or ('custom' if req.get('search_space') else 'default')
         req['search_space']=req.get('search_space') or default_search_space(req)
+        from utils_new.autoencoders.search import uses_image_decision
+        if not uses_image_decision(req):
+            req['search_space']={key:values for key,values in req['search_space'].items()
+                                 if key not in ('image_rule','image_threshold')}
     recipes=[] if optimize else search_recipes(req['parameters'],req.get('search_space') if req.get('tune') else None,
                            int(req.get('max_combinations',100)),req.get('search_method','grid'),int(req.get('seed',42)))
     members=req.get('splits',{});validation=[];testing=[]
@@ -627,7 +639,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         return compatible_recipe(recipe,req,loaded.calibration)
                     base=application_config((model_entry.get('parameters') if req.get('comparison')=='per_model' else None) or req['parameters'])
                     space=req['search_space'];seed=int(req.get('seed',42))
-                    variants=search_recipes(base,space,broad_limit,req.get('search_method','random'),seed,allowed=allowed)
+                    from utils_new.autoencoders.search import uses_image_decision,stratified_search
+                    if not uses_image_decision(req):
+                        base=application_config(dict(base,image_rule='candidates'))
+                    if req['search_space_source']=='default':
+                        variants=stratified_search(base,space,broad_limit,seed,allowed,loaded.calibration)
+                    else:
+                        variants=search_recipes(base,space,broad_limit,req.get('search_method','random'),seed,allowed=allowed)
                     if allowed(base):
                         variants=[base]+[recipe for recipe in variants if _canonical_recipe(recipe)!=_canonical_recipe(base)]
                         variants=variants[:broad_limit]
@@ -773,7 +791,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     if phase=='broad':
                         from utils_new.autoencoders.search import refinement_space
                         refined=refinement_recipes([g['parameters'] for g in finalists[:val_limit]],refinement_space(space),refine_limit,
-                                                  seed=seed,excluded=variants,allowed=allowed)
+                                                  seed=seed,excluded=variants,allowed=allowed,
+                                                  metric_specific=req['search_space_source']=='default')
                         if refined:
                             phases.append(('refine','train',training,refined))
                             continue

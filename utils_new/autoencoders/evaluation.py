@@ -114,6 +114,7 @@ def summarize_cases(records,expected):
                 object_counts=counts,object_metrics=objects,image_metrics=image,pixel_metrics=pixel,
                 pixel_images=len(matrices),fp_per_image=counts['fp']/len(known) if known else None,
                 void_error_pp=float(np.mean(void_errors)) if void_errors else None,
+                 void_error_images=len(void_errors),
                 roi_missed_pixels=sum(row.get('truth_outside_roi',0) for row in known),object_iou=iou_counts,seconds=sum(row.get('seconds',0) for row in ok))
 
 
@@ -125,7 +126,8 @@ def rank_summaries(groups,objective='object_f1',min_recall=0,max_fpr=1,max_fp_pe
         image=summary['image_metrics']
         recall=(summary['object_metrics']['recall'] if objective in ('object_f1','object_f2','object_recall','object_precision','void_area') else image.get('recall') if objective=='image_f1' else (summary.get('pixel_metrics') or {}).get('Recall'))
         if recall is None or recall<min_recall:return None
-        if image['fp']+image['tn'] and image['fp']/(image['fp']+image['tn'])>max_fpr:return None
+        negatives=image['fp']+image['tn']
+        if max_fpr<1 and (not negatives or image['fp']/negatives>max_fpr):return None
         if objective=='object_f1':return summary['object_metrics']['f1']
         if objective=='object_f2':
             tp,fp,fn=(summary['object_counts'][key] for key in ('tp','fp','fn'))
@@ -133,7 +135,7 @@ def rank_summaries(groups,objective='object_f1',min_recall=0,max_fpr=1,max_fp_pe
         if objective in ('object_recall','object_precision'):return summary['object_metrics'][objective.split('_')[1]]
         if objective=='void_area':
             error=summary.get('void_error_pp')
-            return 100-error if error is not None else None
+            return 100-error if error is not None and summary.get('void_error_images')==summary['expected'] else None
         if objective=='image_f1':return image['f1']
         pixel=summary['pixel_metrics']
         if summary['pixel_images']!=summary['expected'] or not pixel:return None

@@ -11,7 +11,7 @@ def default_search_space(request):
         rois += ['yolo']
     minimum=[.01,.03,.05,.1,.2,.3,.5] if request['parameters']['units']=='percent' else [1.,2.,3.,5.,8.,10.,15.,25.]
     maximum=[0.,.5,1.,2.,5.] if request['parameters']['units']=='percent' else [0.,100.,250.,500.]
-    return dict(
+    choices = dict(
         roi=rois, polarity=['auto','dark','bright'], roi_sigma=[0., .5, 1., 1.5, 2., 3.],
         roi_components=['largest','all'], fill_holes=[True,False], roi_erode=[0,1,2,3,4,6],
         metric=['mae','mse','positive','negative','ssim'], sigma=[0.,.5,1.,1.5,2.5],
@@ -21,6 +21,10 @@ def default_search_space(request):
         max_area=maximum, connectivity=[4,8],
         image_rule=['candidates','mean','max','area'], image_threshold=[.01,.04,.08,.15],
     )
+    if not uses_image_decision(request):
+        choices.pop('image_rule')
+        choices.pop('image_threshold')
+    return choices
 
 
 def refinement_space(space):
@@ -53,3 +57,66 @@ def compatible_recipe(recipe, request, calibration):
                     and not (recipe['sigma'] or recipe['median_size'] or recipe['roi_erode'])
                     and not any(step['kernel_px']>1 for step in recipe['roi_morphology']))
     return True
+
+
+def uses_image_decision(request):
+    """Image verdict controls do not influence object or pixel masks."""
+    return request.get('objective') == 'image_f1' or request.get('max_fpr', 1) < 1
+
+
+def metric_thresholds(metric):
+    """Initial ranges in native units; not fitted to TEST."""
+    linear = [.005, .01, .02, .03, .04, .06, .08, .12, .18, .25, .35]
+    if metric == 'mse':
+        return [round(value**2, 8) for value in linear]
+    if metric == 'ssim':
+        return [.01, .025, .05, .075, .1, .15, .25, .4, .6, .9, 1.3]
+    return linear
+
+
+def conditioned_space(space, metric, roi, *, calibration=None):
+    choices = dict(space)
+    choices.update(metric=[metric], roi=[roi])
+    if not roi.startswith('otsu_'):
+        for key in ('polarity','roi_sigma','roi_components','fill_holes'):
+            choices.pop(key, None)
+    choices['absolute_threshold'] = metric_thresholds(metric)
+    if 'threshold_mode' in choices:
+        choices['threshold_mode'] = [
+            mode for mode in choices['threshold_mode']
+            if mode != 'calibrated' or calibration and metric == 'mae' and roi == 'full'
+        ]
+    return choices
+
+
+def stratified_search(base, space, limit, seed, allowed, calibration):
+    """Balanced allocation across ROI × residual; deterministic seed."""
+    from random import Random
+    from utils_new.autoencoders.experiments import search_recipes, _canonical_recipe
+    strata = list(product(space.get('roi', [base['roi']]), space.get('metric', [base['metric']])))
+    Random(seed).shuffle(strata)
+    if not strata:
+        return []
+    quota = max(1, (limit + len(strata) - 1) // len(strata))
+    streams = []
+    for index, (roi, metric) in enumerate(strata):
+        choices = conditioned_space(space, metric, roi, calibration=calibration)
+        if not choices.get('threshold_mode', [base['threshold_mode']]):
+            continue
+        candidates = search_recipes(base, choices, quota, 'random', seed+104729*(index+1), allowed=allowed)
+        streams.append(iter(candidates))
+    result, seen = [], set()
+    while streams and len(result) < limit:
+        remaining = []
+        for stream in streams:
+            for candidate in stream:
+                identity = _canonical_recipe(candidate)
+                if identity not in seen:
+                    seen.add(identity)
+                    result.append(candidate)
+                    remaining.append(stream)
+                    break
+            if len(result) == limit:
+                break
+        streams = remaining
+    return result

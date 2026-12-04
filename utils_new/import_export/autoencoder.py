@@ -317,6 +317,11 @@ def load_autoencoder(path, device="cpu"):
         paths=set(state.get('train_paths',[]))
         hashes=sorted({row['sha256'] for row in manifest if row['path'] in paths})
         metadata['data_info']=dict(metadata.get('data_info') or {},train_sha256=hashes)
+    if state.get('split_manifest'):
+        from utils_new.autoencoders.provenance import checkpoint_exposure
+        roles,_,_=checkpoint_exposure(checkpoint)
+        metadata['data_info']=dict(metadata.get('data_info') or {},
+                                   exposure_sha256={role:sorted(values) for role,values in roles.items()})
     return LoadedAutoencoder(model, config, config["arch"], checkpoint["calibration"], checkpoint["legacy"], metadata)
 
 
