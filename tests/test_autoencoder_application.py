@@ -421,6 +421,8 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(result['summary']['validation'],'fixed_pipeline_replay')
         self.assertIsNone(result['summary']['groups'][0]['quality'])
         original_test=next(row for row in original['records'] if row['split']=='test')
+        self.assertEqual(result['summary']['groups'][0]['split'],'test')
+        self.assertEqual(result['records'][0]['evaluation'],original_test['evaluation'])
         np.testing.assert_array_equal(read_index_mask(Path(original['root'])/original_test['mask']),
                                       read_index_mask(Path(result['root'])/result['records'][0]['mask']))
         self.model.write_bytes(b'changed checkpoint')

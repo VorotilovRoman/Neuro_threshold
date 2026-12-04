@@ -555,6 +555,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     from utils_new.annotations.processing import yolo_result_to_detections,longest_edge_angle_deg
     req=deepcopy(request)
     optimize=bool(req.get('optimize'))
+    replay=bool(req.get('replay_pipeline'))
     if optimize: req.update(tune=True, development=False)
     req['images']=list(dict.fromkeys(str(Path(p).resolve()) for p in req['images']))
     req['models']=[dict(entry,path=str(Path(entry['path']).resolve())) for entry in req['models']]
@@ -638,7 +639,9 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         try:
             plan_source_splits([dict(source=p) for p in paths],(0.,.5,.5),groups=families,pinned={source_key(p):('val' if p in validation else 'test') for p in validation+testing},cancelled=cancel.is_set if cancel is not None else lambda:False)
         except ValueError as error:raise ValueError('Группа копий из отчёта пересекает val/test: '+str(error)) from error
-    else:validation=req['images']
+    else:
+        validation=req['images']
+        if replay:testing=list(validation)
     req=json_values(req)
     writer=ExperimentWriter(directory,req,resume);writer.request_level=req.get('save_level','maps')
     done_ids={row['id'] for row in writer.records if row['status']=='ok'}
@@ -646,7 +649,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     winners={};model_issues={};independence={};records_by_group=defaultdict(dict)
     for record in writer.records:records_by_group[record['group']][record['id']]=record
     split_sizes=dict(train=len(training),val=len(validation),test=len(testing),test_fixed=len(testing),all=len(validation))
-    first_split='train' if optimize else 'val' if req.get('tune') else 'all'
+    first_split='test' if replay else 'train' if optimize else 'val' if req.get('tune') else 'all'
     def remember(row, mask=None, annotations=(), artifacts=(), source=None):
         saved=writer.append(row,mask,annotations,artifacts,source_preview=source)
         records_by_group[row['group']][row['id']]=saved
@@ -668,7 +671,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         return search_recipes(base,req.get('search_space') if req.get('tune') else None,int(req.get('max_combinations',100)),req.get('search_method','grid'),int(req.get('seed',42)))
     for entry in (() if optimize else req['models']):
         variants=model_recipes(entry)
-        for parameters in variants:group_key(entry['path'],parameters,'val' if req.get('tune') else 'all')
+        for parameters in variants:group_key(entry['path'],parameters,first_split)
     def check():
         check_cancel(cancel)
         if req.get('max_seconds') and time.monotonic()-started>req['max_seconds']:raise CancelledError('Лимит времени')
@@ -730,8 +733,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     continue
                 for image in validation:
                     for parameters in variants:
-                        group=group_key(path,parameters,'val' if req.get('tune') else 'all')
-                        row=dict(id=key_for([group,image]),group=group,image=image,model=path,split='val' if req.get('tune') else 'all',status='error',error=str(error))
+                        group=group_key(path,parameters,first_split)
+                        row=dict(id=key_for([group,image]),group=group,image=image,model=path,split=first_split,status='error',error=str(error))
                         on_record(writer.append(row,None,[]));done+=1;progress(done,total)
                 continue
             phases=[('broad',first_split,training if optimize else validation,variants)]
@@ -799,7 +802,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             offset+=len(subset)
                             del raws,prepared
                         inference_seconds=0. if cached else time.monotonic()-inference_started
-                        if optimize:
+                        if optimize or replay:
                             truth=require_truth(req,image,req['reference'],native.shape[:2])
                             independent_roi(req,image,native.shape[:2],truth)
                         else:
@@ -830,7 +833,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             for cache_path in values:
                                 value=analyzed(cache_path,parameters);result=value['result']
                                 combined|=result['source_mask'];scores.append(result['score']);verdicts.append(result['verdict'])
-                                if optimize:
+                                if optimize or replay:
                                     region|=source_map(result['roi'].astype(np.uint8),value['raw'],value['context'])>0
                             def artifacts():
                                 for cache_path in values:
@@ -839,9 +842,9 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             score=max(scores,default=0);verdict=any(verdicts)
                             row.update(score=score,verdict=verdict,objects=len(annotations),crop_count=len(values),no_objects=not values,
                                        evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity'],
-                                                                   extra_iou=optimize and split in ('test','test_fixed'),roi=region if optimize else None,
-                                                                   ball_mask=roi['mask'] if optimize and roi and roi['pixel'] else None,
-                                                                   objects=optimize and split in ('test','test_fixed')),
+                                                                   extra_iou=(optimize or replay) and split in ('test','test_fixed'),roi=region if optimize or replay else None,
+                                                                   ball_mask=roi['mask'] if (optimize or replay) and roi and roi['pixel'] else None,
+                                                                   objects=(optimize or replay) and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
                         except CancelledError:raise
                         except Exception as error:row.update(status='error',error=str(error))
