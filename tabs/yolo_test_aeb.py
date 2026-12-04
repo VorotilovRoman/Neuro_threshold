@@ -1,9 +1,10 @@
 # yolo_test_aeb.py
 """
-Вкладка YOLO + AE/VAE.
+Вкладка Применение AE/VAE.
 
-Раскладка: сверху — YOLO-результат (2-й снимок), снизу слева —
-обработанный снимок (3-й), снизу справа — карта ошибок AE/VAE (4-й).
+Четыре панели: исходный снимок, точный вход модели, реконструкция и карта
+ошибок/кандидаты. Контроллер UI — ui.autoencoder_application; единый числовой
+тракт предпросмотра, пакета, эталона и подбора — utils_new.autoencoders.
 Боксы рисуются только на 2-м снимке и только если включён
 соответствующий чекбокс.
 
@@ -54,7 +55,6 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source as source_dialogs
-from utils_new.images.error_map import render_ae_error_map
 from ui.image_conversion import numpy_to_qpixmap
 from ui.segmentation.jobs import BackgroundTask
 from ui.operation_progress import run_background_sync
@@ -80,12 +80,12 @@ MAX_SAFE_SIDE = 8192
 
 
 # ============================================================
-# Пресет-менеджер вкладки YOLO + AE/VAE
+# Пресет-менеджер вкладки Применение AE/VAE
 # ============================================================
 class YoloAEBPresetManager(PresetManager):
     def get_current_settings(self):
         m = self.main
-        return {
+        result = {
             "yolo_model_path": m.model_edit.text(),
             "ae_model_path": m.ae_model_edit.text(),
             "conf": float(m.conf_spin.value()),
@@ -108,6 +108,9 @@ class YoloAEBPresetManager(PresetManager):
             "morphology": m.morphology_widget.get_settings(),
             "invert_image": bool(m.invert_image_checkbox.isChecked()),
         }
+
+        if hasattr(m,'ae_application'):result.update(m.ae_application.preset_settings())
+        return result
 
     def apply_preset(self, name):
         if name not in self.presets:
@@ -171,10 +174,12 @@ class YoloAEBPresetManager(PresetManager):
         if "invert_image" in s:
             m.invert_image_checkbox.setChecked(bool(s["invert_image"]))
 
+        if hasattr(m,'ae_application'):m.ae_application.restore_settings(s)
         yolo_path = s.get("yolo_model_path", "") or ""
         ae_path = s.get("ae_model_path", "") or ""
         if yolo_path or ae_path:
             m.apply_preset_models(yolo_path, ae_path)
+        if hasattr(m,'ae_application') and s.get('application'):m.ae_application.restore_settings(s)
 
 
 # ============================================================
@@ -187,7 +192,7 @@ class YoloInspectWindow(QMainWindow):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="yolo-ae")
         self._yolo_task = None
         self._ae_task = None
-        self.setWindowTitle("YOLO + AE/VAE")
+        self.setWindowTitle("Применение AE/VAE")
 
         # --- Данные изображений ---
         self.image_paths = []
@@ -309,6 +314,8 @@ class YoloInspectWindow(QMainWindow):
         self.toggle_log_btn.clicked.connect(self.toggle_log)
 
         self.update_navigation_state()
+        from ui.autoencoder_application import AutoencoderApplication
+        self.ae_application=AutoencoderApplication(self)
 
     # --------------------------------------------------------
     # Утилиты
@@ -409,12 +416,14 @@ class YoloInspectWindow(QMainWindow):
     # Загрузка изображений
     # --------------------------------------------------------
     def load_images_from_dialog(self):
+        if hasattr(self,'ae_application'):return self.ae_application.load_source('images')
         file_paths, _ = source_dialogs.get_open_file(self, "images", multiple=True)
         if not file_paths:
             return
         self._load_images(file_paths)
 
     def load_folder(self):
+        if hasattr(self,'ae_application'):return self.ae_application.load_source('folder')
         folder = source_dialogs.get_directory(self, "folder")
         if not folder:
             return
@@ -496,6 +505,10 @@ class YoloInspectWindow(QMainWindow):
         current_file = os.path.basename(self.image_paths[idx])
         self.log(f"Отображён снимок: {current_file}")
 
+        from ui.dataset_loading import request_cached_frame
+        if not request_cached_frame(self,self._lazy_cache,idx,self.display_current_image):
+            self.original_image=self.displayed_image=None;self.current_detections=[];self.objects_list.clear();self._clear_ae_view()
+            self.processing_status.setText('Чтение снимка в фоне…');self.update_navigation_state();return
         item = self._lazy_cache.get(idx)
         if item is None:
             self.original_image = self.displayed_image = None
@@ -511,6 +524,7 @@ class YoloInspectWindow(QMainWindow):
             self.update_navigation_state()
             return
 
+        if hasattr(self,'ae_application'):self.ae_application.previewing_record=False
         original = item["image"]
         if len(original.shape) == 3 and original.shape[2] == 4:
             original = cv2.cvtColor(original, cv2.COLOR_BGRA2BGR)
@@ -522,7 +536,7 @@ class YoloInspectWindow(QMainWindow):
 
         self._update_suggested_names()
 
-        if self.model is not None:
+        if self.model is not None and (not hasattr(self,'ae_application') or self.ae_application.mode.currentData()=='yolo'):
             self._run_yolo_inference()
         else:
             self._rebuild_yolo_view()
@@ -546,6 +560,8 @@ class YoloInspectWindow(QMainWindow):
         self._load_yolo_model_from_path(path)
 
     def _load_yolo_model_from_path(self, path):
+        if hasattr(self,'ae_application') and self.ae_application.job:
+            self.log('Сначала остановите пакетный эксперимент.');return False
         if not path or not os.path.isfile(path):
             self.log(f"[YOLO] Файл не найден: {path!r}")
             return False
@@ -584,6 +600,7 @@ class YoloInspectWindow(QMainWindow):
         self._auto_apply_ae()
 
     def _run_yolo_inference(self):
+        if hasattr(self,'ae_application') and (self.ae_application.job or self.ae_application.mode.currentData()!='yolo'):return
         if self.model is None or self.original_image is None:
             return
         self._cancel_task("_yolo_task")
@@ -1062,6 +1079,8 @@ class YoloInspectWindow(QMainWindow):
         self._load_ae_model_from_path(path)
 
     def _load_ae_model_from_path(self, path):
+        if hasattr(self,'ae_application') and self.ae_application.job:
+            self.log('Сначала остановите пакетный эксперимент.');return False
         if not path or not os.path.isfile(path):
             self.log(f"[AE/VAE] Файл не найден: {path!r}")
             return False
@@ -1222,6 +1241,10 @@ class YoloInspectWindow(QMainWindow):
             self.log(f"[AE/VAE auto] ошибка: {e}")
 
     def _clear_ae_view(self):
+        if hasattr(self,'ae_application'):
+            self.ae_application.current=None;self.ae_application._object_signature=None
+            self.ae_application.object_inspector.clear();self.ae_application.candidate_list.clear()
+        for view in (self.reconstruction_view,self.error_view):view.set_annotations([],0,0)
         self._error_bgr = None
         self._ae_err_hw = None
         self._ae_valid_region = None
@@ -1232,108 +1255,24 @@ class YoloInspectWindow(QMainWindow):
         self.error_view.set_pixmap(numpy_to_qpixmap(None))
 
     def apply_ae(self, silent=False):
-        if self.ae_model is None or self.displayed_image is None:
-            if not silent:
-                QMessageBox.information(
-                    self, "Нет входных данных", "Загрузите снимок и модель AE/VAE."
-                )
-            return
-        if self._yolo_task is not None:
-            self.log("Дождитесь результата YOLO, затем примените AE/VAE.")
-            return
-        self._cancel_task("_ae_task")
-        self._clear_ae_view()
-        image, model, cfg = (
-            self.displayed_image.copy(),
-            self.ae_model,
-            deepcopy(self.ae_cfg),
-        )
-        requested_device = self._resolve_torch_device()
-        # Keep a successful CPU fallback until the requested device changes.
-        device = (
-            self.ae_device
-            if self.ae_device is not None
-            and self._ae_device_request == str(requested_device)
-            else requested_device
-        )
-
-        def compute(cancel):
-            from utils_new.autoencoders.inference import infer_autoencoder
-
-            return infer_autoencoder(image, model, cfg, device, cancel)
-
-        def accept(result):
-            self.ae_device = device
-            self._ae_err_hw = result["error"]
-            self._ae_valid_region = result["valid_region"]
-            self._ae_base_bgr = image
-            self.reconstruction_view.set_pixmap(numpy_to_qpixmap(result["reconstruction_bgr"]))
-            self._ae_threshold = self._compute_threshold()
-            score = result["image_score"]
-            text = f"Средняя ошибка снимка (MAE): {score:.6f}"
-            if self._ae_calibration is not None:
-                limit = self._ae_calibration["image_threshold"]
-                verdict = (
-                    "кандидат на дефект" if score > limit else "в пределах калибровки"
-                )
-                text += f"; порог {limit:.6f} — {verdict}"
-            else:
-                text += "; порог снимка не откалиброван"
-            self.ae_score_label.setText(text)
-            self._render_ae_view()
-            x1, y1, x2, y2 = self._ae_valid_region
-            roi = self._ae_err_hw[y1:y2, x1:x2]
-            if roi.size:
-                self.log(
-                    f"[AE/VAE] mean={roi.mean():.6f}; max={roi.max():.6f}; threshold={self._ae_threshold:.6f}; device={device}"
-                )
-
-        self._start_task("_ae_task", compute, accept, "AE/VAE")
-
-    def _compute_threshold(self):
-        if self._ae_err_hw is None or self._ae_valid_region is None:
-            return float("nan")
-        if (
-            self.chk_ae_use_ckpt_thr.isChecked()
-            and self._ae_ckpt_threshold is not None
-            and np.isfinite(self._ae_ckpt_threshold)
-        ):
-            return float(self._ae_ckpt_threshold)
-        x1, y1, x2, y2 = self._ae_valid_region
-        roi = self._ae_err_hw[y1:y2, x1:x2]
-        if roi.size == 0:
-            return float("nan")
-        return float(np.percentile(roi, float(self.ae_perc_spin.value())))
+        if hasattr(self,'ae_application'):return self.ae_application.apply(silent)
 
     def on_ae_threshold_params_changed(self, *_):
-        if self._ae_err_hw is None:
+        if hasattr(self,'ae_application'):
+            self.ae_application.controls['percentile'].setValue(self.ae_perc_spin.value())
+            if self.chk_ae_use_ckpt_thr.isChecked():
+                self.ae_application.controls['threshold_mode'].setCurrentIndex(2)
+                if self._ae_calibration:
+                    self.ae_application.controls['image_rule'].setCurrentIndex(1)
+                    self.ae_application.controls['image_threshold'].setValue(self._ae_calibration['image_threshold'])
+            elif self.ae_application.controls['threshold_mode'].currentData()=='calibrated':self.ae_application.controls['threshold_mode'].setCurrentIndex(0)
             return
-        self._ae_threshold = self._compute_threshold()
-        self._render_ae_view()
-
     def on_ae_render_params_changed(self, *_):
-        if self._ae_err_hw is None:
-            return
-        self._render_ae_view()
+        if hasattr(self,'ae_application'):self.ae_application.render_only()
 
     def on_ae_alpha_changed(self, v):
         self.ae_alpha_label.setText(str(v))
         self.on_ae_render_params_changed()
-
-    def _render_ae_view(self):
-        if self._ae_err_hw is None or self._ae_base_bgr is None:
-            return
-        self._error_bgr = render_ae_error_map(
-            self._ae_err_hw,
-            self._ae_base_bgr,
-            valid_region=self._ae_valid_region,
-            overlay=self.chk_ae_overlay.isChecked(),
-            alpha=float(self.ae_alpha_slider.value()) / 100.0,
-            show_mask=self.chk_ae_show_mask.isChecked(),
-            threshold=self._ae_threshold,
-        )
-        if self._error_bgr is not None:
-            self.error_view.set_pixmap(numpy_to_qpixmap(self._error_bgr))
 
     # --------------------------------------------------------
     # Пресеты
@@ -1399,11 +1338,12 @@ class YoloInspectWindow(QMainWindow):
         setattr(self, attribute, None)
 
     def _sync_processing_state(self):
-        busy = self._yolo_task is not None or self._ae_task is not None
+        busy = self._yolo_task is not None or self._ae_task is not None or bool(getattr(getattr(self,'ae_application',None),'job',None))
         self.btn_stop_processing.setEnabled(busy)
         self.btn_apply_ae.setEnabled(not busy)
+        self.btn_load_ae.setEnabled(not busy);self.btn_clear_ae.setEnabled(not busy)
 
-    def _start_task(self, attribute, compute, accept, context):
+    def _start_task(self, attribute, compute, accept, context, *, model_access=True):
         if self._closing:
             return
         worker = BackgroundTask(compute)
@@ -1429,7 +1369,7 @@ class YoloInspectWindow(QMainWindow):
             self._sync_processing_state()
             try:
                 accept(value)
-                if self._yolo_task is None and self._ae_task is None:
+                if self._yolo_task is None and self._ae_task is None and 'обработка в фоне' in self.processing_status.text():
                     self.processing_status.setText(f"{context}: готово.")
             except Exception as exc:
                 self.processing_status.setText(f"{context}: {exc}")
@@ -1439,9 +1379,10 @@ class YoloInspectWindow(QMainWindow):
         worker.failed.connect(failed)
         from ui.operation_progress import track_task
         track_task(self, worker, context, cancel=worker.cancel)
-        worker.start(self._executor)
+        worker.start(self._executor if model_access else None)
 
     def stop_processing(self):
+        if hasattr(self,'ae_application') and self.ae_application.job:self.ae_application.job.cancel()
         self.update_timer.stop()
         self._yolo_reinfer_timer.stop()
         self._cancel_task("_yolo_task")
@@ -1455,6 +1396,8 @@ class YoloInspectWindow(QMainWindow):
         if self._closing:
             return
         self._closing = True
+        if hasattr(self,'ae_application'):self.ae_application.close()
+        if hasattr(self,'_dataset_tasks'):self._dataset_tasks.close()
         self.update_timer.stop()
         self._yolo_reinfer_timer.stop()
         self._cancel_task("_yolo_task")

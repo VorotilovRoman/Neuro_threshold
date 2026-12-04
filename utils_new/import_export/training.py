@@ -16,6 +16,8 @@ def json_values(value):
         return {str(k): json_values(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [json_values(v) for v in value]
+    if type(value).__module__.startswith("numpy") and hasattr(value, "tolist"):
+        return json_values(value.tolist())
     if type(value).__module__.startswith("numpy") and hasattr(value, "item"):
         value = value.item()
     if isinstance(value, float) and not math.isfinite(value):

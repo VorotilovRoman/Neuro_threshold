@@ -10,6 +10,41 @@ AE_PROFILES = ('bga_conv_ae_128', 'conv_bn_baseline', 'conv_bn', 'conv_gn', 'une
                'residual_ae', 'residual_vae', 'convnext_v2_ae', 'convnext_v2_vae', 'mae_vit_compact', 'fcmae_convnextv2')
 
 
+def application_config(values=None):
+    """Versioned, model-independent postprocessing recipe (not training settings)."""
+    from copy import deepcopy
+    defaults=dict(roi='full',polarity='auto',roi_sigma=1.,roi_components='largest',fill_holes=True,
+                  roi_erode=0,roi_morphology=[],metric='mae',sigma=0.,threshold_mode='percentile',
+                  percentile=99.,absolute_threshold=.1,min_area=1.,max_area=0.,units='model',
+                  connectivity=8,morphology=[],merge=False,image_rule='candidates',image_threshold=.1,
+                  output_mode='segment',class_id=0)
+    values=values or {}
+    if not isinstance(values,dict) or values.keys()-defaults.keys():raise ValueError('Неизвестные параметры применения AE/VAE.')
+    cfg=deepcopy(dict(defaults,**values))
+    choices=dict(roi=('full','mask','yolo','otsu_input','otsu_reconstruction'),polarity=('auto','dark','bright'),
+                 roi_components=('largest','all'),metric=('mae','mse'),threshold_mode=('percentile','absolute','calibrated'),
+                 units=('model','source','percent'),image_rule=('candidates','mean','max','area'),output_mode=('detect','obb','segment'))
+    for key,options in choices.items():
+        if cfg[key] not in options:raise ValueError(f'{key}: {options}')
+    for key in ('roi_sigma','sigma','absolute_threshold','min_area','max_area','image_threshold'):_number(cfg[key],key)
+    _number(cfg['percentile'],'percentile',0,100)
+    if not 0<cfg['percentile']<100:raise ValueError('Перцентиль должен быть между 0 и 100.')
+    if cfg['max_area'] and cfg['max_area']<cfg['min_area']:raise ValueError('Максимальная площадь меньше минимальной.')
+    _integer(cfg['roi_erode'],'roi_erode',0);_integer(cfg['class_id'],'class_id',0)
+    for key in ('fill_holes','merge'):
+        if type(cfg[key]) is not bool:raise ValueError(f'{key}: требуется bool.')
+    if cfg['connectivity'] not in (4,8):raise ValueError('Связность: 4 или 8.')
+    for name in ('morphology','roi_morphology'):
+        if not isinstance(cfg[name],list):raise ValueError('Морфология: список операций.')
+        for step in cfg[name]:
+            if set(step)-{'operation','kernel_px','iterations','shape'} or step.get('operation') not in ('erode','dilate','open','close'):
+                raise ValueError('Некорректная операция морфологии.')
+            _integer(step.get('kernel_px'),'kernel_px',0)
+            _integer(step.get('iterations',1),'iterations')
+            if step.get('shape','Rectangle') not in ('Rectangle','Ellipse','Cross'):raise ValueError('Неизвестная форма ядра.')
+    return cfg
+
+
 def _integer(value, name, low=1):
     if type(value) is not int or value < low:
         raise ValueError(f"{name}: требуется целое число ≥ {low}.")

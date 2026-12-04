@@ -1,6 +1,6 @@
 # yolo_test_aeb_ui.py
 """
-UI-слой вкладки YOLO + AE/VAE.
+UI-слой вкладки Применение AE/VAE.
 
 Структура:
   • ImageNavigationWidget — загрузка/навигация;
@@ -49,7 +49,7 @@ def setup_yolo_ae_vae_ui(parent):
     main_layout.setContentsMargins(0, 0, 0, 0)
 
     # ---------- Верхняя панель: навигация + сохранение ----------
-    parent.nav_widget = DataControlsWidget(navigation=True, profile="yolo_aeb")
+    parent.nav_widget = DataControlsWidget(('images','folder','yolo_yaml','coco','unet_yaml'),navigation=True, profile="yolo_aeb")
     parent.reset_zoom_button = QPushButton("Сбросить масштаб")
 
     # Кнопки сохранения — сразу после блока загрузки изображений.
@@ -172,7 +172,7 @@ def setup_yolo_ae_vae_ui(parent):
     right_layout = QVBoxLayout(right_content)
     right_layout.setContentsMargins(0, 0, 0, 0)
 
-    controls_group = QGroupBox("YOLO + AE/VAE")
+    controls_group = QGroupBox("Применение AE/VAE")
     controls_layout = QVBoxLayout()
 
     # --- Пресеты ---
@@ -189,7 +189,10 @@ def setup_yolo_ae_vae_ui(parent):
     controls_layout.addLayout(presets_layout)
 
     # --- Модель YOLO ---
-    controls_layout.addWidget(QLabel("Модель YOLO:"))
+    parent.yolo_controls=QWidget()
+    yolo_layout=QVBoxLayout(parent.yolo_controls)
+    yolo_layout.setContentsMargins(0,0,0,0)
+    yolo_layout.addWidget(QLabel("Модель YOLO:"))
     model_row = QHBoxLayout()
     parent.model_edit = QLineEdit()
     parent.model_edit.setReadOnly(True)
@@ -197,7 +200,7 @@ def setup_yolo_ae_vae_ui(parent):
     parent.btn_load_model = make_source_button("model_yolo")
     model_row.addWidget(parent.model_edit, 1)
     model_row.addWidget(parent.btn_load_model)
-    controls_layout.addLayout(model_row)
+    yolo_layout.addLayout(model_row)
 
     # --- Параметры инференса YOLO ---
     yolo_params = QGridLayout()
@@ -224,11 +227,9 @@ def setup_yolo_ae_vae_ui(parent):
     parent.imgsz_spin.setValue(640)
     yolo_params.addWidget(parent.imgsz_spin, 2, 1)
 
-    yolo_params.addWidget(QLabel("device:"), 3, 0)
     parent.device_combo = QComboBox()
     parent.device_combo.addItems(["auto", "cpu", "0", "mps"])
-    yolo_params.addWidget(parent.device_combo, 3, 1)
-    controls_layout.addLayout(yolo_params)
+    yolo_layout.addLayout(yolo_params)
 
     parent.chk_show_boxes = QCheckBox("Показывать боксы YOLO на исходном снимке")
     parent.chk_show_boxes.setChecked(True)
@@ -236,8 +237,11 @@ def setup_yolo_ae_vae_ui(parent):
         "Влияет только на исходный снимок (окно 1).\n"
         "На кропе, реконструкции и карте ошибок боксы не рисуются."
     )
-    controls_layout.addWidget(parent.chk_show_boxes)
+    yolo_layout.addWidget(parent.chk_show_boxes)
 
+    controls_layout.addWidget(parent.yolo_controls)
+    device_row=QHBoxLayout();device_row.addWidget(QLabel("Устройство:"));device_row.addWidget(parent.device_combo)
+    controls_layout.addLayout(device_row)
     # --- Модель AE/VAE ---
     controls_layout.addWidget(QLabel("Модель AE/VAE:"))
     ae_row = QHBoxLayout()
@@ -269,7 +273,8 @@ def setup_yolo_ae_vae_ui(parent):
     controls_layout.addWidget(parent.ae_score_label)
     # --- Параметры AE/VAE ---
     ae_row1 = QGridLayout()
-    ae_row1.addWidget(QLabel("Порог, перцентиль:"), 0, 0)
+    parent.ae_threshold_label=QLabel("Порог, перцентиль:")
+    ae_row1.addWidget(parent.ae_threshold_label, 0, 0)
     parent.ae_perc_spin = QDoubleSpinBox()
     parent.ae_perc_spin.setRange(50.0, 100.0)
     parent.ae_perc_spin.setSingleStep(0.5)
@@ -306,7 +311,8 @@ def setup_yolo_ae_vae_ui(parent):
     controls_layout.addLayout(ae_row2)
 
     # --- Найденные объекты ---
-    controls_layout.addWidget(QLabel("Найденные объекты:"))
+    parent.yolo_objects_label=QLabel("Найденные объекты YOLO:")
+    controls_layout.addWidget(parent.yolo_objects_label)
     parent.objects_list = QListWidget()
     parent.objects_list.setSelectionMode(QListWidget.SingleSelection)
     parent.objects_list.setMinimumHeight(120)

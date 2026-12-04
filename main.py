@@ -53,7 +53,7 @@ class ImagePlayer(QMainWindow):
         self.InteractiveMethodsWindow_window = None
         self.TraditionalMLWindow_window = None
         self.DeepLearningWindow_window = None
-        self.yolo_aeb_window = None  # ← вкладка YOLO + AE/VAE
+        self.yolo_aeb_window = None  # ← вкладка Применение AE/VAE
 
         # Держим ссылки на QShortcut, чтобы они не удалялись GC.
         # Ключ — виджет (content вкладки), значение — список шорткатов.
@@ -204,7 +204,7 @@ class ImagePlayer(QMainWindow):
                 self.yolo_sort_window = FindImagesWindow()
                 self._add_tab(self.yolo_sort_window, tab_title)
 
-            # ================= ВКЛАДКА YOLO + AE/VAE =================
+            # ================= ВКЛАДКА Применение AE/VAE =================
             elif tab_id == "yolo_aeb":
                 try:
                     from tabs.yolo_test_aeb import YoloInspectWindow
@@ -214,7 +214,7 @@ class ImagePlayer(QMainWindow):
                 except ImportError as e:
                     QMessageBox.warning(
                         self,
-                        "YOLO + AE/VAE",
+                        "Применение AE/VAE",
                         f"Не удалось загрузить вкладку:\n{e}\n\n"
                         f"Убедитесь, что установлены torch, ultralytics, PyQt5 "
                         f"и что файлы yolo_test_aeb.py / yolo_test_aeb_ui.py "
@@ -222,7 +222,7 @@ class ImagePlayer(QMainWindow):
                     )
                 except Exception as e:
                     QMessageBox.critical(
-                        self, "YOLO + AE/VAE", f"Ошибка инициализации вкладки:\n{e}"
+                        self, "Применение AE/VAE", f"Ошибка инициализации вкладки:\n{e}"
                     )
             # =================================================
 

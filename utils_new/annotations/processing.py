@@ -848,7 +848,7 @@ def fill_outside_object(img, det, fill_mode, rotation_matrix=None, crop_offset=(
     """
     if fill_mode == "none":
         return img
-    color_val = 0 if fill_mode == "black" else 255
+    color_val = 0 if fill_mode == "black" else (np.iinfo(img.dtype).max if img.dtype.kind in 'ui' else 1.)
 
     H, W = img.shape[:2]
 
@@ -882,7 +882,7 @@ def fill_outside_object(img, det, fill_mode, rotation_matrix=None, crop_offset=(
     return img
 
 
-def crop_to_detection(img, det, padding, off_x, off_y, fill_mode):
+def crop_to_detection(img, det, padding, off_x, off_y, fill_mode, *, return_transform=False):
     """Обрезает изображение по xyxy объекта с учётом padding и смещений."""
     x1, y1, x2, y2 = det["xyxy"]
     H, W = img.shape[:2]
@@ -891,15 +891,16 @@ def crop_to_detection(img, det, padding, off_x, off_y, fill_mode):
     xi2 = min(W, int(round(x2)) + padding + off_x)
     yi2 = min(H, int(round(y2)) + padding + off_y)
     if xi2 <= xi1 or yi2 <= yi1:
-        return img
+        return (img, np.eye(3)) if return_transform else img
     cropped = img[yi1:yi2, xi1:xi2].copy()
     cropped = fill_outside_object(
         cropped, det, fill_mode, rotation_matrix=None, crop_offset=(xi1, yi1)
     )
-    return cropped
+    matrix=np.array([[1,0,-xi1],[0,1,-yi1],[0,0,1]],float)
+    return (cropped,matrix) if return_transform else cropped
 
 
-def rotate_with_optional_crop(img, det, auto_crop, padding, off_x, off_y, fill_mode):
+def rotate_with_optional_crop(img, det, auto_crop, padding, off_x, off_y, fill_mode, *, return_transform=False):
     """
     Доворачивает изображение так, чтобы длинная сторона объекта стала
     горизонтальной. Если auto_crop=True — обрезает по границам объекта
@@ -926,6 +927,7 @@ def rotate_with_optional_crop(img, det, auto_crop, padding, off_x, off_y, fill_m
         borderValue=(0, 0, 0),
     )
 
+    transform=np.vstack([M,[0,0,1]])
     if auto_crop:
         corners = np.array(det["corners"], dtype=np.float32)
         ones = np.ones((corners.shape[0], 1), dtype=np.float32)
@@ -944,7 +946,8 @@ def rotate_with_optional_crop(img, det, auto_crop, padding, off_x, off_y, fill_m
             rotated = fill_outside_object(
                 rotated, det, fill_mode, rotation_matrix=M, crop_offset=(xi1, yi1)
             )
-    return rotated
+            transform=np.array([[1,0,-xi1],[0,1,-yi1],[0,0,1]])@transform
+    return (rotated,transform) if return_transform else rotated
 
 
 def cls_suffix_from_detection(det, index=None):
@@ -989,6 +992,7 @@ def aeb_transform_image(
     fill_mode="none",
     manual_ops=(),
     invert=False,
+    return_transform=False,
 ):
     """Common sequential image pipeline for live preview and save-all.
 
@@ -996,8 +1000,9 @@ def aeb_transform_image(
     (processed_image, mode, morphology_info).
     """
     if image is None:
-        return None, "empty", None
+        return (None, "empty", None, np.eye(3)) if return_transform else (None, "empty", None)
     img = image.copy()
+    transform=np.eye(3)
     mode = "original"
     img, morph_info = apply_object_morphology(
         img,
@@ -1011,7 +1016,7 @@ def aeb_transform_image(
     )
     if detection is not None and (auto_rotate or auto_crop):
         if auto_rotate and detection.get("angle_deg") is not None:
-            img = rotate_with_optional_crop(
+            img, transform = rotate_with_optional_crop(
                 img,
                 detection,
                 auto_crop=bool(auto_crop),
@@ -1019,16 +1024,18 @@ def aeb_transform_image(
                 off_x=int(off_x),
                 off_y=int(off_y),
                 fill_mode=fill_mode,
+                return_transform=True,
             )
             mode = "rotated"
         elif auto_crop:
-            img = crop_to_detection(
+            img, transform = crop_to_detection(
                 img,
                 detection,
                 padding=int(padding),
                 off_x=int(off_x),
                 off_y=int(off_y),
                 fill_mode=fill_mode,
+                return_transform=True,
             )
             mode = "cropped"
     if abs(float(fine_angle)) > 1e-6:
@@ -1039,7 +1046,7 @@ def aeb_transform_image(
             if fill_mode in ("black", "white")
             else cv2.BORDER_REPLICATE
         )
-        val = 255 if fill_mode == "white" else 0
+        val = (np.iinfo(img.dtype).max if img.dtype.kind in 'ui' else 1.) if fill_mode == "white" else 0
         border_color = (val,) * img.shape[2] if img.ndim == 3 else val
         img = cv2.warpAffine(
             img,
@@ -1049,23 +1056,30 @@ def aeb_transform_image(
             borderMode=border,
             borderValue=border_color,
         )
+        transform=np.vstack([M,[0,0,1]])@transform
         if mode == "original":
             mode = "fine_rotated"
     for op in manual_ops:
+        h,w=img.shape[:2]
         if op == "rot_cw":
+            matrix=np.array([[0,-1,h-1],[1,0,0],[0,0,1]])
             img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
         elif op == "rot_ccw":
+            matrix=np.array([[0,1,0],[-1,0,w-1],[0,0,1]])
             img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
         elif op == "flip_v":
+            matrix=np.array([[1,0,0],[0,-1,h-1],[0,0,1]])
             img = cv2.flip(img, 0)
         elif op == "flip_h":
+            matrix=np.array([[-1,0,w-1],[0,1,0],[0,0,1]])
             img = cv2.flip(img, 1)
         else:
             continue
         mode = "manual"
+        transform=matrix@transform
     if invert:
-        img = cv2.bitwise_not(img)
-    return img, mode, morph_info
+        img = 1.-img if img.dtype.kind=='f' else cv2.bitwise_not(img)
+    return (img, mode, morph_info, transform) if return_transform else (img, mode, morph_info)
 
 
 # ============================================================================
@@ -1124,7 +1138,7 @@ def transform_annotation_image(image, annotation, **kwargs):
     The underlying processing functions are shared with YOLO+AE/VAE.
     """
     if image is None:
-        return None, "empty", None
+        return (None, "empty", None, np.eye(3)) if return_transform else (None, "empty", None)
     h, w = image.shape[:2]
     detection = annotation_to_detection(annotation, w, h)
     return aeb_transform_image(image, detection, **kwargs)

@@ -12,6 +12,120 @@ from utils_new.import_export.json_objects import write_json_atomic
 SCHEMA_VERSION = 2
 
 
+def read_experiment(directory):
+    """Read saved records without models; only an incomplete final JSONL line is ignored."""
+    import json
+    root=Path(directory).resolve()
+    request=json.loads((root/'request.json').read_text(encoding='utf-8'))
+    if request.get('schema')!='ae-experiment-v1':raise ValueError('Неизвестная версия эксперимента AE/VAE.')
+    records=[]
+    journal=(root/'records.jsonl').read_text(encoding='utf-8') if (root/'records.jsonl').exists() else ''
+    lines=journal.splitlines()
+    for index,line in enumerate(lines):
+        try:records.append(json.loads(line))
+        except ValueError:
+            if index!=len(lines)-1 or journal.endswith('\n'):raise ValueError('Повреждён журнал эксперимента.')
+    summary=json.loads((root/'summary.json').read_text(encoding='utf-8')) if (root/'summary.json').exists() else dict(status='partial')
+    records=list({row['id']:row for row in records}.values())
+    return dict(root=str(root),request=request,records=records,summary=summary)
+
+
+def experiment_artifact(directory,relative):
+    """Artifacts must remain inside the selected experiment, including symlinks."""
+    root=Path(directory).resolve();path=(root/relative).resolve()
+    if not path.is_relative_to(root):raise ValueError('Артефакт находится вне папки эксперимента.')
+    return path
+
+
+def save_application_maps(path,value):
+    """Safe numeric archive, no Python pickle; sufficient to repeat postprocessing."""
+    import numpy as np
+    import json
+    raw,context=value['raw'],value['context']
+    arrays={key:raw[key] for key in ('input','reconstruction','error','error_squared')}
+    arrays.update(valid=context['valid'],matrix=context['matrix'])
+    arrays.update({'roi_'+key:array for key,array in context['masks'].items()})
+    if value.get('result'):
+        arrays.update(analysis_roi=value['result']['roi'],analysis_candidates=value['result']['candidates'],error_filtered=value['result']['error_filtered'])
+    arrays['metadata']=np.array(json.dumps(dict(valid_region=raw['valid_region'],source_shape=context['source_shape'],prepared_shape=context['prepared_shape'])))
+    with atomic_path(path) as temporary:
+        with temporary.open('wb') as stream:np.savez_compressed(stream,**arrays)
+
+
+def load_application_maps(path):
+    import numpy as np
+    import json
+    with np.load(path,allow_pickle=False) as archive:
+        metadata=json.loads(str(archive['metadata']))
+        raw={key:archive[key].copy() for key in ('input','reconstruction','error','error_squared')}
+        raw['valid_region']=tuple(metadata['valid_region'])
+        context=dict(valid=archive['valid'].copy(),matrix=archive['matrix'].copy(),
+                     source_shape=tuple(metadata['source_shape']),prepared_shape=tuple(metadata['prepared_shape']),
+                     masks={key[4:]:archive[key].copy() for key in archive.files if key.startswith('roi_')})
+    return dict(raw=raw,context=context)
+
+
+def export_experiment(directory,group_id,destination,format='yolo',cancel_check=lambda:False):
+    """Reuse dataset exporters; predictions are stored in ORIGINAL coordinates."""
+    from utils_new.import_export.dataset_export import export_subset
+    data=read_experiment(directory);root=Path(data['root'])
+    rows=[row for row in data['records'] if row['group']==group_id and row['status']=='ok']
+    if not rows:raise ValueError('В группе нет готовых результатов.')
+    from utils_new.import_export.ground_truth import digest_file
+    for row in rows:
+        fingerprint=data['request'].get('fingerprints',{}).get(row['image'],{})
+        if fingerprint.get('sha256') and digest_file(row['image'],cancel_check=cancel_check)!=fingerprint['sha256']:raise ValueError('Снимок изменён после эксперимента: '+row['image'])
+    class_id=int(rows[0]['parameters'].get('class_id',0))
+    if any(row['parameters'].get('class_id',0)!=class_id for row in rows):raise ValueError('Разные классы в одной группе.')
+    if format in ('yolo','masks'):
+        import tempfile,shutil,os,yaml
+        from utils_new.import_export.atomic import write_text_atomic
+        target=Path(destination).resolve();target.parent.mkdir(parents=True,exist_ok=True)
+        if target.exists() and any(target.iterdir()):raise ValueError('Выберите пустую папку экспорта.')
+        # Unique aliases avoid collisions when source folders have equal basenames.
+        with tempfile.TemporaryDirectory(prefix='.ae-alias-',dir=target.parent) as temporary:
+            pairs=[];members={}
+            for row in rows:
+                if cancel_check():raise InterruptedError('Экспорт отменён.')
+                image=Path(row['image']);alias=Path(temporary)/(row['id']+image.suffix)
+                shutil.copy2(image,alias)
+                pairs.append((str(alias),str(experiment_artifact(root,row['mask' if format=='masks' else 'labels']))))
+                members[str(alias)]=[row['split'] if row.get('split') in ('train','val','test') else 'train']
+            stage=Path(temporary)/'dataset'
+            mode=rows[0]['parameters'].get('output_mode','segment')
+            hint='obb_corners' if mode=='obb' else mode
+            export_subset(pairs,stage,{1:'anomaly'} if format=='masks' else {class_id:'anomaly'},dataset_type=1 if format=='masks' else 0,
+                          input_format=hint,cancel_check=cancel_check,split_by_image=members)
+            if format=='yolo':
+                config=yaml.safe_load((stage/'data.yaml').read_text(encoding='utf-8'))
+                config.update(task=mode,annotation_format=hint)
+                write_text_atomic(stage/'data.yaml',yaml.safe_dump(config,allow_unicode=True,sort_keys=False))
+            if cancel_check():raise InterruptedError('Экспорт отменён.')
+            if target.exists():target.rmdir()
+            os.replace(stage,target)
+        return str(target/'data.yaml')
+    if format!='coco':raise ValueError('Формат экспорта: yolo, masks или coco.')
+    import tempfile,shutil,os
+    from utils_new.annotations import ImageSize
+    from utils_new.import_export.images import read_index_mask
+    from utils_new.import_export.dataset_output import write_coco_split
+    target=Path(destination).resolve()
+    if target.exists() and any(target.iterdir()):raise ValueError('Выберите пустую папку экспорта.')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.ae-export-',dir=target.parent) as temporary:
+        stage=Path(temporary)/'dataset';stage.mkdir();coco=[]
+        for row in rows:
+            if cancel_check():raise InterruptedError('Экспорт отменён.')
+            image=Path(row['image']);name=row['id']+image.suffix
+            copied=stage/'images'/'train'/name;copied.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(image,copied)
+            mask=read_index_mask(experiment_artifact(root,row['mask']))
+            coco.append((name,ImageSize(mask.shape[1],mask.shape[0]),None,mask))
+        write_coco_split(stage,'train',coco,{0:'anomaly'},masks_offset=1)
+        if target.exists():target.rmdir()
+        os.replace(stage,target)
+    return str(target)
+
+
 def inference_contract(config):
     keys = (
         "arch",

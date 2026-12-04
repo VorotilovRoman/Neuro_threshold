@@ -352,7 +352,7 @@ def until(condition):
  assert condition(),w.processing_status.text()
 with tempfile.TemporaryDirectory() as directory:
  good=Path(directory)/'good.png';cv2.imwrite(str(good),np.full((30,80,3),60,np.uint8));bad=Path(directory)/'bad.png';bad.write_text('bad')
- w._load_images([str(good),str(bad)]);w.update_timer.stop();w.ae_model=Identity();w.ae_cfg=dict(in_channels=3,img_h=32,img_w=48)
+ w._load_images([str(good),str(bad)]);until(lambda:w.original_image is not None);w.update_timer.stop();w.ae_model=Identity();w.ae_cfg=dict(in_channels=3,img_h=32,img_w=48)
  w.btn_apply_ae.click();until(lambda:w._ae_task is None)
  assert w._ae_err_hw.shape==(32,48) and w._error_bgr is not None
  assert not w.reconstruction_view.pixmap_item.pixmap().isNull()
@@ -361,7 +361,7 @@ with tempfile.TemporaryDirectory() as directory:
  w.ae_model=Bad();w.btn_apply_ae.click();until(lambda:w._ae_task is None)
  assert 'Выход AE/VAE' in w.processing_status.text() and w._ae_err_hw is None
  assert w.btn_apply_ae.isEnabled() and w.reconstruction_view.pixmap_item.pixmap().isNull()
- w.goto_image(2)
+ w.goto_image(2);until(lambda:'не прочитан' in w.processing_status.text())
  assert w.original_image is None and w.displayed_image is None and w._error_bgr is None
  assert w.yolo_view.pixmap_item.pixmap().isNull() and not w.current_detections
  w.yolo_view.set_annotations([('detect',0,.5,.5,.2,.2)],80,30)

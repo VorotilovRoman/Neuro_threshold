@@ -16,7 +16,7 @@ def render_ae_error_map(
 ):
     """Render an AE/VAE error heatmap with the original percentile stretch.
 
-    Neural inference and torch pre-processing are kept in the YOLO+AE tab;
+    Neural inference and preprocessing are kept in utils_new.autoencoders;
     this routine only handles NumPy/OpenCV post-processing and visualization.
     """
     if error is None or base is None:

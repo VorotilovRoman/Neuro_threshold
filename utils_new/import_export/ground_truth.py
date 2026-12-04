@@ -24,10 +24,13 @@ def path_parts(value):
     )
 
 
-def digest_file(path):
+def digest_file(path, *, cancel_check=None):
     hasher = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for data in iter(lambda: stream.read(1024 * 1024), b""):
+            if cancel_check and cancel_check():
+                from concurrent.futures import CancelledError
+                raise CancelledError()
             hasher.update(data)
     return hasher.hexdigest()
 
@@ -46,6 +49,117 @@ class GroundTruth:
     samples: tuple
     source: str
     format_hint: str = "auto"
+
+
+def load_application_reference(source, *, kind='auto', images=(), format_hint='auto', cancel_check=lambda:False):
+    """Lazy AE reference catalog. ROI and defect roles are separate caller values.
+
+    Existing load_ground_truth remains strict YOLO report evaluation. No labels
+    are inferred to be negative when a file is absent.
+    """
+    from utils_new.import_export.catalog import load_yolo_catalog, load_unet_catalog
+    from utils_new.import_export.mask_yaml import is_unet_yaml
+    from utils_new.dataset_audit.splits import split_memberships
+    path=Path(source).resolve();items={};classes={};members={}
+    if not path.exists():raise FileNotFoundError('Источник разметки не найден: '+str(path))
+    if kind=='auto':kind='coco' if path.suffix.lower()=='.json' else 'unet' if path.is_file() and is_unet_yaml(path) else 'yolo' if path.is_file() else 'labels'
+    if kind in ('yolo','unet'):
+        catalog=load_unet_catalog(path) if kind=='unet' else load_yolo_catalog(path)
+        if kind=='yolo' and format_hint=='auto':
+            config=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+            format_hint=config.get('annotation_format',{'obb':'obb_corners','segment':'segment','detect':'detect'}.get(config.get('task'),'auto'))
+        classes=catalog.class_names
+        members=split_memberships(path,catalog.pairs)
+        for image,label in catalog.pairs:
+            if cancel_check():raise InterruptedError('Загрузка эталона отменена.')
+            items[str(Path(image).resolve())]=dict(label=label,kind='mask' if kind=='unet' else 'labels',format_hint=format_hint)
+    elif kind=='coco':
+        from utils_new.import_export.coco import load_coco
+        rows,classes,root=load_coco(str(path),preserve_category_ids=True,infer_obb=False)
+        payload=json.loads(path.read_text(encoding='utf-8-sig'))
+        indexed={row['id']:[] for row in payload['images']}
+        for ann in payload.get('annotations',[]):indexed.setdefault(ann['image_id'],[]).append(ann)
+        sources={str((Path(root)/row['file_name']).resolve()):row for row in payload['images']}
+        for row in rows:
+            image=str(Path(row['img_path']).resolve());original=sources.get(image)
+            if original is None:
+                candidates=[value for key,value in sources.items() if Path(key).name==Path(image).name]
+                if len(candidates)!=1:raise ValueError('Неоднозначное сопоставление COCO: '+image)
+                original=candidates[0]
+            items[image]=dict(kind='coco',annotations=row['annotations'],coco=indexed.get(original['id'],[]),
+                             known=row.get('annotation_status') not in ('unlabelled','unlabeled','missing'),size=[row['width'],row['height']],label=payload.get('_dataset_sources',{}).get('source',str(path)))
+    elif kind in ('labels','masks'):
+        import os
+        from collections import Counter
+        from utils_new.import_export.images import sidecar_matches,index_mask_files
+        index=index_mask_files(path) if kind=='masks' else None;cache={}
+        parent=Path(os.path.commonpath([str(Path(image).resolve().parent) for image in images])) if images else path
+        stems=Counter(Path(image).stem.casefold() for image in images)
+        for image in images:
+            if cancel_check():raise InterruptedError('Загрузка эталона отменена.')
+            relative=Path(image).resolve().relative_to(parent);stem=relative.with_suffix('').as_posix().casefold()
+            candidates=([index[stem]] if index is not None and stem in index else [] if index is not None else sidecar_matches(path,relative.with_suffix('.txt'),cache,recursive=True))
+            if not candidates:
+                if stems[Path(image).stem.casefold()]>1:raise ValueError('Повторяющиеся имена снимков: нужен YAML или совпадающая структура подпапок.')
+                candidates=([value for key,value in index.items() if Path(key).name.casefold()==Path(image).stem.casefold()] if index is not None
+                            else sidecar_matches(path,relative.with_suffix('.txt'),cache,recursive=True,basename_fallback=True))
+            if len(candidates)>1:raise ValueError('Несколько файлов разметки для '+str(image)+'; загрузите YAML с явными путями.')
+            items[str(Path(image).resolve())]=dict(kind='mask' if kind=='masks' else 'labels',label=str(candidates[0]) if candidates else None,format_hint=format_hint)
+    else:raise ValueError('Источник эталона: YOLO YAML/TXT, COCO или MASKS YAML/маски.')
+    return dict(source=str(path),kind=kind,items=items,classes=classes,members={key:sorted(value) for key,value in members.items()})
+
+
+def application_reference_sample(reference,image,shape,*,classes=(),background=0,ignore=None):
+    """Return exact binary truth/valid masks and source objects, or unknown."""
+    import cv2
+    import numpy as np
+    from utils_new.annotations import from_legacy
+    from utils_new.annotations.masks import annotation_binary_mask
+    from utils_new.import_export.images import read_index_mask
+    if not reference:return None
+    key=str(Path(image).resolve());entry=reference['items'].get(key)
+    if entry is None:
+        candidates=[value for path,value in reference['items'].items() if Path(path).name==Path(key).name]
+        if len(candidates)>1:raise ValueError('Неоднозначное имя эталона: '+key)
+        if len(candidates)==1:entry=candidates[0]
+    if not entry or entry.get('known') is False:return None
+    h,w=shape;size=ImageSize(w,h);valid=np.ones((h,w),bool);binary=np.zeros((h,w),bool);objects=[];instance_masks=None
+    selected=set(map(int,classes));pixel=True
+    if entry['kind']=='mask':
+        if not entry.get('label'):return None
+        mask=read_index_mask(entry['label'],ignore_index=ignore)
+        if mask.shape!=(h,w):raise ValueError('Размер эталонной маски не соответствует снимку: '+key)
+        if ignore is not None:valid=mask!=ignore
+        binary=(np.isin(mask,list(selected)) if selected else mask!=background)&valid
+    elif entry['kind']=='labels':
+        if not entry.get('label'):return None
+        objects=read_yolo_labels(entry['label'],size,format_hint=entry.get('format_hint','auto'),strict=True)
+        objects=[ann for ann in objects if not selected or ann.class_id in selected]
+        from utils_new.annotations import to_legacy
+        objects=[to_legacy(ann,size) for ann in objects]
+        for value in objects:
+            pixel &= value[0]=='segment'
+            binary|=annotation_binary_mask(from_legacy(value,size),size)>0
+    else:
+        if entry.get('size')!=[w,h]:raise ValueError('Размер COCO не совпадает со снимком: '+key)
+        instance_masks=[]
+        from utils_new.import_export.coco import decode_rle
+        for ann in entry['coco']:
+            if selected and int(ann['category_id']) not in selected:continue
+            segmentation=ann.get('segmentation')
+            if isinstance(segmentation,dict):mask=decode_rle(segmentation,expected_shape=(h,w))>0
+            elif segmentation:
+                mask=np.zeros((h,w),np.uint8)
+                for polygon in segmentation:cv2.fillPoly(mask,[np.rint(np.asarray(polygon).reshape(-1,2)).astype(np.int32)],1)
+                mask=mask>0
+            else:
+                pixel=False;mask=np.zeros((h,w),np.uint8)
+                x,y,bw,bh=ann['bbox'];mask[max(0,int(y)):min(h,int(np.ceil(y+bh))),max(0,int(x)):min(w,int(np.ceil(x+bw)))]=1
+            if ann.get('iscrowd'):valid&=~mask
+            else:
+                binary|=mask;instance_masks.append(mask.astype(bool))
+    if not valid.any():return None
+    return dict(mask=binary&valid,valid=valid,annotations=objects,instance_masks=instance_masks,pixel=pixel,positive=bool((binary&valid).any()))
 
 
 def _read_sample(key, image, label, size, format_hint):

@@ -515,7 +515,9 @@ with tempfile.TemporaryDirectory() as directory,patch.object(QMessageBox,'critic
  root=Path(directory);weights=root/'new.pt';save_checkpoint(weights,model,cfg,calibration=calibration)
  assert window._load_ae_model_from_path(str(weights))
  assert window.chk_ae_use_ckpt_thr.isEnabled() and window._ae_ckpt_threshold==.6
- image=root/'image.png';cv2.imwrite(str(image),np.zeros((20,60,3),np.uint8));window._load_images([str(image)]);window.update_timer.stop()
+ image=root/'image.png';cv2.imwrite(str(image),np.zeros((20,60,3),np.uint8));window._load_images([str(image)]);timer=QElapsedTimer();timer.start()
+ while window.original_image is None and timer.elapsed()<10000:QTest.qWait(10)
+ window.update_timer.stop()
  window.btn_apply_ae.click();timer=QElapsedTimer();timer.start()
  while window._ae_task is not None and timer.elapsed()<10000:QTest.qWait(10)
  assert window._ae_task is None,window.processing_status.text()
