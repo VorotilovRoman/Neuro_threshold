@@ -29,6 +29,7 @@ class AutoencoderApplication:
     def __init__(self,owner):
         self.owner=owner;self.reference=None;self.roi_reference=None;self.splits={};self.last=None
         self.current=None;self.previewing_record=False;self.job=None;self.source_job=None;self.source_descriptor=None;self.duplicate_groups=[]
+        self.optimization_reference=None;self.optimization_source_job=None;self.optimization_loading=False
         self.pending=[];self.rows=[];self.controls={};self._applying=False;self._applied_controls={}
         self._build()
         self.timer=QTimer(owner);self.timer.setInterval(100);self.timer.timeout.connect(self._flush_rows);self.timer.start()
@@ -100,7 +101,6 @@ class AutoencoderApplication:
         bf=self.forms['batch'];bf.addRow('Модели (пусто — текущая):',self.model_list)
         self._button(bf,'Добавить checkpoint…',self.add_models)
         self._button(bf,'Убрать выбранные модели',lambda:[self.model_list.takeItem(self.model_list.row(item)) for item in self.model_list.selectedItems()])
-        self._button(bf,'Назначить split.json выбранным моделям…',self.assign_split_manifest)
         self.model_info=self._hint(bf,'Архитектура и предобработка читаются из checkpoint, не из имени файла.')
         self.model_list.itemDoubleClicked.connect(lambda item:o._load_ae_model_from_path(item.data(Qt.UserRole)['path']))
         roi=self.forms['roi'];error=self.forms['error'];filters=self.forms['filters'];preview=self.forms['preview']
@@ -176,11 +176,12 @@ class AutoencoderApplication:
         self.field(advanced,'batch_size','Batch кропов (OOM уменьшает)',(1,128),4)
         self.field(advanced,'save_level','Сохранять',[('Карты + изображения','maps'),('Изображения','images'),('Только отчёт и маски','report'),('Карты проблемных случаев','problems')],'maps')
         self.field(advanced,'max_seconds','Лимит времени, с (0 — без лимита)',(0,10000000),0)
-        self._button(dataset,'Открыть YOLO YAML…',lambda:self.load_source('yolo_yaml'))
-        self._button(dataset,'Открыть MASKS YAML…',lambda:self.load_source('unet_yaml'))
-        self._button(dataset,'Открыть COCO…',lambda:self.load_source('coco'))
-        self.ref_info=self._hint(dataset,'Разметка YAML/COCO назначается эталоном автоматически. Для обычного пакета эталон необязателен.')
-        self._button(dataset,'Загрузить отдельный эталон дефектов…',lambda:self.load_reference('reference'))
+        self.ref_info=self._hint(dataset,'Текущий датасет ещё не загружен.')
+        self.optimization_info=self._hint(dataset,'Автоподбор: текущий датасет (по умолчанию).')
+        self.change_dataset_button=self._button(dataset,'Изменить датасет для автоподбора…',self.change_optimization_dataset)
+        self.reset_dataset_button=self._button(dataset,'Использовать текущий датасет',self.reset_optimization_dataset)
+        self.reset_dataset_button.hide()
+        self._button(advanced,'Загрузить отдельный эталон текущего набора…',lambda:self.load_reference('reference'))
         self.split_info=self._hint(dataset,'Для автооптимизации нужен размеченный набор TRAIN / VAL / TEST.')
         self.field(advanced,'format_hint','Тип TXT',[('Авто','auto'),('BBox','detect'),('OBB','obb_corners'),('Segment','segment')],'auto')
         self.field(dataset,'defect_classes','Классы дефектов (через запятую; пусто — все)',str,'')
@@ -249,6 +250,8 @@ class AutoencoderApplication:
         self.field(form,'fixed_control','Сравнить также общий пресет на TEST',bool,True).toggled.connect(update_budget)
         self.field(advanced,'max_fp_per_image','Лимит FP на снимок (−1 — выкл.)',(-1.,1000000.),-1.)
         self.field(advanced,'strict_independence','Требовать полные метаданные независимости TEST',bool,False)
+        self._button(advanced,'Указать split.json выбранным моделям (необязательно)…',self.assign_split_manifest)
+        self._hint(advanced,'split.json обучения AE нужен только для проверки пересечений с TEST; соседний файл обнаруживается автоматически.')
         self._hint(form,'TRAIN подбирает параметры (включая окружность и эллипс), VAL выбирает победителя, TEST оценивает фиксированный пресет.')
         self._hint(advanced,'Без полных метаданных происхождения весов независимость TEST не подтверждена.')
         self.run_button=self._button(actions,'Пакет: применить текущий пресет',lambda:self.start())
@@ -262,14 +265,78 @@ class AutoencoderApplication:
                     geometric_roi=True)
         return values
 
+    def _optimization_dataset(self):
+        ref=self.optimization_reference
+        if ref is not None:
+            images=list(ref['items']);members=ref.get('members',{})
+        else:
+            images=list(self.owner.image_paths);ref=self.reference;members=self.splits
+        return images,ref,{image:members.get(image,[]) for image in images}
+
     def _split_counts(self):
-        return {split:sum(split in members for members in self.splits.values()) for split in ('train','val','test')}
+        _,_,members=self._optimization_dataset()
+        return {split:sum(split in roles for roles in members.values()) for split in ('train','val','test')}
 
     def _show_splits(self):
+        images,ref,_=self._optimization_dataset()
+        current=self.reference or self.source_descriptor
+        self.ref_info.setText(f'Текущий набор: {current["source"]}; снимков: {len(self.owner.image_paths)}' if current else
+                              f'Текущий набор: {len(self.owner.image_paths)} снимков; эталон не назначен.')
+        self.optimization_info.setText(('Автоподбор: отдельный датасет — ' if self.optimization_reference is not None else
+                                        'Автоподбор: текущий датасет — ')+(ref['source'] if ref else 'без эталона')+
+                                       f'; снимков: {len(images)}'+(f'; классы: {ref["classes"]}' if ref else ''))
+        self.reset_dataset_button.setVisible(self.optimization_reference is not None)
         counts=self._split_counts()
         self.split_info.setText(' / '.join(f'{key.upper()} {value}' for key,value in counts.items())+
-                                ('. Проверьте классы дефектов на странице «Запуск».' if self.reference else '. Выберите эталон дефектов.'))
+                                ('. Проверьте ID классов дефектов.' if ref else '. Нужен размеченный датасет.'))
         self._update_budget()
+
+    def reset_optimization_dataset(self):
+        if self.job:return
+        if self.optimization_source_job:
+            self.optimization_source_job.close()
+            self.optimization_source_job=None
+        self.optimization_loading=False
+        self.optimization_reference=None
+        self.duplicate_groups=[]
+        self.search_info.setText('Группы копий не должны пересекать TRAIN / VAL / TEST.')
+        self._show_splits()
+
+    def change_optimization_dataset(self):
+        if self.job:return
+        path,_=sources.get_open_file(self.owner,'dataset_any',confirm=False)
+        if not path:return
+        try:
+            from utils_new.import_export.mask_yaml import is_unet_yaml
+            kind='coco' if Path(path).suffix.lower()=='.json' else 'unet' if is_unet_yaml(path) else 'yolo'
+            approved=sources.confirm_dataset_import(self.owner,[path],kind)
+            if not approved:return
+            self._load_optimization_dataset(approved[0],kind)
+        except (OSError,ValueError,TypeError) as error:
+            QMessageBox.warning(self.owner,'Датасет автооптимизации',str(error))
+
+    def _load_optimization_dataset(self,path,kind):
+        from utils_new.import_export.ground_truth import load_application_reference
+        if self.optimization_source_job:self.optimization_source_job.close()
+        self.optimization_loading=True
+        job=self.optimization_source_job=BackgroundTask(
+            lambda cancel:load_application_reference(path,kind=kind,cancel_check=cancel.is_set))
+        def accepted(ref):
+            if self.optimization_source_job is not job or self.owner._closing:return
+            if not all(any(split in roles for roles in ref['members'].values()) for split in ('train','val','test')):
+                QMessageBox.warning(self.owner,'Датасет автооптимизации','Требуются непустые TRAIN / VAL / TEST. Прежний источник сохранён.')
+                return
+            self.optimization_reference=ref
+            self.duplicate_groups=[]
+            self.search_info.setText('Группы копий не должны пересекать TRAIN / VAL / TEST.')
+            self._show_splits()
+        def settled():
+            if self.optimization_source_job is job:self.optimization_loading=False
+        job.result_ready.connect(accepted)
+        job.failed.connect(lambda message:QMessageBox.warning(self.owner,'Датасет автооптимизации',message) if self.optimization_source_job is job else None)
+        job.settled.connect(settled)
+        from ui.operation_progress import track_task
+        track_task(self.owner,job,'Загрузка датасета автоподбора',progress=job.progress_changed);job.start()
 
     def _model_count(self,*_):
         names=[self.model_list.item(i).text() for i in range(self.model_list.count())]
@@ -564,8 +631,9 @@ class AutoencoderApplication:
             if getattr(self,'reference_jobs',{}).get('reference'):
                 self.reference_jobs.pop('reference').close()
             self.source_descriptor=result['reference'];self.splits=(result['reference'] or {}).get('members',{})
-            self.duplicate_groups=[]
-            self.search_info.setText('Группы копий не должны пересекать TRAIN / VAL / TEST.')
+            if self.optimization_reference is None:
+                self.duplicate_groups=[]
+                self.search_info.setText('Группы копий не должны пересекать TRAIN / VAL / TEST.')
             if getattr(self,'reference_jobs',{}).get('roi_reference'):
                 self.reference_jobs.pop('roi_reference').close()
             self.roi_reference=None
@@ -617,7 +685,7 @@ class AutoencoderApplication:
             text=f'{path}; снимков: {len(value["items"])}; классы: {value["classes"]}'
             (self.roi_info if role=='roi_reference' else self.ref_info).setText(text)
             self.owner.log('ROI' if role=='roi_reference' else 'Эталон');self.owner.log(text)
-            if not self.splits and role=='reference':self.splits=value.get('members',{})
+            if role=='reference' and value.get('members'):self.splits=value['members']
             self._show_splits()
         job.result_ready.connect(accepted);job.failed.connect(lambda text:QMessageBox.warning(self.owner,'Разметка',text))
         from ui.operation_progress import track_task
@@ -654,7 +722,7 @@ class AutoencoderApplication:
             self.duplicate_groups=dups.get('exact',[])+dups.get('near',[]);self.search_info.setText(f'Загружено групп копий: {len(self.duplicate_groups)}. Они не должны пересекать val/test.')
         except Exception as error:QMessageBox.warning(self.owner,'Группы',str(error))
 
-    def request(self):
+    def request(self,*,optimize=False):
         o=self.owner;images=list(o.image_paths);scope=self.value(self.controls['scope'])
         if scope=='current':images=images[o.current_index:o.current_index+1]
         elif scope=='selected':images=[item.text() for item in self.files.selectedItems()]
@@ -667,17 +735,27 @@ class AutoencoderApplication:
                       defect_classes=self._ids('defect_classes'),roi_classes=self._ids('roi_classes'),yolo_classes=self._ids('yolo_classes'),
                       duplicate_groups=deepcopy(self.duplicate_groups),comparison='common',tune=False,yolo_path=o.model_edit.text(),yolo_max_side=1024 if o.nav_widget.is_resize_enabled() else 8192,
                       yolo_parameters=dict(conf=o.conf_spin.value(),iou=o.iou_spin.value(),imgsz=o.imgsz_spin.value(),device=o._resolve_device(),verbose=False))
+        if optimize:
+            images,reference,splits=self._optimization_dataset()
+            roi=self.roi_reference
+            if self.optimization_reference is not None and roi is not None and not set(images)<=set(roi['items']):
+                roi=None
+            result.update(images=images,reference=deepcopy(reference),splits=deepcopy(splits),roi_reference=deepcopy(roi))
+        elif self.optimization_reference is not None:
+            result['duplicate_groups']=[]
         return result
 
     def start(self,*,resume=False,optimize=False):
         if self.job is not None:return
         try:
-            request=deepcopy(self.last['request']) if resume and self.last else self.request()
+            if optimize and self.optimization_loading:
+                raise ValueError('Дождитесь загрузки датасета автоподбора.')
+            request=deepcopy(self.last['request']) if resume and self.last else self.request(optimize=optimize)
             if optimize:
-                if not self.reference or not all(self._split_counts().values()):
-                    raise ValueError('Загрузите размеченный набор с непустыми TRAIN / VAL / TEST на странице «Запуск».')
+                if not request['reference'] or not all(self._split_counts().values()):
+                    raise ValueError('Текущий набор не содержит размеченных TRAIN / VAL / TEST. Загрузите их или измените датасет автоподбора.')
                 fp_limit=self.value(self.controls['max_fp_per_image'])
-                request.update(self._search_settings(),images=list(self.owner.image_paths),optimize=True,tune=True,
+                request.update(self._search_settings(),optimize=True,tune=True,
                                search_method='random',development=False,fixed_control=self.value(self.controls['fixed_control']),max_fp_per_image=None if fp_limit<0 else fp_limit,
                                strict_independence=self.value(self.controls['strict_independence']))
             if resume and not self.last:raise ValueError('Сначала откройте незавершённый эксперимент.')
@@ -937,5 +1015,5 @@ class AutoencoderApplication:
 
     def close(self):
         self.timer.stop()
-        for job in (self.job,self.source_job,getattr(self,'export_job',None),getattr(self,'read_job',None),getattr(self,'comparison_job',None),*getattr(self,'reference_jobs',{}).values()):
+        for job in (self.job,self.source_job,self.optimization_source_job,getattr(self,'export_job',None),getattr(self,'read_job',None),getattr(self,'comparison_job',None),*getattr(self,'reference_jobs',{}).values()):
             if job:job.close()

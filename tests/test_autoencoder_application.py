@@ -563,6 +563,8 @@ assert c.parameters()['roi']=='otsu_reconstruction_ellipse'
 assert not c.controls['fill_holes'].isEnabled()
 assert c._search_settings()['geometric_roi']
 assert c.request()['comparison']=='common' and not c.request()['tune']
+assert c.reset_dataset_button.isHidden()
+assert c.change_dataset_button.text()=='Изменить датасет для автоподбора…'
 c.apply_parameters({})
 morph=[dict(operation='open',kernel_px=3,shape='Ellipse',iterations=2),dict(operation='open',kernel_px=5,shape='Cross',iterations=1)]
 c.apply_parameters(dict(morphology=morph,roi_morphology=list(reversed(morph)),absolute_threshold=.000123456789))
@@ -611,6 +613,26 @@ with tempfile.TemporaryDirectory() as directory:
   other=Path(directory)/f'image{i}.png';cv2.imwrite(str(other),np.full((24,40),100+i,np.uint8));paths.append(str(other))
  w._load_images(paths);deadline=time.monotonic()+5
  while w.original_image is None and time.monotonic()<deadline:QTest.qWait(10)
+ current=dict(source='current.yaml',kind='yolo',items={p:{} for p in paths},
+              classes={0:'void'},members={p:[('train','train','val','test')[i]] for i,p in enumerate(paths)})
+ other_paths=[str(Path(directory)/f'other{i}.png') for i in range(3)]
+ separate=dict(source='other.yaml',kind='yolo',items={p:{} for p in other_paths},
+               classes={0:'void'},members={p:[('train','val','test')[i]] for i,p in enumerate(other_paths)})
+ c.reference=current;c.splits=current['members'];c._show_splits()
+ assert c.request(optimize=True)['images']==paths
+ assert c.request(optimize=True)['reference']==current
+ assert c._split_counts()==dict(train=2,val=1,test=1)
+ with patch('utils_new.import_export.ground_truth.load_application_reference',return_value=separate):
+  c._load_optimization_dataset('other.yaml','yolo')
+  deadline=time.monotonic()+5
+  while c.optimization_loading and time.monotonic()<deadline:QTest.qWait(10)
+ assert c.request(optimize=True)['images']==other_paths,messages
+ assert c.request(optimize=True)['reference']==separate
+ assert c._split_counts()==dict(train=1,val=1,test=1)
+ assert list(w.image_paths)==paths and c.request()['images']==paths
+ c.reset_optimization_dataset()
+ assert c.request(optimize=True)['images']==paths and c.reset_dataset_button.isHidden()
+ c.reference=None;c.splits={};c._show_splits()
  c.output.setText(str(Path(directory)/'live'))
  with patch('utils_new.autoencoders.experiments.load_autoencoder',return_value=SimpleNamespace(model=SlowZero(),config=w.ae_cfg,calibration=None)):
   c.start();deadline=time.monotonic()+8
