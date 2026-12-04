@@ -387,6 +387,23 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertIn('[L256]',b)
 
 
+    def test_joint_refinement_is_bounded_deterministic_and_diverse(self):
+        from utils_new.autoencoders.experiments import refinement_recipes,_canonical_recipe
+        from utils_new.autoencoders.search import diverse_seeds
+        from utils_new.configuration.autoencoder import application_config
+        base=application_config(PARAM)
+        space=dict(sigma=[0.,.5,1.,2.],min_area=[1.,2.,3.,4.],absolute_threshold=[.05,.1,.2,.3])
+        args=dict(seed=17,excluded=[base],allowed=lambda _:True,joint=True)
+        recipes=refinement_recipes([base],space,12,**args)
+        self.assertEqual(recipes,refinement_recipes([base],space,12,**args))
+        self.assertLessEqual(len(recipes),12)
+        self.assertEqual(len({_canonical_recipe(r) for r in recipes}),len(recipes))
+        self.assertTrue(any(sum(r[k]!=base[k] for k in space)>=2 for r in recipes))
+        ranked=[dict(id='a',parameters=base),dict(id='b',parameters=dict(base,sigma=1.)),
+                dict(id='c',parameters=dict(base,metric='positive'))]
+        self.assertEqual([g['id'] for g in diverse_seeds(ranked,2)],['a','c'])
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

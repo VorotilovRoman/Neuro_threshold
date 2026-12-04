@@ -112,6 +112,10 @@ def run_process(args, *positional, **kwargs):
                              f'_neuro_prepare_gui_process(preload_torch={preload})\n')
                 args[index] = ''.join(lines)
             kwargs['env'] = env
+    if kwargs.get('text') or kwargs.get('universal_newlines'):
+        # Child Python is explicitly UTF-8; the parent must not use Windows ACP.
+        kwargs.setdefault('encoding', 'utf-8')
+        kwargs.setdefault('errors', 'replace')
     result = subprocess.run(args, *positional, **kwargs)
     if kwargs.get('capture_output') and (kwargs.get('text') or kwargs.get('encoding')):
         # Some mocked CompletedProcess objects omit stderr; keep diagnostics usable.

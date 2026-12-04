@@ -120,3 +120,19 @@ def stratified_search(base, space, limit, seed, allowed, calibration):
                 break
         streams = remaining
     return result
+
+
+def diverse_seeds(ranked, limit):
+    """Keep the strongest profile from distinct ROI/residual strata first."""
+    selected, seen, ids = [], set(), set()
+    for group in ranked:
+        params=group['parameters']
+        key=(params['roi'],params['metric'])
+        if key in seen:continue
+        selected.append(group);seen.add(key);ids.add(group['id'])
+        if len(selected)==limit:return selected
+    for group in ranked:
+        if group['id'] not in ids:
+            selected.append(group)
+            if len(selected)==limit:break
+    return selected

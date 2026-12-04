@@ -109,7 +109,7 @@ def search_recipes(parameters, space, limit=100, method='grid', seed=42, *, allo
     return recipes
 
 
-def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metric_specific=False):
+def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metric_specific=False, joint=False):
     """Explore one-control neighbours around the best train recipes."""
     rng=Random(seed);seen={_canonical_recipe(recipe) for recipe in excluded}
     pools=[]
@@ -123,7 +123,10 @@ def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metr
         rng.shuffle(candidates)
         pools.append((finalist,iter(candidates)))
     result=[]
-    while pools and len(result)<limit:
+    # Reserve part of the existing budget for coupled controls; custom spaces
+    # retain their original one-control behaviour.
+    single_limit=limit if not joint else max(1,(limit+1)//2)
+    while pools and len(result)<single_limit:
         remaining=[]
         for finalist,candidates in pools:
             for name,value in candidates:
@@ -137,9 +140,42 @@ def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metr
                     result.append(candidate)
                     remaining.append((finalist,candidates))
                     break
-            if len(result)==limit:
-                return result
+            if len(result)==single_limit:
+                break
         pools=remaining
+    if joint and finalists:
+        from utils_new.autoencoders.search import metric_thresholds
+        pairs=(('threshold_mode','absolute_threshold'),('threshold_mode','percentile'),
+               ('threshold_mode','mad_coefficient'),('sigma','absolute_threshold'),
+               ('sigma','min_area'),('roi_erode','min_area'),('min_area','max_area'),
+               ('morphology','min_area'),('roi_morphology','roi_erode'),
+               ('min_mean_error','min_peak_error'),('min_circularity','min_solidity'))
+        available=[(a,b) for a,b in pairs if a in space and b in space]
+        for attempt in range(limit*32):
+            if len(result)>=limit or not available:break
+            finalist=finalists[attempt%len(finalists)]
+            a,b=rng.choice(available)
+            choices=dict(space)
+            if metric_specific:choices['absolute_threshold']=metric_thresholds(finalist['metric'])
+            raw=dict(finalist,**{a:rng.choice(choices[a]),b:rng.choice(choices[b])})
+            if raw['max_area'] and raw['max_area']<raw['min_area']:continue
+            candidate=application_config(raw)
+            identity=_canonical_recipe(candidate)
+            if identity not in seen and allowed(candidate):
+                result.append(candidate);seen.add(identity)
+        # If the joint space is exhausted, use remaining one-control neighbours.
+        while pools and len(result)<limit:
+            remaining=[]
+            for finalist,candidates in pools:
+                for name,value in candidates:
+                    raw=dict(finalist,**{name:value})
+                    if raw['max_area'] and raw['max_area']<raw['min_area']:continue
+                    candidate=application_config(raw);identity=_canonical_recipe(candidate)
+                    if identity not in seen and allowed(candidate):
+                        result.append(candidate);seen.add(identity)
+                        remaining.append((finalist,candidates));break
+                if len(result)==limit:break
+            pools=remaining
     return result
 
 
@@ -818,10 +854,11 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                 if optimize and split=='train':
                     finalists=summarize(path,'train')
                     if phase=='broad':
-                        from utils_new.autoencoders.search import refinement_space
-                        refined=refinement_recipes([g['parameters'] for g in finalists[:val_limit]],refinement_space(space),refine_limit,
+                        from utils_new.autoencoders.search import refinement_space,diverse_seeds
+                        seeds=diverse_seeds(finalists,val_limit) if req['search_space_source']=='default' else finalists[:val_limit]
+                        refined=refinement_recipes([g['parameters'] for g in seeds],refinement_space(space),refine_limit,
                                                   seed=seed,excluded=variants,allowed=allowed,
-                                                  metric_specific=req['search_space_source']=='default')
+                                                  metric_specific=req['search_space_source']=='default',joint=req['search_space_source']=='default')
                         if refined:
                             phases.append(('refine','train',training,refined))
                             continue
@@ -829,6 +866,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         shutil.rmtree(writer.root/'.work'/('crops_'+key_for([path,cached_image])),ignore_errors=True)
                     raw_cache.clear();raw_bytes=0
                     if finalists:
+                        # Keep the strongest TRAIN candidates for final validation.
                         phases.append(('finalists','val',validation,[g['parameters'] for g in finalists[:val_limit]]))
                     else:
                         model_issues[path]='TRAIN: нет полностью оценённых профилей с определённой целевой метрикой.'
