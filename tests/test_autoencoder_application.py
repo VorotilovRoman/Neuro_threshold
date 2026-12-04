@@ -435,6 +435,70 @@ class AEApplicationContracts(unittest.TestCase):
             frozen_test_request(path)
 
 
+    def test_geometric_roi_fits_holes_and_rejects_degenerate_masks(self):
+        from utils_new.autoencoders.geometric_roi import fit_geometric_roi
+        yy,xx=np.ogrid[:128,:128]
+        expected=((xx-64)/42)**2+((yy-62)/29)**2<=1
+        seed=expected.copy();seed[54:66,60:71]=False;seed[4:9,4:9]=True
+        valid=np.ones_like(seed)
+        ellipse,_=fit_geometric_roi(seed,valid,'ellipse')
+        self.assertTrue(ellipse[60,64]);self.assertFalse(ellipse[6,6])
+        self.assertGreater((ellipse&expected).sum()/(ellipse|expected).sum(),.90)
+        circle,_=fit_geometric_roi(seed,valid,'circle')
+        self.assertTrue(circle[62,64]);self.assertFalse(np.array_equal(circle,ellipse))
+        clipped=valid.copy();clipped[:,100:]=False
+        roi,_=fit_geometric_roi(seed,clipped,'ellipse')
+        self.assertFalse((roi&~clipped).any())
+        with self.assertRaisesRegex(ValueError,'Геометрическая ROI'):
+            fit_geometric_roi(np.zeros_like(seed),valid,'circle')
+        line=np.zeros_like(seed);line[40,20:70]=True
+        with self.assertRaisesRegex(ValueError,'Геометрическая ROI'):
+            fit_geometric_roi(line,valid,'ellipse')
+
+    def test_geometric_roi_single_batch_reprocess_and_search(self):
+        from utils_new.autoencoders.search import default_search_space
+        from utils_new.configuration.autoencoder import application_config
+        from utils_new.autoencoders.experiments import _canonical_recipe
+        class Identity(torch.nn.Module):
+            def forward(self,x):return x[:,:1]
+        self.network=Identity();self.loaded.model=self.network
+        self.loaded.config=dict(CFG,img_h=128,img_w=128,keep_aspect=False)
+        yy,xx=np.ogrid[:128,:128]
+        for i,path in enumerate(self.images):
+            image=np.where((xx-64)**2+(yy-64)**2<=40**2,30,230).astype(np.uint8)
+            image[58:66,58+i:66+i]=230
+            write_image(path,image)
+        for mode in ('otsu_input_circle','otsu_reconstruction_ellipse'):
+            params=dict(PARAM,roi=mode,roi_sigma=0.,polarity='dark')
+            request=self.request();request['parameters']=params
+            single=apply_autoencoder(read_index_mask(self.images[0]),self.network,self.loaded.config,'cpu',parameters=params)
+            self.assertTrue(single['result']['roi'][61,62])
+            self.assertFalse(single['result']['roi'][0,0])
+            self.assertFalse(single['result']['candidates'].any())
+            batch=self.run_case(request,mode)
+            self.assertEqual(batch['summary']['status'],'completed')
+            row=batch['records'][0]
+            panel=read_index_mask(self.root/mode/row['preview_images'][0]['roi'])
+            np.testing.assert_array_equal(panel,single['result']['roi'].astype(np.uint8)*255)
+            derived=reprocess_experiment(self.root/mode,self.root/(mode+'_derived'),params)
+            self.assertEqual(derived['summary']['status'],'completed')
+            restored=read_index_mask(self.root/(mode+'_derived')/derived['records'][0]['preview_images'][0]['roi'])
+            np.testing.assert_array_equal(restored,panel)
+            cfg=application_config(params)
+            self.assertEqual(_canonical_recipe(cfg),_canonical_recipe(dict(cfg,roi_components='all',fill_holes=False)))
+        base=application_config(PARAM)
+        self.assertNotIn('otsu_input_circle',default_search_space(dict(parameters=base))['roi'])
+        self.assertIn('otsu_input_circle',default_search_space(dict(parameters=base,geometric_roi=True))['roi'])
+        request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
+            splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)})
+        request.update(parameters=dict(PARAM,roi='otsu_input_circle',polarity='dark',roi_sigma=0.),
+                       search_space=dict(roi=['otsu_input_circle','otsu_reconstruction_ellipse']))
+        optimized=self.run_case(request,'geometric_search')
+        self.assertEqual(optimized['summary']['status'],'completed')
+        self.assertIn(optimized['summary']['winners'][str(self.model)]['parameters']['roi'],
+                      ('otsu_input_circle','otsu_reconstruction_ellipse'))
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''
@@ -450,6 +514,13 @@ QMessageBox.critical=lambda *a:messages.append(str(a[2])) or QMessageBox.Ok
 w=YoloInspectWindow();c=w.ae_application
 assert c.tabs.count()==7 and c.mode.currentData()=='images'
 assert c.tabs.tabText(6)=='Автооптимизация'
+c.apply_parameters(dict(roi='otsu_reconstruction_ellipse'))
+assert c.parameters()['roi']=='otsu_reconstruction_ellipse'
+assert not c.controls['fill_holes'].isEnabled()
+c.controls['geometric_roi'].setChecked(True)
+assert c._search_settings()['geometric_roi']
+c.controls['geometric_roi'].setChecked(False)
+c.apply_parameters({})
 morph=[dict(operation='open',kernel_px=3,shape='Ellipse',iterations=2),dict(operation='open',kernel_px=5,shape='Cross',iterations=1)]
 c.apply_parameters(dict(morphology=morph,roi_morphology=list(reversed(morph)),absolute_threshold=.000123456789))
 assert c.parameters()['morphology']==morph and c.parameters()['roi_morphology']==list(reversed(morph))

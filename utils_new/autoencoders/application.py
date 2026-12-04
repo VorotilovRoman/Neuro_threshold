@@ -80,7 +80,7 @@ def _analysis_roi(raw,context,cfg):
         if cfg['roi'] not in context['masks']:raise ValueError('Для выбранной ROI нет независимой маски/YOLO-объекта.')
         roi&=_on_grid(context['masks'][cfg['roi']],raw,context)
     elif cfg['roi'].startswith('otsu_'):
-        array=raw['input'] if cfg['roi']=='otsu_input' else raw['reconstruction']
+        array=raw['input'] if cfg['roi'].startswith('otsu_input') else raw['reconstruction']
         gray=array.mean(0)
         if cfg['roi_sigma']:
             weights=ndi.gaussian_filter(valid.astype(np.float32),cfg['roi_sigma'],mode='constant')
@@ -94,11 +94,16 @@ def _analysis_roi(raw,context,cfg):
             border=valid&~ndi.binary_erosion(valid,iterations=max(1,round(min(gray.shape)*.03)))
             polarity='dark' if bright[border].mean()>=.5 else 'bright'
         roi&=(~bright if polarity=='dark' else bright)
-        if cfg['roi_components']=='largest':
-            labels,count=ndi.label(roi,np.ones((3,3)))
-            areas=np.bincount(labels.ravel());areas[0]=0
-            if count:roi=labels==areas.argmax()
-        if cfg['fill_holes']:roi=ndi.binary_fill_holes(roi)&valid
+        from utils_new.autoencoders.geometric_roi import GEOMETRIC_ROIS,fit_geometric_roi
+        if cfg['roi'] in GEOMETRIC_ROIS:
+            roi,fit_warnings=fit_geometric_roi(roi,valid,cfg['roi'].rsplit('_',1)[1])
+            warning.extend(fit_warnings)
+        else:
+            if cfg['roi_components']=='largest':
+                labels,count=ndi.label(roi,np.ones((3,3)))
+                areas=np.bincount(labels.ravel());areas[0]=0
+                if count:roi=labels==areas.argmax()
+            if cfg['fill_holes']:roi=ndi.binary_fill_holes(roi)&valid
     if cfg['roi_morphology']:roi=(apply_morphology(roi.astype(np.uint8)*255,cfg['roi_morphology'])>0)&valid
     if cfg['roi_erode']:roi=ndi.binary_erosion(roi,iterations=cfg['roi_erode'])
     if not roi.any():raise ValueError('Область анализа пуста; это не результат «дефектов нет».')

@@ -5,6 +5,9 @@ from itertools import product
 
 def default_search_space(request):
     rois = ['full', 'otsu_input', 'otsu_reconstruction']
+    if request.get('geometric_roi'):
+        from utils_new.autoencoders.geometric_roi import GEOMETRIC_ROIS
+        rois.extend(GEOMETRIC_ROIS)
     if request.get('roi_reference'):
         rois += ['mask']
     if request.get('input_mode') == 'yolo' and request.get('yolo_path'):
@@ -80,6 +83,9 @@ def conditioned_space(space, metric, roi, *, calibration=None):
     if not roi.startswith('otsu_'):
         for key in ('polarity','roi_sigma','roi_components','fill_holes'):
             choices.pop(key, None)
+    elif roi.endswith(('_circle','_ellipse')):
+        choices.pop('roi_components',None)
+        choices.pop('fill_holes',None)
     choices['absolute_threshold'] = metric_thresholds(metric)
     if 'threshold_mode' in choices:
         choices['threshold_mode'] = [

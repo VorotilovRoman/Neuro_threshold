@@ -82,7 +82,9 @@ class AutoencoderApplication:
         self.model_info=self._hint(bf,'Архитектура и предобработка читаются из checkpoint, не из имени файла.')
         self.model_list.itemDoubleClicked.connect(lambda item:o._load_ae_model_from_path(item.data(Qt.UserRole)['path']))
         roi=self.forms['roi'];error=self.forms['error']
-        self.field(roi,'roi','Область',[('Весь полезный вход','full'),('Независимая маска объекта','mask'),('Объект YOLO','yolo'),('Оцу по входу','otsu_input'),('Оцу по реконструкции','otsu_reconstruction')],'full')
+        self.field(roi,'roi','Область',[('Весь полезный вход','full'),('Независимая маска объекта','mask'),('Объект YOLO','yolo'),('Оцу по входу','otsu_input'),('Оцу по реконструкции','otsu_reconstruction'),
+            ('Окружность по входу','otsu_input_circle'),('Окружность по реконструкции','otsu_reconstruction_circle'),
+            ('Эллипс по входу','otsu_input_ellipse'),('Эллипс по реконструкции','otsu_reconstruction_ellipse')],'full')
         self.field(roi,'polarity','Объект',[('Авто','auto'),('Тёмный','dark'),('Светлый','bright')],'auto')
         self.field(roi,'roi_sigma','Gaussian σ ROI, px модели',(0.,100.),1.)
         self.field(roi,'roi_components','Компоненты',[('Крупнейшая','largest'),('Все','all')],'largest')
@@ -173,7 +175,7 @@ class AutoencoderApplication:
         self._button(self.forms['reference'],'Сравнить исходник, ROI, эталон и ошибки…',self.compare_case)
         self._button(self.forms['reference'],'Следующая модель для этого снимка',self.next_case_model)
         search=self.forms['search']
-        for key,title,default in (('sigma_values','σ ошибки','0,1,1.5'),('percentile_values','Перцентили','90,95,99'),('area_values','Минимальные площади','1,5,15'),('roi_values','ROI (full/otsu_input/otsu_reconstruction)','full,otsu_reconstruction'),('roi_sigma_values','σ ROI','1'),('roi_erode_values','Отступ внутрь ROI','0'),('absolute_values','Абсолютные пороги','0.05,0.1,0.2'),('morph_values','Размер ядра кандидатов, px','0,3')):
+        for key,title,default in (('sigma_values','σ ошибки','0,1,1.5'),('percentile_values','Перцентили','90,95,99'),('area_values','Минимальные площади','1,5,15'),('roi_values','ROI (full/otsu_input/otsu_reconstruction; суффиксы _circle/_ellipse)','full,otsu_reconstruction'),('roi_sigma_values','σ ROI','1'),('roi_erode_values','Отступ внутрь ROI','0'),('absolute_values','Абсолютные пороги','0.05,0.1,0.2'),('morph_values','Размер ядра кандидатов, px','0,3')):
             self.field(search,key,title,str,default)
         self.field(search,'search_threshold','Тип порогов поиска',[('Перцентиль','percentile'),('Абсолютный','absolute')],'percentile')
         self.field(search,'search_morph','Операция поиска',[('Закрытие','close'),('Открытие','open'),('Эрозия','erode'),('Расширение','dilate')],'close')
@@ -248,6 +250,8 @@ class AutoencoderApplication:
         self.field(form,'fixed_control','Сравнить также общий пресет на TEST',bool,False).toggled.connect(update_budget)
         self.field(form,'max_fp_per_image','Лимит FP на снимок (−1 — выкл.)',(-1.,1000000.),-1.)
         self.field(form,'strict_independence','Требовать полные метаданные независимости TEST',bool,False)
+        self.field(form,'geometric_roi','Включить окружность / эллипс в поиск ROI (BGA)',bool,False)
+        self._hint(form,'Геометрические ROI строятся по крупнейшему контуру Оцу; при неудачной аппроксимации случай считается ошибкой, без подмены всей областью.')
         self._hint(form,'Для старых checkpoint проверяется соседний split.json, если есть. Без полных встроенных метаданных оценка исследовательская.')
         self._hint(form,'TRAIN подбирает настройки применения. VAL выбирает победителя. TEST оценивает зафиксированный пресет.')
         self.optimize_button=self._button(form,'Запустить полный эксперимент',lambda:self.start(True,optimize=True))
@@ -256,7 +260,8 @@ class AutoencoderApplication:
 
     def _search_settings(self):
         values=dict(search_depth=self.value(self.controls['search_depth']),
-                    custom_budget=[self.value(self.controls[key]) for key in ('broad_budget','refine_budget','finalist_budget')])
+                    custom_budget=[self.value(self.controls[key]) for key in ('broad_budget','refine_budget','finalist_budget')],
+                    geometric_roi=self.value(self.controls['geometric_roi']) if 'geometric_roi' in self.controls else False)
         return values
 
     def _split_counts(self):
@@ -415,7 +420,9 @@ class AutoencoderApplication:
         mode=self.controls['threshold_mode'].currentData()
         for key,enabled in (('percentile',mode in ('percentile','hybrid')),('absolute_threshold',mode in ('absolute','hybrid')),('mad_coefficient',mode=='mad'),('image_threshold',self.controls['image_rule'].currentData()!='candidates')):self.controls[key].setEnabled(enabled)
         otsu=self.controls['roi'].currentData().startswith('otsu_')
-        for key in ('roi_sigma','polarity','roi_components','fill_holes'):self.controls[key].setEnabled(otsu)
+        geometric=self.controls['roi'].currentData().endswith(('_circle','_ellipse'))
+        for key in ('roi_sigma','polarity'):self.controls[key].setEnabled(otsu)
+        for key in ('roi_components','fill_holes'):self.controls[key].setEnabled(otsu and not geometric)
         if self.current is not None:
             try:
                 from utils_new.autoencoders.application import analyze_reconstruction

@@ -49,6 +49,10 @@ def _canonical_recipe(parameters):
     if not values['roi'].startswith('otsu_'):
         for key in ('polarity', 'roi_sigma', 'roi_components', 'fill_holes'):
             values.pop(key, None)
+    elif values['roi'].endswith(('_circle','_ellipse')):
+        # Geometric fitting always uses the largest external contour.
+        for key in ('roi_components','fill_holes'):
+            values.pop(key,None)
     mode = values['threshold_mode']
     for key, modes in (
         ('absolute_threshold', ('absolute', 'hybrid')),

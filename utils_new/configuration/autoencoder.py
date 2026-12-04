@@ -67,7 +67,8 @@ def application_config(values=None):
     values=values or {}
     if not isinstance(values,dict) or values.keys()-defaults.keys():raise ValueError('Неизвестные параметры применения AE/VAE.')
     cfg=deepcopy(dict(defaults,**values))
-    choices=dict(roi=('full','mask','yolo','otsu_input','otsu_reconstruction'),polarity=('auto','dark','bright'),
+    choices=dict(roi=('full','mask','yolo','otsu_input','otsu_reconstruction',
+                      'otsu_input_circle','otsu_reconstruction_circle','otsu_input_ellipse','otsu_reconstruction_ellipse'),polarity=('auto','dark','bright'),
                  roi_components=('largest','all'),metric=('mae','mse','positive','negative','ssim'),threshold_mode=('percentile','absolute','calibrated','mad','hybrid'),
                  units=('model','source','percent'),image_rule=('candidates','mean','max','area'),output_mode=('detect','obb','segment'))
     for key,options in choices.items():
