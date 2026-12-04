@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from audit_application import inventory,markdown
+from audit_application import inventory,markdown,definitions
+import ast
 
 
 class AuditInventoryContracts(unittest.TestCase):
@@ -34,3 +35,16 @@ class AuditInventoryContracts(unittest.TestCase):
         (run/'test_results.json').write_text(json.dumps(dict(tests=rows)))
         result=inventory(self.root,results=[run]);self.assertEqual(len(result['runs'][0]['issues']),2)
         self.assertEqual(result['runs'][0]['summary']['status'],'FAIL')
+    def test_conditional_and_nested_definitions_keep_lexical_names(self):
+        tree=ast.parse('if enabled:\n class Window:\n  if qt:\n   def load(self):\n    if flag:\n     def accept():\n      return 1\n    return accept\n')
+        self.assertEqual([row['name'] for row in definitions(tree)],['Window.load','Window.load.accept'])
+    def test_static_findings_distinguish_lazy_imports_and_keep_duplicate_candidates(self):
+        duplicate='\n'.join(f' value += {i}' for i in range(15))
+        (self.root/'tabs'/'a.py').write_text('from . import b\nfrom utils.old import helper\ndef calculate(value):\n'+duplicate+'\n return value\n')
+        (self.root/'tabs'/'b.py').write_text('from . import a\ndef other(value):\n'+duplicate+'\n return value\ndef lazy():\n import tabs.demo\n')
+        (self.root/'tabs'/'demo.py').write_text('import tabs.b\n')
+        result=inventory(self.root)['architecture']
+        self.assertEqual(result['import_cycles'],[['tabs.a','tabs.b']])
+        self.assertEqual([row['module'] for row in result['legacy_utils_imports']],['utils.old'])
+        self.assertEqual(len(result['duplicate_body_candidates']),1)
+        self.assertIn('not proven defects',result['interpretation'])

@@ -6,9 +6,10 @@ coverage data reports executed statements, not correctness or manual acceptance.
 from __future__ import annotations
 import argparse
 import ast
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
+import hashlib
 from pathlib import Path
 import platform
 import subprocess
@@ -19,16 +20,68 @@ from run_tests import catalogue
 
 def definitions(tree):
     result=[]
-    def visit(nodes,prefix=''):
-        for node in nodes:
-            if isinstance(node,ast.ClassDef):visit(node.body,prefix+node.name+'.')
-            elif isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
-                statements=[child for child in node.body if not (isinstance(child,ast.Expr) and isinstance(child.value,ast.Constant) and isinstance(child.value.value,str))]
-                result.append(dict(name=prefix+node.name,line=node.lineno,end_line=node.end_lineno,
-                                   entry_line=statements[0].lineno if statements else None))
-                visit(node.body,prefix+node.name+'.')
-    visit(tree.body)
+    def visit(node,prefix=''):
+        if isinstance(node,ast.ClassDef):
+            for child in node.body:visit(child,prefix+node.name+'.')
+        elif isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            statements=[child for child in node.body if not (isinstance(child,ast.Expr) and isinstance(child.value,ast.Constant) and isinstance(child.value.value,str))]
+            result.append(dict(name=prefix+node.name,line=node.lineno,end_line=node.end_lineno,
+                               entry_line=statements[0].lineno if statements else None))
+            for child in node.body:visit(child,prefix+node.name+'.')
+        else:
+            for child in ast.iter_child_nodes(node):visit(child,prefix)
+    visit(tree)
     return result
+
+
+def architecture_findings(root,paths):
+    """Conservative AST candidates; conditional imports are not runtime proof."""
+    modules={'.'.join(path.relative_to(root).with_suffix('').parts).removesuffix('.__init__'):path for path in paths}
+    graph={name:set() for name in modules};duplicates=defaultdict(list);legacy=[]
+    for name,path in modules.items():
+        tree=ast.parse(path.read_text(encoding='utf-8-sig'));package=name if path.name=='__init__.py' else name.rpartition('.')[0]
+        def imports(node):
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.Lambda)):return
+            if isinstance(node,ast.Import):targets=[alias.name for alias in node.names]
+            elif isinstance(node,ast.ImportFrom):
+                base=node.module or ''
+                if node.level:
+                    parts=package.split('.') if package else []
+                    base='.'.join(parts[:len(parts)-node.level+1]+([base] if base else []))
+                targets=[base,*[base+'.'+alias.name for alias in node.names]]
+            else:
+                for child in ast.iter_child_nodes(node):imports(child)
+                return
+            graph[name].update(target for target in targets if target in modules and target!=name)
+        imports(tree)
+        for node in ast.walk(tree):
+            if isinstance(node,(ast.Import,ast.ImportFrom)):
+                sources=[alias.name for alias in node.names] if isinstance(node,ast.Import) else [node.module or '']
+                for source in sources:
+                    if source=='utils' or source.startswith('utils.'):
+                        legacy.append(dict(file=path.relative_to(root).as_posix(),line=node.lineno,module=source))
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                body=[child for child in node.body if not (isinstance(child,ast.Expr) and isinstance(child.value,ast.Constant) and isinstance(child.value.value,str))]
+                if sum(1 for child in body for _ in ast.walk(child))>=40:
+                    digest=hashlib.sha256(ast.dump(ast.Module(body=body,type_ignores=[]),include_attributes=False).encode()).hexdigest()
+                    duplicates[digest].append(dict(file=path.relative_to(root).as_posix(),line=node.lineno,function=node.name))
+    indices={};low={};stack=[];active=set();cycles=[]
+    def component(vertex):
+        indices[vertex]=low[vertex]=len(indices);stack.append(vertex);active.add(vertex)
+        for neighbor in sorted(graph[vertex]):
+            if neighbor not in indices:component(neighbor);low[vertex]=min(low[vertex],low[neighbor])
+            elif neighbor in active:low[vertex]=min(low[vertex],indices[neighbor])
+        if low[vertex]==indices[vertex]:
+            group=[]
+            while True:
+                neighbor=stack.pop();active.remove(neighbor);group.append(neighbor)
+                if neighbor==vertex:break
+            if len(group)>1:cycles.append(sorted(group))
+    for name in sorted(graph):
+        if name not in indices:component(name)
+    return dict(interpretation='Conservative static import cycles and identical bodies are review candidates, not proven defects. Dynamic imports are not resolved.',
+                import_cycles=cycles,legacy_utils_imports=legacy,
+                duplicate_body_candidates=[group for group in duplicates.values() if len({row['file'] for row in group})>1])
 
 
 def inventory(root=ROOT,coverage=None,results=()):
@@ -46,7 +99,8 @@ def inventory(root=ROOT,coverage=None,results=()):
         names|={node.id for node in ast.walk(tree) if isinstance(node,ast.Name)}
         for name in names:test_references.setdefault(name,set()).add(path.name)
     files=[];domains=Counter();signals=[];cli=[]
-    for path in project_sources(root,include_tests=False):
+    paths=list(project_sources(root,include_tests=False))
+    for path in paths:
         relative=path.relative_to(root).as_posix();tree=ast.parse(path.read_text(encoding='utf-8-sig'),filename=relative)
         domain='/'.join(path.relative_to(root).parts[:2]) if relative.startswith('utils_new/') else path.relative_to(root).parts[0] if '/' in relative else 'root'
         domains[domain]+=1;functions=definitions(tree);measured=coverage_files.get(str(path.resolve()),{})
@@ -73,21 +127,25 @@ def inventory(root=ROOT,coverage=None,results=()):
         runs.append(dict(directory=str(path.resolve()),summary=summary,
                          issues=[row for row in details.get('tests',[]) if row.get('outcome') not in ('passed','expected_failure')]))
     declared=catalogue(root/'tests');functions=[function for file in files for function in file['functions']]
-    try:commit=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
-    except (OSError,subprocess.SubprocessError):commit=None
-    return dict(schema='neuro.application-audit-v1',created_utc=datetime.now(timezone.utc).isoformat(),commit=commit,python=sys.version,platform=platform.platform(),
+    try:
+        commit=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
+        dirty=bool(subprocess.check_output(['git','-C',str(root),'status','--porcelain'],text=True,stderr=subprocess.DEVNULL).strip())
+    except (OSError,subprocess.SubprocessError):commit=None;dirty=None
+    return dict(schema='neuro.application-audit-v1',created_utc=datetime.now(timezone.utc).isoformat(),commit=commit,dirty=dirty,python=sys.version,platform=platform.platform(),
                 interpretation='Static references are candidates only; line execution is not assertion coverage. Missing functions require review, not automatic deletion.',
                 counts=dict(files=len(files),functions=len(functions),signals=len(signals),entry_points=len(cli),declared_tests=sum(map(len,declared.values())),test_modules=len(declared),function_entries_observed=sum(function['entry_observed'] is True for function in functions) if coverage else None),
-                domains=dict(sorted(domains.items())),tabs=tabs,cli=cli,signals=signals,files=files,runs=runs)
+                architecture=architecture_findings(root,paths),domains=dict(sorted(domains.items())),tabs=tabs,cli=cli,signals=signals,files=files,runs=runs)
 
 
 def markdown(data):
-    lines=['# Application audit inventory',f'Commit: {data["commit"]}',data['interpretation'],'',
+    lines=['# Application audit inventory',f'Commit: {data["commit"]}; working tree dirty: {data["dirty"]}',data['interpretation'],'',
            '| Domain | Files | Functions | Entries observed |','|---|---:|---:|---:|']
     for domain,count in data['domains'].items():
         functions=[function for file in data['files'] if file['domain']==domain for function in file['functions']]
         observed=sum(function['entry_observed'] is True for function in functions) if data['counts']['function_entries_observed'] is not None else 'not measured'
         lines.append(f'| {domain} | {count} | {len(functions)} | {observed} |')
+    findings=data['architecture']
+    lines+=['',f'Import cycle candidates: {len(findings["import_cycles"])}; legacy utils imports: {len(findings["legacy_utils_imports"])}; identical body groups: {len(findings["duplicate_body_candidates"])}.',findings['interpretation']]
     lines+=['','## Unobserved function entries','']
     if data['counts']['function_entries_observed'] is None:lines.append('No runtime coverage supplied.')
     else:

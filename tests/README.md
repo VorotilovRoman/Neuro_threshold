@@ -48,7 +48,7 @@ MSE, предобработку 16-битных снимков и сохране
 числовой single/batch, ROI/GT, val/test, отмену/resume/reprocess, OOM, экспорт/reload
 и общие компоненты вкладки. Входит в quick и common.
 
-План дальнейшего сквозного аудита всех функций: [docs/PLAN](../docs/PLAN.md#план-полного-аудита-и-тестирования-приложения).
+Результаты аудита Linux/CPU и оставшаяся приёмка: [docs/PLAN](../docs/PLAN.md#план-полного-аудита-и-тестирования-приложения).
 
 ## Полная проверка на Windows
 
@@ -167,3 +167,40 @@ python tests/run_tests.py full --target test_sahi_preview
 моделей — `NEURO_RUN_MODEL_TESTS`, огромных снимков — `NEURO_RUN_LARGE_IMAGE_TESTS`.
 У существующих модельных тестов не везде есть общий флаг, поэтому quick/common
 задаются явным списком, а не простым исключением GUI.
+
+## Инвентаризация и измерение покрытия
+
+`audit_application.py` перечисляет функции, подключения сигналов, CLI и вкладки,
+не импортируя приложение. Он связывает их с результатами запусков и необязательным
+JSON покрытия. **Упоминание имени в тесте и выполнение строки не доказывают
+правильность функции**; непроверенные ветви/входы требуют отдельной приёмки.
+В JSON также сохраняются кандидаты циклов модульных импортов, обращения к
+старому `utils` и группы одинаковых нетривиальных тел функций. Условные импорты
+учитываются консервативно; динамические импорты не разрешаются. Кандидат на дубль
+не является рекомендацией удалить функцию.
+
+```powershell
+.\.venv\Scripts\python.exe tests\audit_application.py --results "tests/results/ПАПКА_ПРОГОНА" --output tests/results/audit
+```
+
+Для покрытия нужен отдельный инструмент разработчика `coverage>=7.10,<8`;
+он не требуется для запуска приложения и обычных тестов. Из корня проекта:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "coverage>=7.10,<8"
+$env:NEURO_AUDIT_ROOT = (Get-Location).Path
+New-Item -ItemType Directory -Force tests/results/coverage | Out-Null
+.\.venv\Scripts\python.exe -m coverage run --rcfile tests/coverage.ini tests/run_tests.py full --sam1-weights "C:/models/sam_vit_b_01ec64.pth" --sam2-weights "C:/models/sam2.1_hiera_tiny.pt"
+.\.venv\Scripts\python.exe -m coverage combine --rcfile tests/coverage.ini
+.\.venv\Scripts\python.exe -m coverage json --rcfile tests/coverage.ini
+.\.venv\Scripts\python.exe tests/audit_application.py --coverage tests/results/coverage/coverage.json --results "tests/results/ПАПКА_FULL" --output tests/results/audit
+```
+
+Запуск с покрытием медленнее обычного. Каталог coverage должен быть новым либо
+очищенным от старых данных, иначе combine объединит разные версии программы.
+Результат: `audit_inventory.json` с функциями/сигналами/исходами тестов и
+`audit_inventory.md` со сводкой и списком ненаблюдавшихся входов в функции.
+Проверки `test_audit_inventory.py` входят в quick/common; малые проверки
+кластеризации — `test_cluster_audit.py`; весь UI при 100/150/200% и безопасный
+жизненный цикл фоновых задач — `test_application_audit.py` в common/full.
+Это offscreen-эмуляция масштаба, она не заменяет Windows/GDI-проверку.
