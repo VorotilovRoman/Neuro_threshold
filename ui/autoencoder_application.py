@@ -12,6 +12,7 @@ from ui import dataset_source as sources
 from ui.segmentation.jobs import BackgroundTask
 from ui.image_conversion import numpy_to_qpixmap
 from utils_new.configuration.autoencoder import application_config, application_preset, read_application_preset
+from utils_new.autoencoders.experiments import model_display_name
 
 
 class ExperimentTask(BackgroundTask):
@@ -203,6 +204,7 @@ class AutoencoderApplication:
         self._button(form,'Открыть MASKS YAML…',lambda:self.load_source('unet_yaml'))
         self.split_info=self._hint(form,'Загрузите размеченный YAML с train, val и test.')
         self._button(form,'Добавить checkpoint…',self.add_models)
+        self._button(form,'split.json → выбранным checkpoint…',self.assign_split_manifest)
         self.optimization_models=self._hint(form,'Checkpoint можно выбрать также на страницах «Вход / модели» и «Пакет».')
         for signal in (self.model_list.model().rowsInserted,self.model_list.model().rowsRemoved,self.owner.ae_model_edit.textChanged):
             signal.connect(self._model_count)
@@ -282,6 +284,14 @@ class AutoencoderApplication:
     def _apply_preset_path(self,path):
         try:
             preset=read_application_preset(path)
+            provenance=preset.get('provenance') or {}
+            model_path=self.owner.ae_model_edit.text().strip()
+            if provenance.get('model_sha256') and model_path and Path(model_path).is_file():
+                from utils_new.import_export.ground_truth import digest_file
+                if digest_file(model_path)!=provenance['model_sha256']:
+                    self.owner.log('Предупреждение: пресет оптимизирован для другого checkpoint.')
+                    if QMessageBox.question(self.owner,'Пресет применения','SHA-256 модели отличается. Применить настройки как переносимый пресет?')!=QMessageBox.Yes:
+                        return
             self.apply_parameters(preset['parameters'])
             self.owner.log('Пресет применения: '+preset['name'])
         except (OSError,ValueError,TypeError) as error:
@@ -363,7 +373,7 @@ class AutoencoderApplication:
                 else:widget.setValue(value)
             self.model_list.clear()
             for row in settings.get('application_models',[]):
-                item=QListWidgetItem(Path(row['path']).name);item.setData(Qt.UserRole,row);item.setToolTip(row['path']);self.model_list.addItem(item)
+                item=QListWidgetItem(model_display_name(row['path']));item.setData(Qt.UserRole,row);item.setToolTip(row['path']);self.model_list.addItem(item)
         finally:self._applying=False
         self.apply_parameters(settings.get('application') or dict(percentile=float(settings.get('ae_perc',99.))))
 
@@ -610,11 +620,23 @@ class AutoencoderApplication:
         paths,_=sources.get_open_file(self.owner,'model_torch',multiple=True)
         for path in paths:
             if any(self.model_list.item(i).data(Qt.UserRole)['path']==path for i in range(self.model_list.count())):continue
-            item=QListWidgetItem(Path(path).name);item.setToolTip(path);item.setData(Qt.UserRole,dict(path=path));self.model_list.addItem(item)
+            item=QListWidgetItem(model_display_name(path));item.setToolTip(path);item.setData(Qt.UserRole,dict(path=path));self.model_list.addItem(item)
 
     def assign_model_parameters(self):
         for item in self.model_list.selectedItems():
-            row=item.data(Qt.UserRole);row['parameters']=self.parameters();item.setData(Qt.UserRole,row);item.setText(Path(row['path']).name+' [профиль]')
+            row=item.data(Qt.UserRole);row['parameters']=self.parameters();item.setData(Qt.UserRole,row);item.setText(model_display_name(row['path'])+' [профиль]')
+
+    def assign_split_manifest(self):
+        from PyQt5.QtWidgets import QFileDialog
+        items=self.model_list.selectedItems()
+        if not items:
+            QMessageBox.information(self.owner,'Происхождение AE','Выберите checkpoint в списке моделей.')
+            return
+        path,_=QFileDialog.getOpenFileName(self.owner,'Выберите split.json','','JSON (*.json)')
+        if path:
+            for item in items:
+                row=item.data(Qt.UserRole);row['split_manifest']=path;item.setData(Qt.UserRole,row)
+                item.setToolTip(row['path']+'\n'+path)
 
     def choose_output(self):
         path=sources.get_directory(self.owner,'model_export_dir')
@@ -732,7 +754,7 @@ class AutoencoderApplication:
         control=self.controls['result_model'];current=self.value(control)
         control.blockSignals(True);control.clear();control.addItem('Все модели','')
         for path in dict.fromkeys(row['model'] for row in self.last['summary'].get('groups',[])):
-            control.addItem(Path(path).name,path)
+            control.addItem(model_display_name(path),path)
         control.setCurrentIndex(max(0,control.findData(current)));control.blockSignals(False)
         self._refresh_summary()
         self.pending=[row for row in self.last['records'] if row['split']!='train' or row['status']!='ok']
@@ -746,7 +768,7 @@ class AutoencoderApplication:
                 if (split=='all' or row['split']==split) and (not model or row['model']==model)]
         self.groups.setRowCount(len(groups))
         for index,row in enumerate(groups):
-            summary=row['summary'];values=(Path(row['model']).name+' / '+row['split'],f'{summary["known"]}/{summary["expected"]}',summary['object_metrics'].get('f1'),(summary.get('pixel_metrics') or {}).get('Dice'),row.get('quality'),('Готово' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}, кропов={summary.get("crops",0)}, без YOLO={summary["no_objects"]}',summary['image_metrics'].get('f1'),summary['object_metrics'].get('recall'),summary['image_metrics'].get('roc_auc'),round(summary['seconds'],3),*(summary['object_counts'][key] for key in ('tp','fp','fn')))
+            summary=row['summary'];values=(model_display_name(row['model'],row.get('model_config'))+' / '+row['split'],f'{summary["known"]}/{summary["expected"]}',summary['object_metrics'].get('f1'),(summary.get('pixel_metrics') or {}).get('Dice'),row.get('quality'),('Готово' if summary['eligible'] else 'Неполно / без эталона')+f'; ошибок={summary["errors"]}, кропов={summary.get("crops",0)}, без YOLO={summary["no_objects"]}',summary['image_metrics'].get('f1'),summary['object_metrics'].get('recall'),summary['image_metrics'].get('roc_auc'),round(summary['seconds'],3),*(summary['object_counts'][key] for key in ('tp','fp','fn')))
             for col,value in enumerate(values):
                 item=QTableWidgetItem('—' if value is None else str(value));item.setData(Qt.UserRole,row);item.setToolTip(row['model']+'\n'+str(row.get('model_config',{})));self.groups.setItem(index,col,item)
         self._filter_cases()

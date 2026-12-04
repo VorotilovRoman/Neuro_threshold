@@ -301,9 +301,25 @@ def _case_row(row):
     return result
 
 
+def model_display_name(path, config=None):
+    path=Path(path)
+    name=path.stem
+    if name in ('best','last','interrupted'):
+        parent=path.parent
+        while parent.name in ('weights','ae') and parent!=parent.parent:
+            parent=parent.parent
+        name=parent.name+'/'+path.name
+    cfg=config or {}
+    latent=cfg.get('latent_dim')
+    if cfg.get('arch') in ('conv','conv_gn') and latent is not None:
+        name+=f' [L{latent}]'
+    return name
+
+
 def _group_row(group):
     stats=group['summary'];objects=stats['object_metrics'];pixel=stats['pixel_metrics'] or {};image=stats['image_metrics']
-    return dict(model=group['model'],split=group['split'],group=group['id'],quality=group.get('quality'),
+    return dict(model=group['model'],model_name=model_display_name(group['model'],group.get('model_config')),
+                latent_dim=(group.get('model_config') or {}).get('latent_dim'),split=group['split'],group=group['id'],quality=group.get('quality'),
                 checked=stats['checked'],expected=stats['expected'],known=stats['known'],errors=stats['errors'],
                 precision=objects.get('precision'),recall=objects.get('recall'),f1=objects.get('f1'),
                 dice=pixel.get('Dice'),iou=pixel.get('IoU'),fp_per_image=stats.get('fp_per_image'),
@@ -387,11 +403,20 @@ class ExperimentWriter:
                         preprocessing=config.get('preprocessing_version'),
                         experiment_id=key_for([request['images'],request['models'],request['seed'] if 'seed' in request else 42]),
                         validation_group=winner['id'])
-        preset=application_preset(winner['parameters'],Path(model).stem,provenance=provenance)
+        preset=application_preset(winner['parameters'],model_display_name(model,config),provenance=provenance)
         directory=self.root/'models'/key_for(model)
         write_json_atomic(directory/'best_preset.json',preset)
         write_json_atomic(directory/'model_meta.json',dict(model=model,config=config,**provenance))
         winner['preset']=str((directory/'best_preset.json').relative_to(self.root))
+        keys=('input_mode','geometry','yolo_path','yolo_parameters','yolo_max_side','yolo_classes',
+              'roi_reference','roi_classes','background','ignore','device','batch_size')
+        pipeline=dict(schema='ae-optimized-pipeline-v1',model=model,model_config=config,
+                      provenance=provenance,parameters=winner['parameters'],
+                      application={key:request[key] for key in keys if key in request},
+                      request_file='../../request.json',
+                      request_sha256=hashlib.sha256(json.dumps(json_values(request),sort_keys=True,ensure_ascii=False).encode()).hexdigest())
+        write_json_atomic(directory/'optimized_pipeline.json',json_values(pipeline))
+        winner['pipeline']=str((directory/'optimized_pipeline.json').relative_to(self.root))
 
     def finish(self,status,groups,request):
         artifact_bytes=sum(path.stat().st_size for path in self.root.rglob('*') if path.is_file() and '.work' not in path.parts)
@@ -442,8 +467,12 @@ class ExperimentWriter:
                         counts={name:sum(row['split']==split and row['outcome']==name and
                                          row.get('area_percent') is not None and low<=row['area_percent']<high
                                          for row in object_rows) for name in ('TP','FN')}
-                        histogram.append(dict(split=split,from_percent=low,to_percent=min(100.,high),**counts))
-                _csv(directory/'test_by_defect_size.csv',['split','from_percent','to_percent','TP','FN'],histogram)
+                        truth_rows=[row for row in object_rows if row['split']==split and row['outcome'] in ('TP','FN')]
+                        complete=bool(truth_rows) and all(row.get('area_percent') is not None for row in truth_rows)
+                        histogram.append(dict(split=split,from_percent=low,to_percent=min(100.,high),
+                                              status='ok' if complete else 'N/A',
+                                              **(counts if complete else dict(TP=None,FN=None))))
+                _csv(directory/'test_by_defect_size.csv',['split','from_percent','to_percent','status','TP','FN'],histogram)
         counts={split:sum(split in members for members in request.get('splits',{}).values())
                 for split in ('train','val','test')}
         write_json_atomic(self.root/'dataset_manifest.json',json_values(dict(counts=counts,
@@ -457,7 +486,7 @@ class ExperimentWriter:
         rendered=[]
         for row in comparisons:
             if row['split']=='train':continue
-            rendered.append([Path(row['model']).name,row['split'],f'{row["known"]}/{row["expected"]}',
+            rendered.append([row['model_name'],row['split'],f'{row["known"]}/{row["expected"]}',
                              *[row[key] for key in ('object_tp','object_fp','object_fn','precision','recall','f1','dice','iou','fp_per_image')]])
         def cell(value):
             return 'N/A' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
@@ -466,7 +495,7 @@ class ExperimentWriter:
         if any(row.get('status')!='exact_hash_checked' for row in summary['independence'].values()):
             info+=' Независимость TEST не подтверждена для всех моделей; результаты исследовательские.'
         if summary['independence']:info+=' Проверка SHA-256 не доказывает независимость групп исходных снимков.'
-        if model_winner:info+=' Модель выбрана на VAL: '+Path(model_winner['model']).name+'.'
+        if model_winner:info+=' Модель выбрана на VAL: '+model_display_name(model_winner['model'],model_winner.get('model_config'))+'.'
         if request.get('model_issues'):info+=' '+str(request['model_issues'])
         lines=['# Эксперимент AE/VAE','',info,'','| '+' | '.join(headings)+' |',
                '| '+' | '.join(['---']*len(headings))+' |']
@@ -866,7 +895,8 @@ def reprocess_experiment(directory,destination,parameters,*,cancel=None,progress
         if split=='val' and old['request'].get('development'):
             expected=sum('test' not in members.get(image,[]) for image in request['images'])
         expected=max(expected,row.get('expected',0),groups.get(group,{}).get('expected',0))
-        groups[group]=dict(id=group,model=model,parameters=parameters,split=split,expected=expected)
+        groups[group]=dict(id=group,model=model,parameters=parameters,split=split,expected=expected,
+                           model_config=row.get('model_config') or groups.get(group,{}).get('model_config'))
     if not groups:raise ValueError('Нет сохранённых групп для повторной обработки.')
     try:
         for role in ('reference','roi_reference'):

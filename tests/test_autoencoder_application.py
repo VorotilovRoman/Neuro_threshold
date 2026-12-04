@@ -110,6 +110,8 @@ class AEApplicationContracts(unittest.TestCase):
         preset=read_application_preset(Path(result['root'])/winner['preset'])
         self.assertEqual(preset['parameters'],winner['parameters'])
         self.assertEqual(len(preset['provenance']['model_sha256']),64)
+        pipeline=json.loads((Path(result['root'])/winner['pipeline']).read_text(encoding='utf-8'))
+        self.assertEqual(pipeline['parameters'],winner['parameters'])
         with (Path(result['root'])/'results.csv').open(encoding='utf-8-sig') as stream:
             rows=list(csv.DictReader(stream))
         self.assertTrue(all(row['object_tp']!='' for row in rows))
@@ -374,6 +376,15 @@ class AEApplicationContracts(unittest.TestCase):
     def test_undefined_fpr_cannot_satisfy_constraint(self):
         result=self.run_case()
         self.assertIsNone(rank_summaries(result['summary']['groups'],max_fpr=.1)[0]['quality'])
+
+
+    def test_display_names_distinguish_latent_models(self):
+        from utils_new.autoencoders.experiments import model_display_name
+        a=model_display_name('/run/BGA_L8/ae/weights/best.pt',dict(arch='conv_gn',latent_dim=8))
+        b=model_display_name('/run/BGA_L256/ae/weights/best.pt',dict(arch='conv_gn',latent_dim=256))
+        self.assertNotEqual(a,b)
+        self.assertIn('[L8]',a)
+        self.assertIn('[L256]',b)
 
 
 class AEApplicationGui(unittest.TestCase):
