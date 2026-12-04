@@ -5,7 +5,7 @@ from itertools import product
 
 def default_search_space(request):
     rois = ['full', 'otsu_input', 'otsu_reconstruction']
-    if request.get('geometric_roi'):
+    if request.get('geometric_roi',True):
         from utils_new.autoencoders.geometric_roi import GEOMETRIC_ROIS
         rois.extend(GEOMETRIC_ROIS)
     if request.get('roi_reference'):

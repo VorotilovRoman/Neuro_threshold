@@ -366,9 +366,9 @@ class AEApplicationContracts(unittest.TestCase):
         space=default_search_space(dict(parameters=base,objective='object_f1'))
         self.assertNotIn('image_rule',space)
         self.assertNotIn('image_threshold',space)
-        first=stratified_search(base,space,30,42,lambda _:True,None)
-        self.assertEqual(first,stratified_search(base,space,30,42,lambda _:True,None))
-        self.assertEqual(len(first),30)
+        first=stratified_search(base,space,40,42,lambda _:True,None)
+        self.assertEqual(first,stratified_search(base,space,40,42,lambda _:True,None))
+        self.assertEqual(len(first),40)
         self.assertEqual({r['metric'] for r in first},set(space['metric']))
         self.assertEqual({r['roi'] for r in first},set(space['roi']))
         self.assertLess(max(metric_thresholds('mse')),max(metric_thresholds('mae')))
@@ -487,7 +487,7 @@ class AEApplicationContracts(unittest.TestCase):
             cfg=application_config(params)
             self.assertEqual(_canonical_recipe(cfg),_canonical_recipe(dict(cfg,roi_components='all',fill_holes=False)))
         base=application_config(PARAM)
-        self.assertNotIn('otsu_input_circle',default_search_space(dict(parameters=base))['roi'])
+        self.assertIn('otsu_input_circle',default_search_space(dict(parameters=base))['roi'])
         self.assertIn('otsu_input_circle',default_search_space(dict(parameters=base,geometric_roi=True))['roi'])
         request=self.request(optimize=True,search_depth='custom',custom_budget=[2,1,1],
             splits={path:[('train','train','val','test')[i]] for i,path in enumerate(self.images)})
@@ -549,14 +549,16 @@ app=QApplication([]);messages=[]
 QMessageBox.warning=lambda *a:messages.append(str(a[2])) or QMessageBox.Ok
 QMessageBox.critical=lambda *a:messages.append(str(a[2])) or QMessageBox.Ok
 w=YoloInspectWindow();c=w.ae_application
-assert c.tabs.count()==7 and c.mode.currentData()=='images'
-assert c.tabs.tabText(6)=='Автооптимизация'
+assert c.tabs.count()==4 and c.mode.currentData()=='images'
+assert [c.tabs.tabText(i) for i in range(4)]==['Вход / модели','Настройки','Запуск','Результаты']
+assert 'search_method' not in c.controls and 'development' not in c.controls
+assert c.controls['fixed_control'].isChecked()
+assert c._search_settings()['search_depth']=='standard'
 c.apply_parameters(dict(roi='otsu_reconstruction_ellipse'))
 assert c.parameters()['roi']=='otsu_reconstruction_ellipse'
 assert not c.controls['fill_holes'].isEnabled()
-c.controls['geometric_roi'].setChecked(True)
 assert c._search_settings()['geometric_roi']
-c.controls['geometric_roi'].setChecked(False)
+assert c.request()['comparison']=='common' and not c.request()['tune']
 c.apply_parameters({})
 morph=[dict(operation='open',kernel_px=3,shape='Ellipse',iterations=2),dict(operation='open',kernel_px=5,shape='Cross',iterations=1)]
 c.apply_parameters(dict(morphology=morph,roi_morphology=list(reversed(morph)),absolute_threshold=.000123456789))
