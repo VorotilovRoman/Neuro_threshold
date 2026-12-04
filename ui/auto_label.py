@@ -73,6 +73,10 @@ class BatchProposal:
     warnings: tuple = ()
 
 
+class LabelSourceError(ValueError):
+    pass
+
+
 class BatchTask(BackgroundTask):
     item_ready = pyqtSignal(object)
 
@@ -90,10 +94,13 @@ class BatchTask(BackgroundTask):
                                            load_annotations_flag=False)
                 if item is None:
                     raise ValueError('Не удалось прочитать снимок')
-                stamp = file_stamp(label)
-                disk = read_existing(label, item['source_size'])
-                if stamp != file_stamp(label):
-                    raise ValueError('Файл аннотаций изменился при чтении')
+                try:
+                    stamp = file_stamp(label)
+                    disk = read_existing(label, item['source_size'])
+                    if stamp != file_stamp(label):
+                        raise ValueError('Файл аннотаций изменился при чтении')
+                except Exception as exc:
+                    raise LabelSourceError(str(exc)) from exc
                 existing = memory if memory is not None else (disk or [])
                 if self.only_missing and (existing or disk is not None):
                     value = ('skip', index, path, existing, disk, [], None, label, stamp, ())
@@ -108,7 +115,8 @@ class BatchTask(BackgroundTask):
                 self.cancel()
                 break
             except Exception as exc:
-                value = ('error', index, path, None, None, [], str(exc), label, None, ())
+                state = 'source_error' if isinstance(exc, LabelSourceError) else 'error'
+                value = (state, index, path, None, None, [], str(exc), label, None, ())
             # Bounded delivery: wait until the GUI has accepted/rejected this row.
             ack = Event()
             self.publish(self.item_ready, (value, ack))
@@ -126,6 +134,8 @@ class AutoLabelController(QObject):
         self.closed = False
         self.mode = None
         self.controls = {}
+        self.protected_sources = set()
+        self.protected_session = None
         owner.btn_auto_accept.clicked.connect(self.accept_yolo)
         owner.btn_auto_reset = QPushButton('Сбросить предпросмотр')
         owner.auto_group.layout().addWidget(owner.btn_auto_reset)
@@ -214,6 +224,7 @@ class AutoLabelController(QObject):
         self.update_buttons()
 
     def frame_changed(self):
+        self.refresh_protected_session()
         key = self.identity()
         if key != self.frame:
             self.frame = key
@@ -221,6 +232,12 @@ class AutoLabelController(QObject):
         if self.busy and self.mode == 'batch' and self.session() != self.batch_session:
             self.cancel()
         self.update_buttons()
+
+    def refresh_protected_session(self):
+        session = self.session()
+        if self.protected_session != session:
+            self.protected_sources.clear()
+            self.protected_session = session
 
     def provider_changed(self, *_):
         self.invalidate()
@@ -469,6 +486,7 @@ class AutoLabelController(QObject):
         self.invalidate()
         o.unet_controller.invalidate()
         o.sam_controller.invalidate()
+        self.refresh_protected_session()
         self.batch_session = session
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
@@ -476,6 +494,7 @@ class AutoLabelController(QObject):
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
         self.snapshot = {i: self.signature(memory) for i, path, label, memory in rows}
+        self.baselines = dict(o._annotation_baselines)
         self.mode = 'batch'
         job = BatchTask(rows, session[-1], infer, only_missing)
         self._start(job, key, f'Авторазметка {key}')
@@ -493,23 +512,37 @@ class AutoLabelController(QObject):
                 return
             state, index, path, existing, disk, anns, error, label, stamp, warnings = value
             o = self.owner
-            if state == 'error':
+            if state in ('error', 'source_error'):
+                if state == 'source_error':
+                    self.protected_sources.add(path)
                 self.stats['error'] += 1
                 self.status(self.provider, f'{Path(path).name}: {error}')
                 return
             if state == 'skip':
                 self.stats['skip'] += 1
                 return
-            if file_stamp(label) != stamp:
+            try:
+                changed = file_stamp(label) != stamp
+            except OSError:
+                changed = True
+            if changed:
+                self.protected_sources.add(path)
                 self.stats['skip'] += 1
                 self.status(self.provider, f'{Path(path).name}: файл аннотаций изменился; пропущено.')
                 return
             o._sync_current_annotations_to_storage()
             current = o.all_annotations[index]
             expected = self.snapshot[index]
+            baseline = self.baselines.get(path)
+            if expected is not None and baseline is not None and baseline != self.signature(disk or []):
+                self.protected_sources.add(path)
+                self.stats['skip'] += 1
+                self.status(self.provider, f'{Path(path).name}: исходный TXT изменён после загрузки; пропущено.')
+                return
             if current is not None and self.signature(current) != (expected if expected is not None else self.signature(disk or [])):
                 self.stats['skip'] += 1
                 return
+            self.protected_sources.discard(path)
             validation = [self.validate(a) for a in anns]
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')

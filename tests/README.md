@@ -208,3 +208,11 @@ New-Item -ItemType Directory -Force tests/results/coverage | Out-Null
 кластеризации — `test_cluster_audit.py`; весь UI при 100/150/200% и безопасный
 жизненный цикл фоновых задач — `test_application_audit.py` в common/full.
 Это offscreen-эмуляция масштаба, она не заменяет Windows/GDI-проверку.
+
+### Авторазметка объектов
+
+`test_auto_label_batch.py` — нормализация prompts, соответствие confidence геометрии, строгие TXT, контроль изменений файла. `test_auto_label_integration.py` — синтетические YOLO/U-Net/SAM, эквивалентность Preview/Batch, 16-bit и resize, только неразмеченные, защита ручной правки, отмена с сохранением завершённых снимков и Save All. Входы временные; веса не скачиваются.
+
+```powershell
+.\.venv\Scripts\python.exe tests\run_tests.py full --target test_auto_label_batch --target test_auto_label_integration --target test_unet_labeler --target test_sam_labeler --target test_sahi_workflow --target test_label_save_merge --target test_close_safety
+```

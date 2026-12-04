@@ -492,6 +492,13 @@ class Labeler(QMainWindow):
                 and _annotation_signature(self.all_annotations[index]) != self._annotation_baselines.get(path, ())]
 
     def _save_dirty_annotations(self, indices):
+        shared = getattr(self, 'auto_label_controller', None)
+        if shared is not None:
+            shared.refresh_protected_session()
+        if shared is not None and any(self.image_paths[i] in shared.protected_sources for i in indices):
+            QMessageBox.warning(self, 'Сохранение изменений',
+                                'Есть конфликтующие или нечитаемые TXT. Проверьте их и сохраните снимки отдельно.')
+            return False
         try:
             plan = self._confirm_label_save([self.image_paths[i] for i in indices],
                                             'Сохранение изменений', self.chk_obb_xywhr.isChecked())
@@ -1693,6 +1700,10 @@ class Labeler(QMainWindow):
             QMessageBox.warning(self, "No Image", "No image loaded.")
             return
         img_path = self.image_paths[self.current_index]
+        if shared is not None and img_path in shared.protected_sources and QMessageBox.question(
+                self, 'Конфликт разметки', 'Исходный TXT изменился или не читается. Явно перезаписать его?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         as_xywhr = self.chk_obb_xywhr.isChecked()
         try:
             plan = self._confirm_label_save([img_path], "Save", as_xywhr)
@@ -1705,6 +1716,8 @@ class Labeler(QMainWindow):
             if success:
                 self._sync_current_annotations_to_storage()
                 self._after_label_saved(img_path, txt_path, index=self.current_index)
+                if shared is not None:
+                    shared.protected_sources.discard(img_path)
                 self.log(f"Saved {len(self.current_annotations)} labels to {txt_path}")
                 QMessageBox.information(self, "Save", f"Labels saved to {txt_path}")
             else:
@@ -1775,13 +1788,20 @@ class Labeler(QMainWindow):
             return
 
         loaded = []
+        protected = 0
         for i in range(len(self.image_paths)):
             if i >= len(self.all_annotations):
                 continue
             anns = self.all_annotations[i]
             if anns is None:
                 continue
+            if shared is not None and self.image_paths[i] in shared.protected_sources:
+                protected += 1
+                continue
             loaded.append((i, anns))
+        if protected:
+            self.log(f'[Save All] Пропущено конфликтующих/нечитаемых TXT: {protected}. Проверьте их отдельно.')
+            QMessageBox.warning(self, 'Save All', f'Пропущено конфликтующих/нечитаемых TXT: {protected}. Проверьте их отдельно.')
 
         if not loaded:
             QMessageBox.information(
