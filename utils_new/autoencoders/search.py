@@ -142,3 +142,40 @@ def diverse_seeds(ranked, limit):
             selected.append(group)
             if len(selected)==limit:break
     return selected
+
+
+
+def adaptive_train_thresholds(records):
+    """Refine native absolute thresholds from observed TRAIN percentile/MAD thresholds.
+
+    A bounded deterministic sample per metric is retained by stable case order.
+    Static ranges remain available; invalid/zero/TEST thresholds do not enter.
+    """
+    import math
+    from random import Random
+    import numpy as np
+    metrics=('mae','mse','positive','negative','ssim')
+    rng={metric:Random(713+i) for i,metric in enumerate(metrics)}
+    samples={metric:[] for metric in metrics}
+    counts=dict.fromkeys(metrics,0)
+    capacity=8192
+    for row in records:
+        if row.get('split')!='train' or row.get('status')!='ok':continue
+        params=row.get('parameters',{})
+        metric=params.get('metric')
+        if metric not in samples or params.get('threshold_mode') not in ('mad','percentile'):continue
+        value=row.get('train_threshold')
+        if value is None or not math.isfinite(value) or value<=0:continue
+        counts[metric]+=1
+        if len(samples[metric])<capacity:samples[metric].append(float(value))
+        else:
+            index=rng[metric].randrange(counts[metric])
+            if index<capacity:samples[metric][index]=float(value)
+    result={}
+    for metric in metrics:
+        observed=([round(float(v),8) for v in np.quantile(samples[metric],[.10,.25,.50,.75,.90])]
+                  if len(samples[metric])>=8 else [])
+        observed=sorted({v for v in observed if v>0})
+        result[metric]=dict(count=counts[metric],sample_count=len(samples[metric]),
+                            observed=observed,thresholds=sorted(set(metric_thresholds(metric)+observed)))
+    return result

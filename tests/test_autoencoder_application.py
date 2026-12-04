@@ -588,6 +588,27 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual([r['id'] for r in view.select(visible=True)],['2'])
 
 
+    def test_adaptive_thresholds_are_train_only_and_metric_specific(self):
+        from utils_new.autoencoders.search import adaptive_train_thresholds,metric_thresholds
+        from utils_new.autoencoders.experiments import refinement_recipes
+        from utils_new.configuration.autoencoder import application_config
+        rows=[dict(split='train',status='ok',parameters=dict(metric='mse',threshold_mode='percentile'),
+                   train_threshold=.000031+i*.000001) for i in range(12)]
+        ranges=adaptive_train_thresholds(rows)
+        self.assertEqual(ranges,adaptive_train_thresholds(rows+[
+            dict(rows[0],split='test',train_threshold=1.9),
+            dict(rows[0],split='val',train_threshold=1.8),
+            dict(rows[0],status='rejected',train_threshold=1.7),
+            dict(rows[0],parameters=dict(metric='mse',threshold_mode='absolute'),train_threshold=1.6)]))
+        self.assertEqual(ranges['mse']['count'],12)
+        self.assertTrue(ranges['mse']['observed'])
+        self.assertEqual(ranges['mae']['thresholds'],metric_thresholds('mae'))
+        base=application_config(dict(PARAM,metric='mse'))
+        recipes=refinement_recipes([base],dict(absolute_threshold=[.2]),100,seed=42,
+                                   excluded=[base],allowed=lambda _:True,metric_specific=True,adaptive=ranges)
+        self.assertTrue(set(ranges['mse']['observed'])<={r['absolute_threshold'] for r in recipes})
+
+
 class AEApplicationGui(unittest.TestCase):
     def test_modes_presets_background_single_and_saved_view(self):
         code=r'''

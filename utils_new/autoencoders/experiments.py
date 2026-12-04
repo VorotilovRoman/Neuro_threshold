@@ -114,7 +114,7 @@ def search_recipes(parameters, space, limit=100, method='grid', seed=42, *, allo
     return recipes
 
 
-def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metric_specific=False, joint=False):
+def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metric_specific=False, joint=False, adaptive=None):
     """Explore one-control neighbours around the best train recipes."""
     rng=Random(seed);seen={_canonical_recipe(recipe) for recipe in excluded}
     pools=[]
@@ -122,7 +122,7 @@ def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metr
         choices=dict(space)
         if metric_specific:
             from utils_new.autoencoders.search import metric_thresholds
-            choices['absolute_threshold']=metric_thresholds(finalist['metric'])
+            choices['absolute_threshold']=(adaptive or {}).get(finalist['metric'],{}).get('thresholds',metric_thresholds(finalist['metric']))
             choices.pop('metric',None)
         candidates=[(name,value) for name,values in choices.items() for value in values]
         rng.shuffle(candidates)
@@ -161,7 +161,7 @@ def refinement_recipes(finalists, space, limit, *, seed, excluded, allowed, metr
             finalist=finalists[attempt%len(finalists)]
             a,b=rng.choice(available)
             choices=dict(space)
-            if metric_specific:choices['absolute_threshold']=metric_thresholds(finalist['metric'])
+            if metric_specific:choices['absolute_threshold']=(adaptive or {}).get(finalist['metric'],{}).get('thresholds',metric_thresholds(finalist['metric']))
             raw=dict(finalist,**{a:rng.choice(choices[a]),b:rng.choice(choices[b])})
             if raw['max_area'] and raw['max_area']<raw['min_area']:continue
             candidate=application_config(raw)
@@ -404,7 +404,7 @@ class ExperimentWriter:
                 and (model is None or row['model']==model) and (splits is None or row['split'] in splits))
 
     def completed_ids(self):
-        if self.journal:return self.journal.completed_ids()
+        if self.journal is not None:return self.journal.completed_ids()
         return {row['id'] for row in self.records if row['status'] in ('ok','rejected')}
 
     def append(self,row,mask,annotations,values=(),source_preview=None):
@@ -870,10 +870,10 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         combined=None;annotations=[];artifacts=[]
                         try:
                             if failure:raise ValueError(failure)
-                            combined=np.zeros(native.shape[:2],bool);region=np.zeros_like(combined);scores=[];verdicts=[]
+                            combined=np.zeros(native.shape[:2],bool);region=np.zeros_like(combined);scores=[];verdicts=[];thresholds=[]
                             for cache_path in values:
                                 value=analyzed(cache_path,parameters);result=value['result']
-                                combined|=result['source_mask'];scores.append(result['score']);verdicts.append(result['verdict'])
+                                combined|=result['source_mask'];scores.append(result['score']);verdicts.append(result['verdict']);thresholds.append(result['threshold'])
                                 if optimize or replay:
                                     region|=source_map(result['roi'].astype(np.uint8),value['raw'],value['context'])>0
                             def artifacts():
@@ -887,6 +887,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                                                                    ball_mask=roi['mask'] if (optimize or replay) and roi and roi['pixel'] else None,
                                                                    objects=(optimize or replay) and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
+                            if optimize and phase=='broad' and split=='train' and thresholds and parameters['threshold_mode'] in ('mad','percentile'):
+                                row['train_threshold']=float(np.median(thresholds))
                         except CancelledError:raise
                         except RejectedROI as error:
                             # Invalid search recipes are not missing data or runtime failures.
@@ -906,11 +908,20 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                 if optimize and split=='train':
                     finalists=summarize(path,'train')
                     if phase=='broad':
-                        from utils_new.autoencoders.search import refinement_space,diverse_seeds
-                        seeds=diverse_seeds(finalists,val_limit) if req['search_space_source']=='default' else finalists[:val_limit]
+                        from utils_new.autoencoders.search import refinement_space,diverse_seeds,adaptive_train_thresholds
+                        default=req['search_space_source']=='default'
+                        seeds=diverse_seeds(finalists,val_limit) if default else finalists[:val_limit]
+                        adaptive=None
+                        if default:
+                            broad_ids={group_key(path,p,'train') for p in variants}
+                            # On resume, later refinement records may already exist:
+                            # only broad TRAIN cases may define the adaptation.
+                            adaptive=adaptive_train_thresholds(row for row in writer.select(model=path,splits=('train',))
+                                                               if row['group'] in broad_ids)
+                            write_json_atomic(writer.root/'models'/key_for(path)/'train_thresholds.json',adaptive)
                         refined=refinement_recipes([g['parameters'] for g in seeds],refinement_space(space),refine_limit,
                                                   seed=seed,excluded=variants,allowed=allowed,
-                                                  metric_specific=req['search_space_source']=='default',joint=req['search_space_source']=='default')
+                                                  metric_specific=default,joint=default,adaptive=adaptive)
                         if refined:
                             phases.append(('refine','train',training,refined))
                             continue
