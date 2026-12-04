@@ -22,9 +22,10 @@ def parse_sequence(value):
     return value
 
 
-def normalize_annotations(values, size):
+def normalize_annotations(values, size, *, class_map=None):
     """Return class + normalized polygon, preserving physical source geometry."""
     result = []
+    class_map = class_map or {}
     frame = ImageSize(*map(int, size))
     for value in parse_sequence(values):
         ann = from_legacy(value, frame)
@@ -32,7 +33,7 @@ def normalize_annotations(values, size):
         polygon = Polygon(points)
         if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
             raise ValueError("Некорректная топология или нулевая площадь объекта.")
-        result.append((ann.class_id, polygon))
+        result.append((class_map.get(ann.class_id, ann.class_id), polygon))
     return result
 
 

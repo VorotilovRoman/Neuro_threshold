@@ -16,6 +16,7 @@ class ComparisonResultsWidget(QWidget):
         super().__init__(owner)
         self.owner = owner
         self.result = None
+        self.experiment = None
         self._updating = False
         self._recipe_key = None
         layout = QVBoxLayout(self)
@@ -36,6 +37,10 @@ class ComparisonResultsWidget(QWidget):
         )
         layout.addWidget(self.next_action)
         toolbar = QHBoxLayout()
+        self.split_filter = QComboBox()
+        self.split_filter.setToolTip("Выбор этапа меняет только показ результатов.")
+        self.split_filter.hide()
+        toolbar.addWidget(self.split_filter)
         toolbar.addWidget(QLabel("Показать:"))
         self.kind_filter = QComboBox()
         for text, value in [
@@ -59,6 +64,7 @@ class ComparisonResultsWidget(QWidget):
         self.methods_table = ComparisonTable()
         self.rank_table = ComparisonTable()
         self.image_table = ComparisonTable(IMAGE_COLUMNS)
+        self.image_table.setToolTip("Двойной щелчок открывает эталон и прогноз для результатов VAL и TEST.")
         self.tabs.addTab(self.methods_table, "Лучшие настройки методов")
         self.tabs.addTab(self.rank_table, "Все настройки")
         images = QWidget()
@@ -116,6 +122,8 @@ class ComparisonResultsWidget(QWidget):
         self.add_btn.clicked.connect(self._add_selected)
         self.kind_filter.currentIndexChanged.connect(self._refresh_settings)
         self.problem_filter.currentIndexChanged.connect(self._refresh_images)
+        self.split_filter.currentIndexChanged.connect(self._show_split)
+        self.image_table.doubleClicked.connect(self._show_image_comparison)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.methods_table.selectionModel().selectionChanged.connect(
             lambda *args: self._selection_changed(self.methods_table)
@@ -129,6 +137,9 @@ class ComparisonResultsWidget(QWidget):
     def clear(self):
         self._updating = True
         self.result = None
+        self.experiment = None
+        self.split_filter.hide()
+        self.tabs.setTabText(0, "Лучшие настройки методов")
         self._recipe_key = None
         for table in (self.methods_table, self.rank_table, self.image_table):
             table.set_frame(pd.DataFrame())
@@ -154,21 +165,86 @@ class ComparisonResultsWidget(QWidget):
         self.tabs.setCurrentIndex(0 if not result.methods.empty else 1)
         self._refresh_settings()
 
+    def display_experiment(self, experiment):
+        self.experiment = experiment
+        with QSignalBlocker(self.split_filter):
+            self.split_filter.clear()
+            for name in experiment.stages:
+                self.split_filter.addItem(name.upper(), name)
+            self.split_filter.setCurrentIndex(self.split_filter.count() - 1)
+        self.split_filter.show()
+        self._show_split()
+
+    def _show_split(self, *args):
+        if self.experiment is None:
+            return
+        split = self.split_filter.currentData()
+        stage = self.experiment.stages[split]
+        self._recipe_key = None
+        self.display_evaluation(stage)
+        self.tabs.setTabText(0, "Зафиксированные рецепты" if split == "test" else "Лучшие настройки методов")
+        self.title.setText({
+            "train": "TRAIN — отбор рецептов",
+            "val": "VAL — выбор победителей",
+            "test": "TEST — независимое качество",
+        }[split])
+        winner = next((row for row in self.experiment.selection["winners"]
+                       if row["recipe_key"] == self.experiment.selection["overall"]), None)
+        counts = f"Снимков: {stage.reference_images} · объектов: {stage.reference_objects} · рецептов: {len(stage.rankings)}."
+        self.summary.setText(counts + (
+            f" Общий победитель VAL — {winner['preset']['method']} (F1 {winner['val_f1']:.1%})." if winner else ""
+        ))
+        self.next_action.setText({
+            "train": "Рейтинг TRAIN определил финалистов каждого метода.",
+            "val": "Зафиксированные победители доступны для сохранения в пресеты методов.",
+            "test": "Начальный порядок соответствует выбору VAL. Ошибки можно открыть двойным щелчком в списке снимков.",
+        }[split])
+
+    def _show_image_comparison(self, index):
+        if self.experiment is None or self.split_filter.currentData() == "train":
+            return
+        row = self.image_table.source.frame.iloc[self.image_table.proxy.mapToSource(index).row()]
+        if row["status"] != "ok":
+            return
+        from ui.autoreseach_ui.image_comparison import ComparisonDialog
+        dialog = ComparisonDialog(row, self.result, self)
+        dialog.exec_()
+
+    def _can_save(self, frame):
+        if frame.empty or not self.result.reference_objects:
+            return False
+        if self.experiment:
+            keys = {row["recipe_key"] for row in self.experiment.selection["winners"]}
+            return self.split_filter.currentData() == "val" and frame.recipe_key.isin(keys).all()
+        allowed = "recommendable" if "recommendable" in frame else "eligible"
+        return frame[allowed].all()
+
     def _refresh_settings(self, *args):
         if self.result is None or self._updating:
             return
         self._updating = True
         family = self.kind_filter.currentData()
         methods = self.result.methods.copy()
-        methods["rank"] = range(1, len(methods) + 1)
-        rankings = self.result.rankings
+        testing = self.experiment is not None and self.split_filter.currentData() == "test"
+        if not testing:
+            methods["rank"] = range(1, len(methods) + 1)
+        rankings = self.result.rankings.copy()
+        if self.experiment:
+            overall = self.experiment.selection["overall"]
+            for frame in (methods, rankings):
+                frame["selection"] = frame.recipe_key.map(lambda key: "Лучший по VAL" if key == overall else "")
         if family != "all":
             methods = methods[methods.kind == family]
             rankings = rankings[rankings.kind == family]
+        for table in (self.methods_table, self.rank_table):
+            table.source.columns[0] = (
+                ("val_order", "Порядок VAL", "Позиция в зафиксированном списке. TEST не назначает победителей.")
+                if testing else ("rank", "Место", "Позиция по измеренному качеству на этапе.")
+            )
         self.methods_table.set_frame(methods)
         self.rank_table.set_frame(rankings)
-        self.methods_table.sortByColumn(0, Qt.AscendingOrder)
-        self.rank_table.sortByColumn(0, Qt.AscendingOrder)
+        for table in (self.methods_table, self.rank_table):
+            table.sortByColumn(0, Qt.AscendingOrder)
         self._updating = False
         table = self.rank_table if self.tabs.currentIndex() == 1 else self.methods_table
         if table.source.frame.empty and not self.rank_table.source.frame.empty:
@@ -200,10 +276,7 @@ class ComparisonResultsWidget(QWidget):
         self.selection_hint.setText(
             f"Выбрано настроек: {len(selected)}. Для снимков используется первая выбранная."
         )
-        allowed = "recommendable" if "recommendable" in selected else "eligible"
-        self.add_btn.setEnabled(
-            bool(self.result.reference_objects and selected[allowed].all())
-        )
+        self.add_btn.setEnabled(bool(self._can_save(selected)))
         self._refresh_images()
 
     def _tab_changed(self, index):
@@ -238,10 +311,7 @@ class ComparisonResultsWidget(QWidget):
         if self.result is None:
             return
         selected = self._last_settings_table.selected_frame()
-        if selected.empty or not self.result.reference_objects:
-            return
-        allowed = "recommendable" if "recommendable" in selected else "eligible"
-        if selected[allowed].all():
+        if self._can_save(selected):
             self.owner.add_to_presets(selected)
 
 

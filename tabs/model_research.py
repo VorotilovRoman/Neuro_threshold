@@ -34,6 +34,7 @@ class ModelResearchApp(QMainWindow):
         self._report_paths = []
         self._collection = None
         self.ground_truth_path = None
+        self.experiment_groups = ()
         self._evaluation_revision = 0
         self._evaluation_result = None
         self._notice = ""
@@ -51,17 +52,47 @@ class ModelResearchApp(QMainWindow):
         self.truth_format.currentIndexChanged.connect(self._invalidate_evaluation)
         self.evaluation_iou.valueChanged.connect(self._invalidate_evaluation)
         self.class_aware.toggled.connect(self._invalidate_evaluation)
+        self.experiment_mode.toggled.connect(self._invalidate_evaluation)
+        self.btn_experiment_folder.clicked.connect(self.select_experiment_folder)
+        self.btn_inspect_reference.clicked.connect(self.inspect_reference)
+        self.btn_experiment_groups.clicked.connect(self.select_experiment_groups)
+        self.btn_clear_experiment_groups.clicked.connect(self.clear_experiment_groups)
+        self.experiment_folder.textChanged.connect(self._invalidate_evaluation)
+        self.experiment_finalists.valueChanged.connect(self._invalidate_evaluation)
+        self.experiment_budget.valueChanged.connect(self._invalidate_evaluation)
+        self.experiment_seed.valueChanged.connect(self._invalidate_evaluation)
+        self.experiment_geometry.currentIndexChanged.connect(self._invalidate_evaluation)
+        self.experiment_class_map.textChanged.connect(self._invalidate_evaluation)
         self._update_workflow()
 
     def log_msg(self, message):
         self.log_widget.log(message)
         print(message)
 
+    def _readiness(self):
+        ready, guidance = input_guidance(self.ground_truth_path, self._collection)
+        if not self.experiment_mode.isChecked():
+            return ready, guidance
+        if not self._has_yaml_reference():
+            return False, "Выберите YOLO YAML с тремя выборками и ручной разметкой."
+        if not ready:
+            return ready, guidance
+        if not self.experiment_folder.text():
+            return False, "Укажите папку эксперимента для журнала и результатов."
+        return True, "TRAIN отберёт финалистов, VAL определит победителей, TEST измерит независимое качество."
+
+    def _has_yaml_reference(self):
+        if not self.ground_truth_path:
+            return False
+        path = Path(self.ground_truth_path)
+        return path.is_file() and path.suffix.lower() in (".yaml", ".yml")
+
     def _update_workflow(self):
         if self.evaluation_controller.closed:
             return
         busy = self.evaluation_controller.busy
-        ready, guidance = input_guidance(self.ground_truth_path, self._collection)
+        ready, guidance = self._readiness()
+        experiment = self.experiment_mode.isChecked()
         for widget in (
             self.btn_truth_yaml,
             self.btn_truth_folder,
@@ -70,16 +101,18 @@ class ModelResearchApp(QMainWindow):
             self.truth_format,
             self.evaluation_iou,
             self.class_aware,
+            self.experiment_mode,
+            self.experiment_options,
         ):
             widget.setEnabled(not busy)
+        self.btn_truth_folder.setEnabled(not busy and not experiment)
+        self.btn_inspect_reference.setEnabled(not busy and self._has_yaml_reference())
+        self.btn_clear_experiment_groups.setEnabled(bool(self.experiment_groups) and not busy)
         self.btn_analyze.setEnabled(ready and not busy)
-        self.btn_analyze.setToolTip(
-            guidance
-            if not ready
-            else "Сравнить каждый полный пресет со всем ручным эталоном. Оценка проверит файлы, соответствие снимков и качество геометрии объектов."
-        )
+        self.btn_analyze.setText("Запустить эксперимент" if experiment else "Сравнить методы")
+        self.btn_analyze.setToolTip(guidance)
         self.btn_stop_evaluation.setEnabled(busy)
-        self.btn_stop_evaluation.setVisible(busy)
+        self.btn_stop_evaluation.setVisible(busy and not experiment)
         self.btn_clear_reports.setEnabled(
             bool(self._report_paths)
             or (busy and self.evaluation_controller.task == "load")
@@ -89,7 +122,7 @@ class ModelResearchApp(QMainWindow):
         )
         self.results_widget.setEnabled(not busy)
         if busy:
-            self.progress_bar.setVisible(True)
+            self.progress_bar.setVisible(not experiment)
             self.progress_bar.setRange(0, 0)
             self.lbl_evaluation_status.setText(
                 "Читаю и проверяю отчёты. Окно остаётся доступным; при необходимости нажмите «Остановить»."
@@ -138,6 +171,41 @@ class ModelResearchApp(QMainWindow):
         if path:
             self.set_ground_truth_source(path)
 
+    def select_experiment_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Папка эксперимента", self.experiment_folder.text())
+        if path:
+            self.experiment_folder.setText(path)
+
+    def inspect_reference(self):
+        if self.evaluation_controller.busy or not self._has_yaml_reference():
+            return False
+        accepted = self.evaluation_controller.inspect(
+            self._report_source, self.ground_truth_path, format_hint=self.truth_format.currentData(),
+            groups=self.experiment_groups,
+        )
+        self._update_workflow()
+        return accepted
+
+    def select_experiment_groups(self):
+        filename, _ = source_dialogs.get_open_file(self, "audit_report")
+        if not filename:
+            return
+        from utils_new.dataset_audit.report import load_report
+
+        try:
+            report = load_report(filename)
+            groups = report.get("checks", {}).get("dup", {}).get("result") or {}
+            self.experiment_groups = tuple(map(tuple, groups.get("exact", []) + groups.get("near", [])))
+            self.experiment_groups_label.setText(f"Групп копий: {len(self.experiment_groups)}")
+            self._invalidate_evaluation()
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Группы копий", str(exc))
+
+    def clear_experiment_groups(self):
+        self.experiment_groups = ()
+        self.experiment_groups_label.setText("Группы не загружены")
+        self._invalidate_evaluation()
+
     def select_report_files(self):
         paths, _ = source_dialogs.get_open_file(self, "reports", multiple=True)
         if paths:
@@ -175,15 +243,18 @@ class ModelResearchApp(QMainWindow):
     def _on_job_progress(self, task, done, total, name):
         if self.evaluation_controller.cancel.is_set():
             return
-        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setRange(0, 1000 if total else 0)
         self.progress_bar.setValue(round(done * 1000 / total) if total else 0)
-        self.lbl_evaluation_status.setText(
-            f"{'Загрузка отчётов' if task == 'load' else 'Сравнение настроек'}: {done}/{total} — {name}"
-        )
+        counts = f"{done}/{total} · " if total else ""
+        self.lbl_evaluation_status.setText(f"{counts}{name}")
 
     def _task_finished(self, task, result, error):
         if isinstance(error, InterruptedError):
-            self._notice = "Операция остановлена. Незавершённая оценка не используется. Можно изменить входы и запустить сравнение снова."
+            self._notice = (
+                "Эксперимент остановлен. Для продолжения запустите его с теми же входами, папкой и параметрами."
+                if task == "experiment" else
+                "Операция остановлена. Незавершённая оценка не используется. Можно изменить входы и запустить сравнение снова."
+            )
             self.log_msg(self._notice)
             return
         if error:
@@ -214,6 +285,32 @@ class ModelResearchApp(QMainWindow):
             self._notice = "Готовые отчёты загружены."
             if not result.threshold_files or not result.gradient_files:
                 self._notice += " Сейчас будет сравниваться только один вид методов; второй можно добавить позже."
+        elif task == "inspect":
+            counts, coverage, issues = result
+            lines = []
+            for split, stats in counts.items():
+                lines.append(
+                    f"{split.upper()} · снимки {stats['images']} · объекты {stats['objects']} · "
+                    f"фон {stats['backgrounds']} · без TXT {stats['missing']} · ошибки TXT {stats['invalid']}"
+                )
+            self.lbl_truth.setText("\n".join(lines))
+            self._notice = (
+                "Исправьте отсутствующие и некорректные TXT. Подробности в логе."
+                if issues else "Состав выборок проверен."
+            )
+            no_objects = [split.upper() for split, stats in counts.items() if not stats["objects"]]
+            if no_objects:
+                self._notice += f" Нет размеченных объектов в {', '.join(no_objects)}."
+            for split, values in coverage.items():
+                if split == "test":
+                    self.log_msg(f"TEST · строк в прежних автоотчётах: {values['rows']}. Будет отдельный пересчёт.")
+                else:
+                    self.log_msg(f"{split.upper()} · совместимых строк: {values['rows']}, "
+                                 f"снимков: {values['images']}, рецептов: {values['recipes']}.")
+            for issue in issues[:50]:
+                self.log_msg(issue)
+            if len(issues) > 50:
+                self.log_msg(f"Показаны первые 50 из {len(issues)} проблем TXT.")
         else:
             self._evaluation_finished(result, None)
         self.log_msg(self._notice)
@@ -221,19 +318,35 @@ class ModelResearchApp(QMainWindow):
     def run_analysis(self):
         if self.evaluation_controller.busy:
             return False
-        ready, guidance = input_guidance(self.ground_truth_path, self._collection)
+        ready, guidance = self._readiness()
         if not ready:
             self._notice = guidance
             self._update_workflow()
             return False
+        class_map = {}
+        if self.experiment_mode.isChecked() and self.class_aware.isChecked():
+            try:
+                for entry in filter(str.strip, self.experiment_class_map.text().split(",")):
+                    source, target = map(int, entry.split(":"))
+                    if source < 0 or target < 0 or source in class_map:
+                        raise ValueError
+                    class_map[source] = target
+            except ValueError:
+                self._notice = "Укажите соответствия ID классов в формате 0:2, 1:5. Один ID прогноза указывается один раз."
+                self._update_workflow()
+                return False
         self._invalidate_evaluation()
-        accepted = self.evaluation_controller.start(
-            self._report_source,
-            self.ground_truth_path,
-            self.truth_format.currentData(),
-            self.evaluation_iou.value(),
-            self.class_aware.isChecked(),
-        )
+        options = dict(format_hint=self.truth_format.currentData(), threshold=self.evaluation_iou.value(),
+                       class_aware=self.class_aware.isChecked())
+        if self.experiment_mode.isChecked():
+            accepted = self.evaluation_controller.experiment(
+                self._report_source, self.ground_truth_path, self.experiment_folder.text(),
+                **options, finalists=self.experiment_finalists.value(), budget=self.experiment_budget.value(),
+                seed=self.experiment_seed.value(), groups=self.experiment_groups,
+                geometry=self.experiment_geometry.currentData(), class_map=class_map,
+            )
+        else:
+            accepted = self.evaluation_controller.start(self._report_source, self.ground_truth_path, **options)
         self._update_workflow()
         return accepted
 
@@ -242,6 +355,21 @@ class ModelResearchApp(QMainWindow):
             self._task_finished("compare", None, error)
             return
         self._evaluation_result = result
+        if hasattr(result, "stages"):
+            count = sum(stage.reference_images for stage in result.stages.values())
+            self.reference_source.set_count(count, caption="Проверено снимков", key="reference")
+            self.lbl_truth.setText(" · ".join(
+                f"{split.upper()}: {stage.reference_images} снимков, {stage.reference_objects} объектов"
+                for split, stage in result.stages.items()
+            ))
+            self.results_widget.display_experiment(result)
+            status = ("TEST завершён." if "test" in result.stages else
+                      "Продолжить отбор не удалось. Проверьте покрытие и ошибки в таблицах.")
+            self._notice = f"{status} Файлы эксперимента сохранены в {Path(result.directory) / 'results'}."
+            for message in result.diagnostics:
+                self.log_msg(message)
+            QTimer.singleShot(0, self._reveal_results)
+            return
         self.reference_source.set_count(result.reference_images, caption="Эталонных снимков", key="reference")
         self.results_widget.display_evaluation(result)
         self.lbl_truth.setText(
@@ -287,6 +415,12 @@ class ModelResearchApp(QMainWindow):
 
     def add_to_presets(self, frame):
         try:
+            if hasattr(self._evaluation_result, "stages"):
+                keys = {row["recipe_key"] for row in self._evaluation_result.selection["winners"]}
+                val = self._evaluation_result.stages.get("val")
+                if val is None or frame is None or frame.empty or not frame.recipe_key.isin(keys).all():
+                    raise ValueError("Выберите зафиксированных победителей на вкладке VAL.")
+                frame = val.rankings[val.rankings.recipe_key.isin(frame.recipe_key)]
             presets = selected_presets(frame)
         except (ValueError, TypeError, KeyError) as exc:
             self._notice = str(exc)
@@ -305,6 +439,11 @@ class ModelResearchApp(QMainWindow):
                     else GradientPresetManager
                 )(main_window=None)
             manager = managers[kind]
+            if manager.load_error:
+                message = f"{manager.presets_file}: {manager.load_error}"
+                if message not in errors:
+                    errors.append(message)
+                continue
             name = next(
                 (key for key, value in manager.presets.items() if value == state), None
             )

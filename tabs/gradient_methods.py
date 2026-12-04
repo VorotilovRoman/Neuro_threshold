@@ -82,9 +82,7 @@ class GradientMethodsWindow(QMainWindow):
         self.load_auto_settings()
         self.auto_search = SearchController(self)
         # Пресеты
-        self.preset_manager = GradientPresetManager(
-            self, preset_file="presets_gradient.json"
-        )
+        self.preset_manager = GradientPresetManager(self)
         self.update_preset_combo()
 
         # Сигналы

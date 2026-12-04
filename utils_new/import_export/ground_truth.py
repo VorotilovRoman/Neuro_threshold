@@ -312,6 +312,86 @@ def load_ground_truth(
     return GroundTruth(tuple(samples), str(path), format_hint)
 
 
+def discover_split_reference(source, *, format_hint="auto", require_labels=True,
+                             cancel_check=lambda: False, progress=lambda *_: None):
+    """Freeze the three YAML memberships with label paths and content fingerprints.
+
+    Test labels are hashed for reproducibility. Their objects are decoded only
+    when explicitly opening TEST for measurement.
+    """
+    from utils_new.import_export.yolo_yaml import label_candidates, load_image_splits
+
+    class Cancellation:
+        is_set = staticmethod(cancel_check)
+
+    path = Path(source).resolve()
+    if not path.is_file() or path.suffix.lower() not in (".yaml", ".yml"):
+        raise ValueError("Для независимого эксперимента нужен YOLO YAML с train, val и test.")
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(cfg, dict):
+        raise ValueError("YAML эталона должен содержать объект.")
+    task = str(cfg.get("task", "")).lower()
+    if task in ("pose", "classify", "classification") or "kpt_shape" in cfg or any(
+        key in cfg for key in ("train_masks", "val_masks", "test_masks")
+    ):
+        raise ValueError("Для сравнения нужны BBox, OBB или Segment.")
+    if format_hint == "auto":
+        format_hint = cfg.get("annotation_format") or {"detect":"detect", "obb":"obb_corners", "segment":"segment"}.get(task, "auto")
+    dataset = load_image_splits(path, cancel=Cancellation())
+    selected = cfg.get("_dataset_sources")
+    root = Path(dataset["root"])
+    by_digest = {}
+    files = {}
+    indices = {}
+    total = sum(len(dataset["splits"][name]) for name in ("train", "val", "test"))
+    inspected = 0
+    for split in ("train", "val", "test"):
+        paths = dataset["splits"][split]
+        if not paths:
+            raise ValueError(f"В YAML нет непустой выборки {split.upper()}. Подготовьте train, val и test.")
+        items = []
+        for filename in sorted(paths):
+            if cancel_check():
+                raise InterruptedError("Проверка эталона отменена.")
+            image = Path(filename)
+            if selected:
+                label = selected["annotations"].get(filename)
+            else:
+                alternatives = label_candidates(image, root, split, indices=indices)
+                matches = {Path(value).resolve() for values in alternatives.values() for value in values}
+                if len(matches) > 1:
+                    raise ValueError(f"Несколько источников TXT для {image}. Подтвердите нужный источник в диалоге YAML.")
+                label = next(iter(matches), None)
+            if not label or not Path(label).is_file():
+                if require_labels:
+                    raise ValueError(f"{split.upper()}: нет ручной разметки для {image}. Для фона сохраните пустой TXT.")
+                label = None
+            image_hash = digest_file(image, cancel_check=cancel_check)
+            previous = by_digest.setdefault(image_hash, (split, filename))
+            if previous[0] != split:
+                raise ValueError(f"Точные копии в разных выборках ({previous[0]}/{split}): {previous[1]} и {filename}")
+            key = image.relative_to(root).as_posix() if image.is_relative_to(root) else image.as_posix()
+            items.append(dict(key=key, image_path=filename, label_path=str(Path(label).resolve()) if label else None,
+                              source_size=list(image_size_from_file(image)), source_sha256=image_hash,
+                              label_sha256=digest_file(label, cancel_check=cancel_check) if label else None))
+            inspected += 1
+            progress(inspected, total, f"{split.upper()} · {key}")
+        files[split] = items
+    return files, format_hint
+
+
+def read_reference_item(item, format_hint, *, cancel_check=lambda: False):
+    label = Path(item["label_path"])
+    if digest_file(label, cancel_check=cancel_check) != item["label_sha256"]:
+        raise ValueError(f"Разметка изменилась после проверки: {label}")
+    return _read_sample(item["key"], item["image_path"], label, tuple(item["source_size"]), format_hint)
+
+
+def read_reference_split(source, items, format_hint, *, cancel_check=lambda: False):
+    samples = [read_reference_item(item, format_hint, cancel_check=cancel_check) for item in items]
+    return GroundTruth(tuple(samples), str(source), format_hint)
+
+
 def match_sample(image_path, truth):
     """Exact path, then longest unique portable suffix; never guess duplicate basenames."""
     parts = path_parts(image_path)

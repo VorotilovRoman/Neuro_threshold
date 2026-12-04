@@ -109,7 +109,7 @@ python dependency_health.py --load --extra all
 | [Интерактивные методы](docs/interactive.md) | Сегментация по рамке и меткам объекта/фона |
 | [Традиционные методы ML](docs/traditional_ml.md) | Кластеризация и обучение классификаторов |
 | [Deep Learning](docs/deep_learning.md) | YOLO, U-Net, DeepLab, SegFormer, ONNX/NCNN и SAM/SAM2/SAM3 |
-| [Анализ отчётов](docs/reports.md) | Выбор методов по ручной эталонной разметке |
+| [Анализ отчётов](docs/reports.md) | Сравнение методов с ручной разметкой и независимая проверка на TRAIN / VAL / TEST |
 | [Добавить аннотации](docs/labeler.md) | BBox/OBB/Segment, Pose, Classification; авторазметка YOLO и SAM |
 | [Просмотр аннотаций](docs/test.md) | Просмотр геометрии, Pose и классов снимка; удаление меток и сохранение; маски и дубли |
 | [Подготовка датасета](docs/dataset.md) | Отбор, аугментации объектов, split Pose/Classification и экспорт |

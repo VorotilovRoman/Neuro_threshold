@@ -29,6 +29,7 @@ SETTING_COLUMNS = [
         "Метод",
         "Метод сегментации. Полные параметры выбранной строки показаны справа.",
     ),
+    ("selection", "Выбор VAL", "Общий победитель, зафиксированный на VAL."),
     (
         "score",
         "F1",
@@ -44,7 +45,9 @@ SETTING_COLUMNS = [
         "Полнота",
         "Доля найденных объектов среди всех объектов эталона. Высокая полнота означает меньше пропусков.",
     ),
+    ("tp", "Совпало", "TP: сколько объектов совпало с эталоном."),
     ("fp", "Лишние", "FP: сколько лишних объектов выделено на проверенных снимках."),
+    ("fp_per_image", "FP / снимок", "Число лишних объектов на успешно проверенный снимок."),
     (
         "fn",
         "Пропущено",
@@ -68,6 +71,7 @@ SETTING_COLUMNS = [
 ]
 IMAGE_COLUMNS = [
     ("image_id", "Снимок", "Имя снимка в эталонном датасете."),
+    ("prediction_origin", "Прогноз", "Источник прогноза."),
     (
         "status",
         "Состояние",
@@ -90,7 +94,7 @@ IMAGE_COLUMNS = [
 class ComparisonTableModel(QAbstractTableModel):
     def __init__(self, columns, parent=None):
         super().__init__(parent)
-        self.columns = columns
+        self.columns = list(columns)
         self.frame = pd.DataFrame()
 
     def set_frame(self, frame):
@@ -139,6 +143,7 @@ class ComparisonTableModel(QAbstractTableModel):
                 return math.inf if key == "rank" else -math.inf
             if isinstance(value, (int, float)) or key in (
                 "rank",
+                "val_order",
                 "tp",
                 "fp",
                 "fn",
@@ -151,7 +156,7 @@ class ComparisonTableModel(QAbstractTableModel):
         if role != Qt.DisplayRole:
             return None
         if missing:
-            return "—"
+            return "N/A"
         if key in PERCENT_FIELDS:
             return f"{float(value) * 100:.1f}%"
         if key == "kind":
@@ -166,7 +171,11 @@ class ComparisonTableModel(QAbstractTableModel):
             }.get(value, value)
         if key == "evaluated_images":
             return f"{int(value)} / {int(row['expected_images'])}"
-        if key in ("rank", "tp", "fp", "fn", "true_objects", "predicted_objects"):
+        if key == "prediction_origin":
+            return {"report": "Отчёт", "computed": "Пересчёт"}.get(value, value)
+        if key == "fp_per_image":
+            return f"{float(value):.3f}"
+        if key in ("rank", "val_order", "tp", "fp", "fn", "true_objects", "predicted_objects"):
             return str(int(value))
         return str(value)
 

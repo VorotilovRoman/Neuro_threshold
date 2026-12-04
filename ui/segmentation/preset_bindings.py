@@ -301,6 +301,10 @@ class ThresholdPresetManager(MethodPresetManager):
 
 class GradientPresetManager(MethodPresetManager):
     kind = "gradient"
+
+    def __init__(self, main_window=None, preset_file="presets_gradient.json"):
+        super().__init__(main_window, preset_file=preset_file)
+
     fields = {
         name: name
         for name in (

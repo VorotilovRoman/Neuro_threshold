@@ -1,5 +1,6 @@
 """Readable recommendation and transactional export of all measured results."""
 
+import csv
 import json
 import os
 import shutil
@@ -7,6 +8,8 @@ import tempfile
 from pathlib import Path
 from utils_new.import_export.research_reports import preset_from_row
 from utils_new.annotations.modes import MODE_LABELS
+from utils_new.import_export.atomic import atomic_path, write_text_atomic
+from utils_new.import_export.json_objects import write_json_atomic
 
 
 PARAMETER_LABELS = {
@@ -133,6 +136,51 @@ def recommendation_text(result):
     return "\n".join(lines)
 
 
+def write_split_evaluation(result, directory):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    metadata = dict(schema_version=1, mode="holdout", selection=result.selection,
+                    diagnostics=list(result.diagnostics), splits={})
+    winner = next((row for row in result.selection["winners"]
+                   if row["recipe_key"] == result.selection["overall"]), None)
+    lines = ["# Независимое сравнение по ручной разметке", "",
+             "TRAIN отбирает финалистов, VAL определяет победителей, TEST измеряет зафиксированные настройки.", ""]
+    if winner:
+        lines.append(f"Общий победитель VAL — {winner['preset']['method']}, F1 {winner['val_f1']:.1%}.")
+    else:
+        lines.append("Победители VAL не определены. Проверьте покрытие и ошибки вычислений.")
+    for split, stage in result.stages.items():
+        lines.append(f"- {split.upper()} — {stage.reference_images} снимков, {stage.reference_objects} объектов, {len(stage.rankings)} рецептов.")
+        metadata["splits"][split] = dict(
+            images=stage.reference_images, objects=stage.reference_objects, source=stage.reference_source,
+            diagnostics=list(stage.diagnostics), metrics=json.loads(stage.rankings.to_json(orient="records")),
+        )
+        folder = directory / split
+        folder.mkdir(exist_ok=True)
+        for name, frame in (("rankings.csv", stage.rankings), ("image_details.csv", stage.details)):
+            with atomic_path(folder / name) as temporary:
+                frame.to_csv(temporary, index=False, encoding="utf-8-sig")
+    if winner:
+        lines.extend(["", "## Победители по методам", ""])
+        for row in result.selection["winners"]:
+            test = result.stages.get("test")
+            measured = test.rankings[test.rankings.recipe_key == row["recipe_key"]] if test is not None else None
+            value = measured.iloc[0].score if measured is not None and not measured.empty else float("nan")
+            f1 = f"{value:.1%}" if value == value else "N/A"
+            lines.append(f"- {row['preset']['method']} — VAL F1 {row['val_f1']:.1%}, TEST F1 {f1}.")
+    with atomic_path(directory / "imported_test_reports.csv") as temporary:
+        with temporary.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=("report_path", "image_path", "status", "rows"))
+            writer.writeheader()
+            writer.writerows(result.prior_test_reports)
+    if result.prior_test_reports:
+        lines.append("\nПроисхождение прежних TEST-отчётов записано в imported_test_reports.csv.")
+    write_text_atomic(directory / "summary.md", "\n".join([*lines, "", *result.diagnostics, ""]))
+    write_json_atomic(directory / "selection.json", result.selection)
+    write_json_atomic(directory / "presets.json", {"presets": result.selection["winners"]})
+    write_json_atomic(directory / "evaluation.json", metadata)
+
+
 def export_evaluation(result, destination):
     target = Path(destination).resolve()
     existed = target.exists()
@@ -141,31 +189,10 @@ def export_evaluation(result, destination):
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".report-evaluation-", dir=target.parent))
     try:
-        for filename, frame in [
-            ("rankings.csv", result.rankings),
-            ("image_details.csv", result.details),
-            ("best_methods.csv", result.methods),
-        ]:
-            frame.to_csv(stage / filename, index=False, encoding="utf-8-sig")
-        metadata = dict(
-            schema_version=1,
-            reference_source=result.reference_source,
-            images=result.reference_images,
-            objects=result.reference_objects,
-            iou_threshold=result.threshold,
-            class_aware=result.class_aware,
-            ranking="micro F1; successful coverage 100%",
-            diagnostics=list(result.diagnostics),
-            presets=json.loads(result.rankings.to_json(orient="records")),
-        )
-        (stage / "evaluation.json").write_text(
-            json.dumps(metadata, ensure_ascii=False, indent=2, allow_nan=False),
-            encoding="utf-8",
-        )
-        (stage / "summary.md").write_text(
-            "# Выбор методов по ручной разметке\n\n" + recommendation_text(result),
-            encoding="utf-8",
-        )
+        if hasattr(result, "stages"):
+            write_split_evaluation(result, stage)
+        else:
+            _write_evaluation(result, stage)
         if target.exists():
             target.rmdir()
         os.replace(stage, target)
@@ -175,3 +202,31 @@ def export_evaluation(result, destination):
             target.mkdir()
         raise
     return str(target)
+
+
+def _write_evaluation(result, stage):
+    for filename, frame in [
+        ("rankings.csv", result.rankings),
+        ("image_details.csv", result.details),
+        ("best_methods.csv", result.methods),
+    ]:
+        frame.to_csv(stage / filename, index=False, encoding="utf-8-sig")
+    metadata = dict(
+        schema_version=1,
+        reference_source=result.reference_source,
+        images=result.reference_images,
+        objects=result.reference_objects,
+        iou_threshold=result.threshold,
+        class_aware=result.class_aware,
+        ranking="micro F1; successful coverage 100%",
+        diagnostics=list(result.diagnostics),
+        presets=json.loads(result.rankings.to_json(orient="records")),
+    )
+    (stage / "evaluation.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    (stage / "summary.md").write_text(
+        "# Выбор методов по ручной разметке\n\n" + recommendation_text(result),
+        encoding="utf-8",
+    )

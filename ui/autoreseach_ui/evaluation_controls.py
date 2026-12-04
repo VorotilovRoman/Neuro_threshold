@@ -1,11 +1,9 @@
-from ui.data_controls import DataControlsWidget
-from ui.dataset_source import annotation_format_combo
-
 """Guided inputs and comparison controls with explicit next-action hints."""
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QGridLayout,
     QGroupBox,
@@ -14,9 +12,12 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+from ui.data_controls import DataControlsWidget
+from ui.dataset_source import annotation_format_combo
 
 
 def hint(text):
@@ -81,6 +82,9 @@ def setup_evaluation_controls(owner, layout):
     layout.addLayout(sources)
     comparison = QGroupBox("3. Сравнить методы с эталоном")
     box = QVBoxLayout(comparison)
+    owner.experiment_mode = QCheckBox("Независимый эксперимент по TRAIN, VAL и TEST")
+    owner.experiment_mode.setToolTip("TRAIN отбирает рецепты. VAL определяет победителей. TEST оценивает уже зафиксированные настройки.")
+    box.addWidget(owner.experiment_mode)
     owner.lbl_evaluation_status = hint("Выберите ручной эталон и добавьте отчёты.")
     box.addWidget(owner.lbl_evaluation_status)
     row = QHBoxLayout()
@@ -128,4 +132,53 @@ def setup_evaluation_controls(owner, layout):
     )
     owner.settings_toggle.toggled.connect(settings.setVisible)
     box.addWidget(settings)
+    owner.experiment_options = QWidget()
+    owner.experiment_options.hide()
+    options = QGridLayout(owner.experiment_options)
+    owner.experiment_folder = QLineEdit()
+    owner.experiment_folder.setReadOnly(True)
+    owner.experiment_folder.setPlaceholderText("Пустая папка или журнал прежнего эксперимента")
+    owner.btn_experiment_folder = QPushButton("Папка эксперимента…")
+    owner.btn_inspect_reference = QPushButton("Проверить выборки")
+    owner.btn_inspect_reference.setToolTip("Проверить состав YAML, ручные TXT и совпадения между выборками. Прогнозы и рейтинг не рассчитываются.")
+    options.addWidget(owner.btn_experiment_folder, 0, 0)
+    options.addWidget(owner.experiment_folder, 0, 1, 1, 4)
+    options.addWidget(owner.btn_inspect_reference, 0, 5)
+    owner.experiment_finalists = QSpinBox()
+    owner.experiment_finalists.setRange(1, 100)
+    owner.experiment_finalists.setValue(5)
+    owner.experiment_budget = QSpinBox()
+    owner.experiment_budget.setRange(0, 1_000_000)
+    owner.experiment_budget.setSpecialValueText("Все")
+    owner.experiment_seed = QSpinBox()
+    owner.experiment_seed.setRange(0, 2_147_483_647)
+    owner.experiment_seed.setValue(42)
+    for column, (caption, widget) in enumerate((
+        ("Финалистов на метод", owner.experiment_finalists),
+        ("Рецептов на метод", owner.experiment_budget),
+        ("Seed", owner.experiment_seed),
+    )):
+        options.addWidget(QLabel(caption), 1, 2 * column)
+        options.addWidget(widget, 1, 2 * column + 1)
+    owner.experiment_geometry = QComboBox()
+    for label, value in (("Все", "all"), ("BBox", "detect"), ("OBB", "obb"), ("Segment", "segment")):
+        owner.experiment_geometry.addItem(label, value)
+    options.addWidget(QLabel("Геометрия прогноза"), 2, 0)
+    options.addWidget(owner.experiment_geometry, 2, 1)
+    owner.btn_experiment_groups = QPushButton("Группы из отчёта аудита…")
+    owner.btn_clear_experiment_groups = QPushButton("Сбросить группы")
+    owner.experiment_groups_label = hint("Группы не загружены")
+    options.addWidget(owner.btn_experiment_groups, 2, 2)
+    options.addWidget(owner.btn_clear_experiment_groups, 2, 3)
+    options.addWidget(owner.experiment_groups_label, 2, 4, 1, 2)
+    options.addWidget(hint("Рецепты берутся из отчётов TRAIN. Пропущенные расчёты будут выполнены автоматически. Для продолжения выберите ту же папку и параметры."), 3, 0, 1, 6)
+    owner.experiment_class_map = QLineEdit()
+    owner.experiment_class_map.setPlaceholderText("Например 0:2, 1:5")
+    owner.experiment_class_map.setToolTip("Слева ID прогноза, справа ID эталона. Пустое поле сохраняет исходные ID. Работает с учётом классов.")
+    owner.experiment_class_map.setEnabled(False)
+    owner.class_aware.toggled.connect(owner.experiment_class_map.setEnabled)
+    options.addWidget(QLabel("Соответствие классов"), 4, 0)
+    options.addWidget(owner.experiment_class_map, 4, 1, 1, 5)
+    owner.experiment_mode.toggled.connect(owner.experiment_options.setVisible)
+    box.addWidget(owner.experiment_options)
     layout.addWidget(comparison)

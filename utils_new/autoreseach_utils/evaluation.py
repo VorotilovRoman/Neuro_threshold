@@ -22,6 +22,11 @@ class EvaluationResult:
     reference_source: str
     threshold: float
     class_aware: bool
+    class_map: dict | None = None
+
+
+def recipe_identity(preset, processing):
+    return hashlib.sha256(json.dumps([preset, processing], sort_keys=True).encode()).hexdigest()
 
 
 def evaluate_dataset(
@@ -31,6 +36,8 @@ def evaluate_dataset(
     format_hint="auto",
     threshold=0.5,
     class_aware=False,
+    class_map=None,
+    retain_geometry=False,
     cancel_check=lambda: False,
     progress=lambda *args: None,
 ):
@@ -72,9 +79,7 @@ def evaluate_dataset(
             raise ValueError(
                 "Пресет и условия обработки расходятся. Загрузите исходный отчёт."
             )
-        recipe = hashlib.sha256(
-            json.dumps([preset, processing], sort_keys=True).encode()
-        ).hexdigest()
+        recipe = recipe_identity(preset, processing)
         if recipe not in groups:
             groups[recipe] = {"row": row.to_dict(), "records": {}}
         image_path = str(row["image_path"])
@@ -93,7 +98,7 @@ def evaluate_dataset(
         fingerprint = row.get("source_sha256", "")
         if fingerprint and sample.image_path:
             if sample.key not in digests:
-                digests[sample.key] = digest_file(sample.image_path)
+                digests[sample.key] = digest_file(sample.image_path, cancel_check=cancel_check)
             if fingerprint != digests[sample.key]:
                 status = "error"
                 error = "Содержимое изображения отличается от источника отчёта."
@@ -107,6 +112,7 @@ def evaluate_dataset(
             annotations=annotations,
             working_size=row["working_size"],
             report_path=row.get("report_path", ""),
+            origin=row.get("prediction_origin", "report"),
             preset_json=preset_json,
         )
         existing = groups[recipe]["records"].get(sample.key)
@@ -148,6 +154,7 @@ def evaluate_dataset(
                 image_path=sample.image_path,
                 label_path=sample.label_path,
                 report_path=record["report_path"] if record else "",
+                prediction_origin=record["origin"] if record else "",
                 status=record["status"] if record else "missing",
                 error=record["error"]
                 if record
@@ -157,7 +164,8 @@ def evaluate_dataset(
             if record and record["status"] == "ok":
                 try:
                     predictions = normalize_annotations(
-                        record["annotations"], json.loads(record["working_size"])
+                        record["annotations"], json.loads(record["working_size"]),
+                        class_map=class_map if class_aware else None,
                     )
                     item.update(
                         evaluate_image(
@@ -167,6 +175,12 @@ def evaluate_dataset(
                             class_aware=class_aware,
                         )
                     )
+                    if retain_geometry:
+                        item.update(prediction_json=record["annotations"],
+                                    truth_json=json.dumps(sample.annotations),
+                                    working_size=record["working_size"],
+                                    source_sha256=digests.get(sample.key, ""),
+                                    source_size=json.dumps(sample.size))
                 except (ValueError, TypeError, KeyError) as exc:
                     item.update(status="error", error=str(exc))
             items.append(item)
@@ -200,6 +214,7 @@ def evaluate_dataset(
             tp=tp,
             fp=fp,
             fn=fn,
+            fp_per_image=fp / len(success) if success else math.nan,
             precision=measured["precision"],
             recall=measured["recall"],
             micro_f1=measured["f1"],
@@ -278,4 +293,5 @@ def evaluate_dataset(
         truth.source,
         threshold,
         class_aware,
+        class_map,
     )

@@ -1,16 +1,17 @@
 """Single cancelable executor for report loading and dataset comparison."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from threading import Event
 from time import monotonic
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from utils_new.autoreseach_utils.evaluation import evaluate_dataset
+from utils_new.autoreseach_utils.experiment import inspect_split_experiment, run_split_experiment
 from utils_new.autoreseach_utils.workflow import load_collection, load_folder_collection
 
 
 class EvaluationController(QObject):
     finished = pyqtSignal(str, object, object, int)
-    progress = pyqtSignal(str, int, int, str, int)
+    progress = pyqtSignal(str, object, object, str, int)
 
     def __init__(self, owner):
         super().__init__(owner)
@@ -35,7 +36,12 @@ class EvaluationController(QObject):
         cancel = self.cancel
         from ui.operation_progress import progress_hub
         self._hub = progress_hub(self.owner)
-        self._token = self._hub.begin('Загрузка отчётов' if task == 'load' else 'Сравнение методов с эталоном', self.stop)
+        title = {
+            "load": "Загрузка отчётов",
+            "inspect": "Проверка эталона и выборок",
+            "experiment": "Независимый эксперимент",
+        }.get(task, "Сравнение методов с эталоном")
+        self._token = self._hub.begin(title, self.stop)
         last = 0.0
 
         def progress(done, total, name):
@@ -55,6 +61,8 @@ class EvaluationController(QObject):
         def finished(future):
             try:
                 result, error = future.result(), None
+            except CancelledError:
+                result, error = None, InterruptedError("Операция остановлена.")
             except Exception as exc:
                 result, error = None, exc
             if not self.closed:
@@ -84,6 +92,12 @@ class EvaluationController(QObject):
             threshold=threshold,
             class_aware=class_aware,
         )
+
+    def experiment(self, frame, source, directory, **options):
+        return self._submit("experiment", run_split_experiment, frame, source, directory, **options)
+
+    def inspect(self, frame, source, **options):
+        return self._submit("inspect", inspect_split_experiment, frame, source, **options)
 
     def _progress(self, task, done, total, name, revision):
         if not self.closed and revision == self.owner._evaluation_revision:

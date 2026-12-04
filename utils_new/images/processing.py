@@ -155,24 +155,25 @@ class ImageStats:
         return line1 + "\n" + line2, True
 
 
-def resize_to_max_side(img, max_side=1024, *, rounding="round"):
-    """Preserve aspect ratio with an explicit rounding policy for trained pipelines."""
-    if img is None:
-        return None
+def fit_image_size(width, height, max_side, *, rounding="round"):
     if rounding not in ("round", "floor"):
         raise ValueError("rounding must be round or floor")
     if max_side is not None and (int(max_side) != max_side or max_side < 1):
         raise ValueError("max_side must be a positive integer or None")
-    if max_side is None or max(img.shape[:2]) <= max_side:
-        return img
-    h, w = img.shape[:2]
-    factor = float(max_side) / max(w, h)
+    if max_side is None or max(width, height) <= max_side:
+        return width, height
+    factor = float(max_side) / max(width, height)
     convert = round if rounding == "round" else int
-    return cv2.resize(
-        img,
-        (max(1, convert(w * factor)), max(1, convert(h * factor))),
-        interpolation=cv2.INTER_AREA,
-    )
+    return max(1, convert(width * factor)), max(1, convert(height * factor))
+
+
+def resize_to_max_side(img, max_side=1024, *, rounding="round"):
+    """Preserve aspect ratio with an explicit rounding policy for trained pipelines."""
+    if img is None:
+        return None
+    size = img.shape[1], img.shape[0]
+    target = fit_image_size(*size, max_side, rounding=rounding)
+    return cv2.resize(img, target, interpolation=cv2.INTER_AREA) if target != size else img
 
 
 def segmentation_uint8(image):
