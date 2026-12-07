@@ -44,6 +44,28 @@ class AEApplicationContracts(unittest.TestCase):
     def run_case(self,request=None,name='run',**kw):
         with patch('utils_new.autoencoders.experiments.load_autoencoder',return_value=self.loaded):
             return run_experiment(request or self.request(),self.root/name,**kw)
+    def test_fixed_research_train_val_no_holdout_and_roi_metrics(self):
+        from utils_new.configuration.autoencoder import application_config
+        paths=self.images[:2]
+        reference=dict(self.reference,items={p:self.reference['items'][p] for p in paths},
+                       members={p:['val'] for p in paths})
+        req=self.request(research_split='val',research_recipes=[
+            application_config(PARAM),application_config(dict(PARAM,absolute_threshold=.4))])
+        req.update(images=paths,splits={p:['val'] for p in paths},reference=reference)
+        result=self.run_case(req,'fixed_research')
+        self.assertEqual(result['summary']['status'],'completed')
+        self.assertEqual(result['summary']['validation'],'fixed_train_val_research')
+        self.assertEqual(len(result['summary']['groups']),2)
+        self.assertEqual(self.network.calls,2)
+        self.assertEqual(len(result['records']),4)
+        self.assertTrue(all(row['split']=='val' and 'mask' not in row for row in result['records']))
+        self.assertTrue(all('truth_outside_roi' in row['evaluation'] for row in result['records']))
+        self.assertTrue(all(group['summary']['known']==2 for group in result['summary']['groups']))
+        invalid=dict(req,research_split='test')
+        with self.assertRaises(ValueError):self.run_case(invalid,'forbidden_research')
+        invalid=dict(req,expected_fingerprints={})
+        with self.assertRaises(ValueError):self.run_case(invalid,'changed_research')
+
     def test_native_single_batch_resume_and_archive(self):
         single=apply_autoencoder(read_index_mask(self.images[0]),self.network,CFG,'cpu',parameters=PARAM)
         result=self.run_case();self.assertEqual(result['summary']['status'],'completed')

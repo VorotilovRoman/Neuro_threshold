@@ -542,7 +542,8 @@ class ExperimentWriter:
                      independence=request.get('independence',{}),
                      selected_model=model_winner['model'] if model_winner else None,
                      rankings={split:[row['id'] for row in rows] for split,rows in split_groups.items()},
-                     validation='fixed_pipeline_replay' if request.get('replay_pipeline') else
+                     validation='fixed_train_val_research' if request.get('research_split') else
+                                 'fixed_pipeline_replay' if request.get('replay_pipeline') else
                                  'exploratory_reprocess' if request.get('exploratory') else
                                  'train/val/test' if request.get('optimize') and request.get('tune') else
                                 'val/test' if request.get('tune') and not request.get('development') else
@@ -562,7 +563,7 @@ class ExperimentWriter:
         comparisons=list(map(_group_row,groups))
         if comparisons:
             columns=list(comparisons[0])
-            _csv(self.root/'model_comparison.csv',columns,[row for row in comparisons if row['split'] in ('test','test_fixed','all')])
+            _csv(self.root/'model_comparison.csv',columns,[row for row in comparisons if request.get('research_split') or row['split'] in ('test','test_fixed','all')])
             for model in dict.fromkeys(row['model'] for row in comparisons) if request.get('optimize') else ():
                 directory=self.root/'models'/key_for(model)
                 for split,filename in (('train','train_search.csv'),('val','val_ranking.csv')):
@@ -603,12 +604,13 @@ class ExperimentWriter:
         headings=('Модель','Split','Проверено','TP','FP','FN','Precision','Recall','F1','Dice','IoU','FP / снимок')
         rendered=[]
         for row in comparisons:
-            if row['split']=='train':continue
+            if row['split']=='train' and not request.get('research_split'):continue
             rendered.append([row['model_name'],row['split'],f'{row["known"]}/{row["expected"]}',
                              *[row[key] for key in ('object_tp','object_fp','object_fn','precision','recall','f1','dice','iou','fp_per_image')]])
         def cell(value):
             return 'N/A' if value is None else f'{value:.4f}' if isinstance(value,float) else str(value)
         info=f'Статус {status}. Протокол {summary["validation"]}. Выборки {counts}.'
+        if request.get('research_split'):info+=' Фиксированные исследовательские рецепты; TEST не оценивался.'
         if request.get('exploratory'):info+=' Повторная обработка — исследовательская, не новая независимая оценка TEST.'
         if request.get('replay_pipeline'):info+=' Повторная проверка фиксированного pipeline на прежнем TEST; не новая независимая оценка.'
         if any(row.get('status')!='exact_hash_checked' for row in summary['independence'].values()):
@@ -642,6 +644,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     req=deepcopy(request)
     optimize=bool(req.get('optimize'))
     replay=bool(req.get('replay_pipeline'))
+    research=req.get('research_split')
+    if research is not None:
+        if research not in ('train','val') or optimize or replay or req.get('tune'):
+            raise ValueError('Фиксированное исследование допускает только TRAIN или VAL без автоподбора.')
+        if req.get('comparison','common')!='common' or not req.get('research_recipes'):
+            raise ValueError('Исследованию нужен общий непустой список фиксированных рецептов.')
+        req['journal_format']='sqlite-v1'
     if optimize: req.update(tune=True, development=False,journal_format='sqlite-v1')
     req['images']=list(dict.fromkeys(str(Path(p).resolve()) for p in req['images']))
     req['models']=[dict(entry,path=str(Path(entry['path']).resolve())) for entry in req['models']]
@@ -664,6 +673,14 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         except PackageNotFoundError:pass
     if int(req.get('batch_size',1))<1:raise ValueError('Batch должен быть положительным.')
     req['fingerprints']=_fingerprints(req,cancel)
+    if research and 'expected_fingerprints' in req:
+        expected=req['expected_fingerprints']
+        if set(expected)!=set(req['fingerprints']):
+            raise ValueError('Исследование: состав файлов отличается от зафиксированного.')
+        for path,current in req['fingerprints'].items():
+            prior=expected[path]
+            if not prior.get('sha256') or (current.get('sha256'),current.get('size'))!=(prior['sha256'],prior.get('size')):
+                raise ValueError('Исследование: изменился или отсутствует источник '+path)
     from utils_new.autoencoders.pipeline import verify_replay_fingerprints
     verify_replay_fingerprints(req)
     if req.get('reference') and req.get('defect_classes') and req['reference'].get('classes'):
@@ -682,6 +699,10 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                                  if key not in ('image_rule','image_threshold')}
     recipes=[] if optimize else search_recipes(req['parameters'],req.get('search_space') if req.get('tune') else None,
                            int(req.get('max_combinations',100)),req.get('search_method','grid'),int(req.get('seed',42)))
+    if research:
+        recipes=[application_config(p) for p in req['research_recipes']]
+        if len({_canonical_recipe(p) for p in recipes})!=len(recipes):
+            raise ValueError('Исследование: повторяющиеся активные рецепты.')
     members=req.get('splits',{});validation=[];testing=[]
     training=[]
     if optimize:
@@ -701,6 +722,17 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
             raise ValueError('Для автооптимизации нужны непустые train, val и test.')
         validate_optimization_sources(req,parts,cancel)
         training,validation,testing=(parts[name] for name in ('train','val','test'))
+    elif research:
+        if not req.get('reference') or any(members.get(p)!=[research] for p in req['images']):
+            raise ValueError('Исследование: нужен эталон и единственная заданная выборка TRAIN или VAL.')
+        if set(members)!=set(req['images']):
+            raise ValueError('Исследование: посторонние снимки в списке выборок.')
+        for role in ('reference','roi_reference'):
+            ref=req.get(role)
+            if ref and not set(ref.get('items',{}))<=set(req['images']):
+                raise ValueError('Исследование: посторонние снимки в эталоне.')
+        validate_optimization_sources(req,{research:req['images']},cancel)
+        validation=req['images']
     elif req.get('tune'):
         if not req.get('reference'):raise ValueError('Для подбора нужна эталонная разметка дефектов.')
         for image in req['images']:
@@ -734,7 +766,8 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     groups={};done=0;started=time.monotonic();status='completed'
     winners={};model_issues={};independence={}
     split_sizes=dict(train=len(training),val=len(validation),test=len(testing),test_fixed=len(testing),all=len(validation))
-    first_split='test' if replay else 'train' if optimize else 'val' if req.get('tune') else 'all'
+    if research:split_sizes[research]=len(validation)
+    first_split=research or ('test' if replay else 'train' if optimize else 'val' if req.get('tune') else 'all')
     def remember(row, mask=None, annotations=(), artifacts=(), source=None):
         saved=writer.append(row,mask,annotations,artifacts,source_preview=source)
         on_record(saved)
@@ -811,7 +844,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     if group['model']==path:group.update(model_config=loaded.config,calibration=loaded.calibration)
             except CancelledError:raise
             except Exception as error:
-                if isinstance(error,SourceChangedError) and (optimize or replay):
+                if isinstance(error,SourceChangedError) and (optimize or replay or research):
                     raise
                 if optimize or testing:
                     model_issues[path]=str(error);log(path+': '+str(error))
@@ -886,7 +919,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             offset+=len(subset)
                             del raws,prepared
                         inference_seconds=0. if cached else time.monotonic()-inference_started
-                        if optimize or replay:
+                        if optimize or replay or research:
                             truth=require_truth(req,image,req['reference'],native.shape[:2])
                             independent_roi(req,image,native.shape[:2],truth)
                         else:
@@ -896,7 +929,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                     except SourceChangedError as error:
                         # All recipes depend on the same frozen inputs; a genuine
                         # change invalidates the optimization, not just one case.
-                        if optimize or replay:raise
+                        if optimize or replay or research:raise
                         failure=str(error)
                     except Exception as error:failure=str(error)
                     if optimize and (split=='train' or split=='test' and req.get('fixed_control')) and not failure and not cached and crop_bytes+raw_bytes+yolo_bytes<=cache_limit:
@@ -922,17 +955,17 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             for cache_path in values:
                                 value=analyzed(cache_path,parameters);result=value['result']
                                 combined|=result['source_mask'];scores.append(result['score']);verdicts.append(result['verdict']);thresholds.append(result['threshold'])
-                                if optimize or replay:
+                                if optimize or replay or research:
                                     region|=source_map(result['roi'].astype(np.uint8),value['raw'],value['context'])>0
                             def artifacts():
                                 for cache_path in values:
                                     check();yield analyzed(cache_path,parameters)
-                            if not optimize or split not in ('train','val'):annotations=application_annotations(combined,parameters)
+                            if not research and (not optimize or split not in ('train','val')):annotations=application_annotations(combined,parameters)
                             score=max(scores,default=0);verdict=any(verdicts)
                             row.update(score=score,verdict=verdict,objects=len(annotations),crop_count=len(values),no_objects=not values,
                                        evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity'],
-                                                                   extra_iou=(optimize or replay) and split in ('test','test_fixed'),roi=region if optimize or replay else None,
-                                                                   ball_mask=roi['mask'] if (optimize or replay) and roi and roi['pixel'] else None,
+                                                                   extra_iou=bool(research) or (optimize or replay) and split in ('test','test_fixed'),roi=region if optimize or replay or research else None,
+                                                                   ball_mask=roi['mask'] if (optimize or replay or research) and roi and roi['pixel'] else None,
                                                                    objects=(optimize or replay) and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
                             if optimize and phase=='broad' and split=='train' and thresholds and parameters['threshold_mode'] in ('mad','percentile'):
@@ -941,12 +974,12 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         except RejectedROI as error:
                             # Invalid search recipes are not missing data or runtime failures.
                             # No partial score can make a rejected recipe eligible.
-                            row.update(status='rejected' if optimize and split in ('train','val') else 'error',
+                            row.update(status='rejected' if (optimize or research) and split in ('train','val') else 'error',
                                        error=str(error))
                         except Exception as error:row.update(status='error',error=str(error))
                         row['seconds']=time.monotonic()-post_started
                         row['inference_seconds']=0. if failure else inference_seconds
-                        compact=optimize and split in ('train','val')
+                        compact=bool(research) or optimize and split in ('train','val')
                         remember(row,None if compact else combined,annotations,
                                  artifacts() if not compact and callable(artifacts) and row['status']=='ok' else (),native)
                         if row['status'] in ('ok','rejected'):done_ids.add(identity)
@@ -1016,7 +1049,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
             else:ranked.extend(rank(subset))
         def expected_rejection(group):
             stats=group['summary']
-            return (optimize and group['split'] in ('train','val') and
+            return ((optimize or research) and group['split'] in ('train','val') and
                     stats['attempted']==stats['expected'] and stats['rejected']>0 and
                     stats['errors']==0 and stats['checked']+stats['rejected']==stats['expected'])
         if status=='completed' and (model_issues or any(not g['summary']['complete'] and
