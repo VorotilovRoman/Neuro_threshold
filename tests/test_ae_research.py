@@ -1,7 +1,7 @@
 """Contracts for fixed TRAIN/VAL research and explicit OFAT recipes."""
 import unittest
 from copy import deepcopy
-from scripts.ae_research import build_recipes, split_request, metrics_row
+from scripts.ae_research import build_recipes, split_request, metrics_row, normalized_recipe, ablation_effects
 from utils_new.autoencoders.experiments import _canonical_recipe
 from utils_new.configuration.autoencoder import application_config
 
@@ -33,7 +33,21 @@ class ResearchPlanTests(unittest.TestCase):
                 altered=deepcopy(base)
                 for key in keys:
                     altered[key]=row['parameters'][key]
-                self.assertEqual(_canonical_recipe(altered),row['recipe_id'])
+                self.assertEqual(_canonical_recipe(normalized_recipe(altered)),row['recipe_id'])
+
+    def test_numeric_equivalence_and_effects(self):
+        p=normalized_recipe(dict(self.presets['L32'],roi_sigma=1))
+        q=normalized_recipe(dict(self.presets['L32'],roi_sigma=1.0))
+        self.assertEqual(_canonical_recipe(p),_canonical_recipe(q))
+        fields=dict(f1=.5,f2=.5,precision=.5,recall=.5,dice=.5,iou=.5,
+                    fp_per_image=1,roi_missed_pixels=10,roi_missed_fraction=.1)
+        rows=[dict(fields,model='L32',split='val',recipe_id='base',eligible=True),
+              dict(fields,model='L32',split='val',recipe_id='new',eligible=True,f1=.6)]
+        index={'base':dict(tags=[dict(anchor='L32',factor='baseline',value='L32')]),
+               'new':dict(tags=[dict(anchor='L32',factor='roi_erode',value=2)])}
+        effect=ablation_effects(rows,index)[0]
+        self.assertAlmostEqual(effect['delta_f1'],.1)
+        self.assertEqual(effect['delta_roi_missed_pixels'],0)
 
     def test_train_subset_does_not_contain_test_paths(self):
         src=dict(images=['train.png','val.png','test.png'],

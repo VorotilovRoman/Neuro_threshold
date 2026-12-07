@@ -65,6 +65,15 @@ class AEApplicationContracts(unittest.TestCase):
         with self.assertRaises(ValueError):self.run_case(invalid,'forbidden_research')
         invalid=dict(req,expected_fingerprints={})
         with self.assertRaises(ValueError):self.run_case(invalid,'changed_research')
+        invalid=dict(req,reference=self.reference)
+        with patch('utils_new.autoencoders.experiments._fingerprints') as digest:
+            with self.assertRaises(ValueError):self.run_case(invalid,'unfiltered_research')
+            digest.assert_not_called()
+        train_reference=dict(reference,members={p:['train'] for p in paths})
+        train=dict(req,research_split='train',splits={p:['train'] for p in paths},reference=train_reference)
+        train_result=self.run_case(train,'fixed_research_train')
+        self.assertEqual(train_result['summary']['status'],'completed')
+        self.assertTrue(all(row['split']=='train' for row in train_result['records']))
 
     def test_native_single_batch_resume_and_archive(self):
         single=apply_autoencoder(read_index_mask(self.images[0]),self.network,CFG,'cpu',parameters=PARAM)

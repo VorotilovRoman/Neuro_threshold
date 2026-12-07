@@ -34,12 +34,23 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def normalized_recipe(values):
+    """Equal numeric values must not produce distinct OFAT recipes (1 vs 1.0)."""
+    p = application_config(values)
+    for key in ('roi_sigma','sigma','absolute_threshold','percentile','mad_coefficient',
+                'min_area','max_area','image_threshold','min_mean_error','min_peak_error',
+                'min_circularity','max_eccentricity','min_solidity','max_aspect_ratio',
+                'min_border_distance','min_contrast'):
+        p[key] = float(p[key])
+    return p
+
+
 def build_recipes(presets, stage):
     """Same immutable recipe set for both models. Deduplicate inactive controls."""
     recipes = {}
 
     def add(anchor, factor, value, changes):
-        p = application_config(dict(presets[anchor], **changes))
+        p = normalized_recipe(dict(presets[anchor], **changes))
         key = _canonical_recipe(p)
         tag = dict(anchor=anchor, factor=factor, value=value)
         row = recipes.setdefault(key, dict(recipe_id=key, parameters=p, tags=[]))
@@ -95,7 +106,7 @@ def validate_source(source, summary):
         if name in names.values() or winner['model_config']['arch'] != 'conv_gn':
             raise ValueError('Unexpected or duplicate architecture.')
         names[path] = name
-        presets[name] = application_config(winner['parameters'])
+        presets[name] = normalized_recipe(winner['parameters'])
     if set(presets) != {'L32', 'L128'}:
         raise ValueError('Expected L32 and L128.')
     if len({_canonical_recipe(p) for p in presets.values()}) != 2:
@@ -202,7 +213,7 @@ def collect(result, recipe_index, names, cross):
     for record in result['records']:
         g = groups[record['group']]
         row = _case_row(record)
-        truth[g['id']] += (row.get('pixel_tp') or 0) + (row.get('pixel_fn') or 0)
+        truth[g['id']] += record.get('evaluation',{}).get('defect_pixels',0)
         if cross:
             cases.append(dict(model=names[g['model']], split=g['split'],
                               recipe_id=_canonical_recipe(g['parameters']),
@@ -222,6 +233,32 @@ def collect(result, recipe_index, names, cross):
         if any(t['factor']=='baseline' for t in recipe_index[row['recipe_id']]['tags']) and not row['eligible']:
             raise RuntimeError('A baseline is not eligible: ' + str(row))
     return rows, cases
+
+
+def ablation_effects(rows, recipe_index):
+    """One row per factor value and model, paired against that anchor's baseline."""
+    baseline = {}
+    for row in rows:
+        for tag in recipe_index[row['recipe_id']]['tags']:
+            if tag['factor']=='baseline':
+                baseline[(row['model'],row['split'],tag['anchor'])]=row
+    effects=[]
+    for row in rows:
+        for tag in recipe_index[row['recipe_id']]['tags']:
+            if tag['factor']=='baseline':
+                continue
+            base=baseline[(row['model'],row['split'],tag['anchor'])]
+            effect=dict(model=row['model'],split=row['split'],recipe_id=row['recipe_id'],
+                        anchor=tag['anchor'],factor=tag['factor'],
+                        value=json.dumps(tag['value'],ensure_ascii=False),
+                        eligible=row['eligible'])
+            for key in ('f1','f2','precision','recall','dice','iou','fp_per_image',
+                        'roi_missed_pixels','roi_missed_fraction'):
+                value, original=row[key],base[key]
+                effect[key]=value
+                effect['delta_'+key]=value-original if value is not None and original is not None else None
+            effects.append(effect)
+    return effects
 
 
 def main(argv=None):
@@ -273,6 +310,8 @@ def main(argv=None):
         rows,cases=collect(result,index,names,args.stage=='cross')
         rows.sort(key=lambda r:(not r['eligible'], -(r['f1'] or 0), r['fp'], r['model'],r['recipe_id']))
         write_csv(target/'research_metrics.csv',rows)
+        if args.stage=='ablation':
+            write_csv(target/'ablation_effects.csv',ablation_effects(rows,index))
         if cases:
             write_csv(target/'cross_cases.csv',cases)
         print(f'{split.upper()} complete: {len(rows)} groups',flush=True)

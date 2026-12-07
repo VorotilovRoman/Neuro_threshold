@@ -672,6 +672,18 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         try:req['versions'][package]=version(package)
         except PackageNotFoundError:pass
     if int(req.get('batch_size',1))<1:raise ValueError('Batch должен быть положительным.')
+    if research:
+        members=req.get('splits',{})
+        if not req.get('reference') or any(members.get(p)!=[research] for p in req['images']):
+            raise ValueError('Исследование: нужен эталон и единственная заданная выборка TRAIN или VAL.')
+        if set(members)!=set(req['images']):
+            raise ValueError('Исследование: посторонние снимки в списке выборок.')
+        for role in ('reference','roi_reference'):
+            ref=req.get(role)
+            if ref and not set(ref.get('items',{}))<=set(req['images']):
+                raise ValueError('Исследование: посторонние снимки в эталоне.')
+        if req.get('input_mode','images')!='images':
+            raise ValueError('Исследование фиксированных рецептов поддерживает готовые снимки/кропы.')
     req['fingerprints']=_fingerprints(req,cancel)
     if research and 'expected_fingerprints' in req:
         expected=req['expected_fingerprints']
@@ -723,14 +735,6 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
         validate_optimization_sources(req,parts,cancel)
         training,validation,testing=(parts[name] for name in ('train','val','test'))
     elif research:
-        if not req.get('reference') or any(members.get(p)!=[research] for p in req['images']):
-            raise ValueError('Исследование: нужен эталон и единственная заданная выборка TRAIN или VAL.')
-        if set(members)!=set(req['images']):
-            raise ValueError('Исследование: посторонние снимки в списке выборок.')
-        for role in ('reference','roi_reference'):
-            ref=req.get(role)
-            if ref and not set(ref.get('items',{}))<=set(req['images']):
-                raise ValueError('Исследование: посторонние снимки в эталоне.')
         validate_optimization_sources(req,{research:req['images']},cancel)
         validation=req['images']
     elif req.get('tune'):
