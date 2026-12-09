@@ -32,3 +32,26 @@ $py = ".\.venv\Scripts\python.exe"
 В каждом split: research_metrics.csv (все модель × рецепт), model_comparison.csv, summary.json, request.json, dataset_manifest.json, отчёт, SQLite и results.csv. Для Cross дополнительно cross_cases.csv (сопоставимые per-image TP/FP/FN и ROI). В корне этапа research_comparison.csv и recipe_plan.json. ROI missed fraction = sum(truth_outside_roi)/sum(defect_pixels), по валидной эталонной области (для пиксельной разметки знаменатель равен sum(pixel_tp+pixel_fn)). В OFAT дополнительно ablation_effects.csv: значения и дельты относительно соответствующего исходного пресета. Никаких карт/масок не сохраняется в исследовательском режиме; компактные числовые результаты, журнал и исходный контракт достаточны для сравнения. Полные журналы исключаются существующим .gitignore BGA_AE_128. Не публикуйте локальные исходники датасета. 
 
 Валидность: текущий TEST уже использовался исследовательски, поэтому здесь не применяется. Для независимой финальной оценки нужен новый набор с группами плат и нормальными снимками. При отсутствии независимых масок шарика размерная стратификация в процентах и ошибка void area не определены. Cross и OFAT не изменяют модели и исходные отчёты Deep.
+
+
+## Factorial — взаимодействие четырёх параметров после OFAT
+
+Режим `--stage factorial` фиксирует исходный L128 Deep preset для обеих моделей и перебирает min_peak_error {0.03, 0.035, 0.04, 0.045}, percentile {87.5, 90, 92.5}, sigma {0.5, 1}, ROI morphology Cross 7×7 {1, 2} итерации. 48 комбинаций + исходный неизменённый L128 контроль = 49 рецептов, 98 групп на split, 39592 TRAIN + 11270 VAL = 50862 оценки. Остальные параметры, веса, разметка, IoU и SHA-256 контракт исходного Deep неизменны. TEST исключён. 
+
+Из корня Neuro_threshold на исходной машине:
+
+```powershell
+$ErrorActionPreference = "Stop"
+$bga = "C:\Users\prodis\PycharmProjects\BGA_AE_128"
+$deep = (Get-ChildItem -LiteralPath $bga -Directory | Where-Object { $_.Name -like "*L32 L128 Deep" }).FullName
+$out = $deep -replace "Deep$", "Cross OFAT"
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pytest tests/test_ae_research.py tests/test_autoencoder_application.py -q
+if ($LASTEXITCODE -ne 0) { throw "Tests FAILED" }
+& $py scripts/ae_research.py --deep "$deep" --output "$out" --stage factorial --plan
+if ($LASTEXITCODE -ne 0) { throw "Plan FAILED" }
+& $py scripts/ae_research.py --deep "$deep" --output "$out" --stage factorial --device cuda:0
+if ($LASTEXITCODE -ne 0) { throw "Factorial FAILED" }
+```
+
+Новая папка factorial не затрагивает cross/ablation. Дополнительные CSV: factorial_effects.csv (48 конфигураций на модель относительно контроля), factorial_interactions.csv (37 парных контрастов на модель, усреднённых по уровням двух оставшихся факторов). Контраст = Y11 − Y10 − Y01 + Y00; при неполной допустимости страт результат пустой, число валидных страт сохранено. Это описательный анализ, не статистический тест значимости. После прогона сравнить контроль с Cross/OFAT и ранее проверенные совпадающие рецепты, отдельно TRAIN и VAL. Не выбирать по TEST. Локальная регрессия нового режима ещё не подтверждена.
