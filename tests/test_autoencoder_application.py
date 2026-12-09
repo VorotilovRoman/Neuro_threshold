@@ -75,6 +75,31 @@ class AEApplicationContracts(unittest.TestCase):
         self.assertEqual(train_result['summary']['status'],'completed')
         self.assertTrue(all(row['split']=='train' for row in train_result['records']))
 
+    def test_report_evidence_opt_in_val_only(self):
+        from utils_new.configuration.autoencoder import application_config
+        from scripts.ae_report_evidence import choose_examples, render_panel
+        paths=self.images[:2]
+        ref=dict(self.reference,items={p:self.reference['items'][p] for p in paths},
+                 members={p:['val'] for p in paths})
+        req=self.request(research_split='val',research_recipes=[application_config(PARAM)])
+        req.update(images=paths,splits={p:['val'] for p in paths},reference=ref,
+                   research_evidence=True,save_level='images')
+        result=self.run_case(req,'report_evidence')
+        self.assertEqual(result['summary']['status'],'completed')
+        records=list(result['records'])
+        self.assertEqual(len(records),2)
+        for row in records:
+            self.assertIn('objects',row['evaluation'])
+            self.assertIn('mask',row)
+            self.assertIn('preview_images',row)
+            self.assertFalse(row['maps'])
+        render_panel(self.root/'report_evidence',self.root/'evidence.png',records[0],result['request'])
+        self.assertTrue((self.root/'evidence.png').is_file())
+        self.assertEqual(choose_examples(records),choose_examples(list(reversed(records))))
+        for split in ('train','test',None):
+            with self.assertRaises(ValueError):
+                self.run_case(dict(req,research_split=split),'forbidden_evidence')
+
     def test_native_single_batch_resume_and_archive(self):
         single=apply_autoencoder(read_index_mask(self.images[0]),self.network,CFG,'cpu',parameters=PARAM)
         result=self.run_case();self.assertEqual(result['summary']['status'],'completed')
