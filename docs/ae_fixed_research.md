@@ -55,3 +55,24 @@ if ($LASTEXITCODE -ne 0) { throw "Factorial FAILED" }
 ```
 
 Новая папка factorial не затрагивает cross/ablation. Дополнительные CSV: factorial_effects.csv (48 конфигураций на модель относительно контроля), factorial_interactions.csv (37 парных контрастов на модель, усреднённых по уровням двух оставшихся факторов). Контраст = Y11 − Y10 − Y01 + Y00; при неполной допустимости страт результат пустой, число валидных страт сохранено. Это описательный анализ, не статистический тест значимости. После прогона сравнить контроль с Cross/OFAT и ранее проверенные совпадающие рецепты, отдельно TRAIN и VAL. Не выбирать по TEST. Локальная регрессия нового режима ещё не подтверждена.
+
+
+## Заключительное воспроизведение для отчёта
+
+Cross/OFAT/Factorial завершены; тесты 49/49. Дополнительный поиск прекращён. Новый скрипт `scripts/ae_report_evidence.py` читает `docs/Итог исследования/frozen_profiles.json` из BGA_AE_128. На исходной машине prodis, из корня Neuro_threshold:
+
+```powershell
+$bga = "C:\Users\prodis\PycharmProjects\BGA_AE_128"
+$deep = (Get-ChildItem -LiteralPath $bga -Directory | Where-Object { $_.Name -like "*L32 L128 Deep" }).FullName
+$profiles = (Get-ChildItem -LiteralPath (Join-Path $bga "docs") -Recurse -File -Filter frozen_profiles.json).FullName
+$out = Join-Path $bga "experiments\report_evidence"
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pytest tests/test_ae_research.py tests/test_autoencoder_application.py -q
+if ($LASTEXITCODE -ne 0) { throw "Tests FAILED" }
+& $py scripts/ae_report_evidence.py --deep "$deep" --profiles "$profiles" --output "$out" --plan
+if ($LASTEXITCODE -ne 0) { throw "Plan FAILED" }
+& $py scripts/ae_report_evidence.py --deep "$deep" --profiles "$profiles" --output "$out" --device cuda:0
+if ($LASTEXITCODE -ne 0) { throw "Evidence FAILED" }
+```
+
+460 фиксированных VAL оценок; сравнение агрегатов с Factorial. Новые CSV по объектам и изображениям, до 12 детерминированных панелей. Режим research_evidence разрешён исключительно VAL; обычный research остаётся компактным. TEST не читается. Новые тесты и реальный экспорт ещё требуют локального подтверждения. Публиковать только компактные файлы и выбранные панели при разрешении на публикацию исходных снимков; не добавлять внутреннюю папку experiments. Независимой оценкой этот replay не является.
