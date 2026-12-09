@@ -128,7 +128,10 @@ def main():
         if len(records)!=115:raise ValueError('Expected 115 records.')
         for r in records:
             case=_case_row(r)
-            cases.append(dict(profile=name,**case))
+            cases.append(dict(profile=name,**{k:case.get(k) for k in (
+                'image','split','status','object_tp','object_fp','object_fn','pixel_tp',
+                'pixel_fp','pixel_fn','pixel_tn','dice','iou','truth_outside_roi',
+                'seconds','inference_seconds')}))
             for item in r['evaluation']['objects']:
                 objects.append(dict(profile=name,image=r['image'],**{
                     k:item.get(k) for k in ('outcome','reference','prediction','iou','area_px','area_percent','bbox')}))
