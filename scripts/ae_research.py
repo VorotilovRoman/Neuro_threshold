@@ -1,8 +1,9 @@
-"""Fixed cross-presets and OFAT experiments using the existing AE evaluation backend."""
+"""Fixed cross-presets, OFAT and factorial experiments using the existing AE evaluation backend."""
 import argparse
 import csv
 from copy import deepcopy
 import hashlib
+from itertools import product, combinations
 import json
 from pathlib import Path
 import sys
@@ -55,6 +56,25 @@ def build_recipes(presets, stage):
         tag = dict(anchor=anchor, factor=factor, value=value)
         row = recipes.setdefault(key, dict(recipe_id=key, parameters=p, tags=[]))
         row['tags'].append(tag)
+
+    if stage == 'factorial':
+        # Freeze the L128 anchor and vary only the four registered factors.
+        anchor = 'L128'
+        base = normalized_recipe(presets[anchor])
+        if base['threshold_mode'] != 'percentile':
+            raise ValueError('Factorial requires the percentile L128 anchor.')
+        add(anchor, 'baseline', anchor, {})
+        for peak, percentile, sigma, iterations in product(
+                (.03, .035, .04, .045), (87.5, 90, 92.5), (.5, 1.), (1, 2)):
+            value = dict(min_peak_error=peak, percentile=percentile,
+                         sigma=sigma, roi_iterations=iterations)
+            changes = dict(min_peak_error=peak, percentile=percentile, sigma=sigma,
+                           roi_morphology=[dict(operation='erode', kernel_px=7,
+                                                shape='Cross', iterations=iterations)])
+            add(anchor, 'factorial', value, changes)
+        if len(recipes) != 49:
+            raise ValueError('Expected 48 factorial recipes and one distinct control.')
+        return list(recipes.values())
 
     for anchor in ('L32', 'L128'):
         add(anchor, 'baseline', anchor, {})
@@ -261,11 +281,63 @@ def ablation_effects(rows, recipe_index):
     return effects
 
 
+def factorial_interactions(rows, recipe_index):
+    """Pairwise difference-in-differences, averaged over the other two factors.
+
+    Contrasts are descriptive on the observed split; no significance claims.
+    Missing/ineligible cells invalidate the affected contrast, never become zeros.
+    """
+    factors = ('min_peak_error', 'percentile', 'sigma', 'roi_iterations')
+    metrics = ('f1', 'f2', 'precision', 'recall', 'dice', 'fp_per_image')
+    by_group = {}
+    for row in rows:
+        for tag in recipe_index[row['recipe_id']]['tags']:
+            if tag['factor'] == 'factorial':
+                key = tuple(tag['value'][f] for f in factors)
+                group = by_group.setdefault((row['model'], row['split']), {})
+                if key in group:
+                    raise ValueError('Duplicate factorial cell.')
+                group[key] = row
+    output = []
+    for (model, split), cells in sorted(by_group.items()):
+        levels = [sorted({k[i] for k in cells}) for i in range(4)]
+        if tuple(map(len, levels)) != (4, 3, 2, 2) or len(cells) != 48:
+            raise ValueError('Incomplete factorial matrix.')
+        for i, j in combinations(range(4), 2):
+            other = [k for k in range(4) if k not in (i, j)]
+            for a0, a1 in combinations(levels[i], 2):
+                for b0, b1 in combinations(levels[j], 2):
+                    strata = []
+                    for fixed in product(*(levels[k] for k in other)):
+                        keys = []
+                        for a, b in ((a0, b0), (a1, b0), (a0, b1), (a1, b1)):
+                            key = [None]*4
+                            key[i], key[j] = a, b
+                            for k, v in zip(other, fixed):
+                                key[k] = v
+                            keys.append(tuple(key))
+                        strata.append([cells[k] for k in keys])
+                    effect = dict(model=model, split=split, factor_a=factors[i],
+                                  a_low=a0, a_high=a1, factor_b=factors[j],
+                                  b_low=b0, b_high=b1, strata=len(strata))
+                    for metric in metrics:
+                        values = []
+                        for rr in strata:
+                            if all(r['eligible'] and r[metric] is not None for r in rr):
+                                x00, x10, x01, x11 = (r[metric] for r in rr)
+                                values.append(x11-x10-x01+x00)
+                        effect[metric+'_valid_strata'] = len(values)
+                        effect['interaction_'+metric] = (
+                            sum(values)/len(values) if len(values)==len(strata) else None)
+                    output.append(effect)
+    return output
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deep', required=True, type=Path, help='Folder with Deep request.json and summary.json')
     parser.add_argument('--output', required=True, type=Path, help='New result root (stage/split subfolders)')
-    parser.add_argument('--stage', choices=('cross','ablation'), required=True)
+    parser.add_argument('--stage', choices=('cross','ablation','factorial'), required=True)
     parser.add_argument('--split', choices=('train','val','both'), default='both')
     parser.add_argument('--device', default=None, help='Override frozen device, e.g. cuda:0 or cpu')
     parser.add_argument('--plan', action='store_true', help='Inspect recipe count without reading dataset or running CUDA')
@@ -312,6 +384,9 @@ def main(argv=None):
         write_csv(target/'research_metrics.csv',rows)
         if args.stage=='ablation':
             write_csv(target/'ablation_effects.csv',ablation_effects(rows,index))
+        if args.stage=='factorial':
+            write_csv(target/'factorial_effects.csv',ablation_effects(rows,index))
+            write_csv(target/'factorial_interactions.csv',factorial_interactions(rows,index))
         if cases:
             write_csv(target/'cross_cases.csv',cases)
         print(f'{split.upper()} complete: {len(rows)} groups',flush=True)
