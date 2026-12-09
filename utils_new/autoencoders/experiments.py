@@ -645,6 +645,9 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
     optimize=bool(req.get('optimize'))
     replay=bool(req.get('replay_pipeline'))
     research=req.get('research_split')
+    report_evidence=bool(req.get('research_evidence'))
+    if report_evidence and research != 'val':
+        raise ValueError('Report evidence requires fixed VAL research.')
     if research is not None:
         if research not in ('train','val') or optimize or replay or req.get('tune'):
             raise ValueError('Фиксированное исследование допускает только TRAIN или VAL без автоподбора.')
@@ -964,13 +967,13 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                             def artifacts():
                                 for cache_path in values:
                                     check();yield analyzed(cache_path,parameters)
-                            if not research and (not optimize or split not in ('train','val')):annotations=application_annotations(combined,parameters)
+                            if report_evidence or not research and (not optimize or split not in ('train','val')):annotations=application_annotations(combined,parameters)
                             score=max(scores,default=0);verdict=any(verdicts)
                             row.update(score=score,verdict=verdict,objects=len(annotations),crop_count=len(values),no_objects=not values,
                                        evaluation=evaluate_anomaly(combined,truth,verdict,score,float(req.get('iou',.5)),parameters['connectivity'],
                                                                    extra_iou=bool(research) or (optimize or replay) and split in ('test','test_fixed'),roi=region if optimize or replay or research else None,
                                                                    ball_mask=roi['mask'] if (optimize or replay or research) and roi and roi['pixel'] else None,
-                                                                   objects=(optimize or replay) and split in ('test','test_fixed')),
+                                                                   objects=report_evidence or (optimize or replay) and split in ('test','test_fixed')),
                                        batch_used=batch,calibration=loaded.calibration)
                             if optimize and phase=='broad' and split=='train' and thresholds and parameters['threshold_mode'] in ('mad','percentile'):
                                 row['train_threshold']=float(np.median(thresholds))
@@ -983,7 +986,7 @@ def run_experiment(request,directory,*,cancel=None,progress=lambda *_:None,on_re
                         except Exception as error:row.update(status='error',error=str(error))
                         row['seconds']=time.monotonic()-post_started
                         row['inference_seconds']=0. if failure else inference_seconds
-                        compact=bool(research) or optimize and split in ('train','val')
+                        compact=bool(research) and not report_evidence or optimize and split in ('train','val')
                         remember(row,None if compact else combined,annotations,
                                  artifacts() if not compact and callable(artifacts) and row['status']=='ok' else (),native)
                         if row['status'] in ('ok','rejected'):done_ids.add(identity)
