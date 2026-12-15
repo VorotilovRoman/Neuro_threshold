@@ -249,7 +249,73 @@ with TemporaryDirectory() as tmp:
     assert file_stat_signature(path) == stamp
 """
         result = run_process([sys.executable, '-c', code], cwd=ROOT,
+                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_editor_applies_only_confirmed_rows_and_marks_dirty(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code = r"""
+import time
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt5.QtTest import QTest
+from tabs.layout_dataset import Labeler, _annotation_signature
+from utils_new.import_export.images import write_image
+from test_refine_bga_polygons import example
+from utils_new.annotations.bga_refinement import refine_annotations
+app = QApplication([])
+owner = Labeler()
+with TemporaryDirectory() as tmp:
+    image, _, old = example()
+    path = Path(tmp)/'ball.png'
+    write_image(path, image)
+    rows = [('detect', 2, .05,.05,.05,.05),
+            ('segment', 7, (old/[180,160]).ravel().tolist())]
+    owner._load_images([str(path)])
+    deadline = time.monotonic() + 10
+    while not owner._current_frame_ready() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert owner._current_frame_ready()
+    owner._append_annotations(deepcopy(rows), 'test annotations')
+    assert owner.btn_refine_polygons.isEnabled()
+    proposal = refine_annotations(image, rows, [1])[0]['replacement']
+    assert proposal is not None
+    owner._annotation_baselines[str(path)] = _annotation_signature(rows)
+    assert not owner.dirty_annotation_indices()
+    before = deepcopy(owner.current_annotations)
+    with patch('ui.polygon_refinement.PolygonRefinementDialog') as dlg:
+        dlg.return_value.exec_.return_value = QDialog.Rejected
+        dlg.return_value.replacements = {1: proposal}
+        owner.refine_polygons(1)
+        assert owner.current_annotations == before and not owner.dirty_annotation_indices()
+        dlg.return_value.exec_.return_value = QDialog.Accepted
+        owner.refine_polygons(1)
+        assert owner.current_annotations == [rows[0], proposal]
+        assert owner.all_annotations[0] == owner.current_annotations
+        assert owner.dirty_annotation_indices() == [0]
+        assert not path.with_suffix('.txt').exists()
+        # A changed annotation snapshot while the modal is running invalidates its proposal.
+        def stale():
+            owner.current_annotations[0] = ('detect', 2, .2,.2,.05,.05)
+            return QDialog.Accepted
+        dlg.return_value.exec_.side_effect = stale
+        dlg.return_value.replacements = {1: rows[1]}
+        owner.refine_polygons(1)
+        assert owner.current_annotations[1] == proposal
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
+        owner.close()
+    app.processEvents()
+"""
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
+            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+            capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
