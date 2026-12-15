@@ -40,6 +40,7 @@ from ui.annotation_review_view import DatasetReviewGraphicsView
 from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 from ui.morphology_ui import MorphologyWidget
+from ui.workspace_ui import compact_parameters
 
 
 def setup_yolo_ae_vae_ui(parent):
@@ -190,33 +191,27 @@ def setup_yolo_ae_vae_ui(parent):
     yolo_layout.addLayout(model_row)
 
     # --- Параметры инференса YOLO ---
-    yolo_params = QGridLayout()
-    yolo_params.addWidget(QLabel("conf:"), 0, 0)
     parent.conf_spin = QDoubleSpinBox()
     parent.conf_spin.setRange(0.0, 1.0)
     parent.conf_spin.setSingleStep(0.05)
     parent.conf_spin.setDecimals(2)
     parent.conf_spin.setValue(0.75)
-    yolo_params.addWidget(parent.conf_spin, 0, 1)
 
-    yolo_params.addWidget(QLabel("iou:"), 1, 0)
     parent.iou_spin = QDoubleSpinBox()
     parent.iou_spin.setRange(0.0, 1.0)
     parent.iou_spin.setSingleStep(0.05)
     parent.iou_spin.setDecimals(2)
     parent.iou_spin.setValue(0.45)
-    yolo_params.addWidget(parent.iou_spin, 1, 1)
 
-    yolo_params.addWidget(QLabel("imgsz:"), 2, 0)
     parent.imgsz_spin = QSpinBox()
     parent.imgsz_spin.setRange(64, 4096)
     parent.imgsz_spin.setSingleStep(32)
     parent.imgsz_spin.setValue(640)
-    yolo_params.addWidget(parent.imgsz_spin, 2, 1)
 
     parent.device_combo = QComboBox()
     parent.device_combo.addItems(["auto", "cpu", "0", "mps"])
-    yolo_layout.addLayout(yolo_params)
+    yolo_layout.addLayout(compact_parameters(('Conf:', parent.conf_spin), ('IoU:', parent.iou_spin),
+                                             ('imgsz:', parent.imgsz_spin)))
 
     parent.chk_show_boxes = QCheckBox("Показывать боксы YOLO на исходном снимке")
     parent.chk_show_boxes.setChecked(True)
@@ -306,14 +301,10 @@ def setup_yolo_ae_vae_ui(parent):
     parent.objects_list.setMinimumHeight(120)
     controls_layout.addWidget(parent.objects_list)
 
-    pad_row = QGridLayout()
-    pad_row.addWidget(QLabel("Отступ (px):"), 0, 0)
     parent.crop_padding_spin = QSpinBox()
     parent.crop_padding_spin.setRange(-500, 500)
     parent.crop_padding_spin.setValue(0)
-    pad_row.addWidget(parent.crop_padding_spin, 0, 1)
 
-    pad_row.addWidget(QLabel("Смещ. X:"), 1, 0)
     parent.crop_offset_x_spin = QSpinBox()
     parent.crop_offset_x_spin.setRange(-2000, 2000)
     parent.crop_offset_x_spin.setValue(0)
@@ -321,9 +312,7 @@ def setup_yolo_ae_vae_ui(parent):
         "Смещение области обрезки по горизонтали в пикселях.\n"
         "Может быть отрицательным (влево) или положительным (вправо)."
     )
-    pad_row.addWidget(parent.crop_offset_x_spin, 1, 1)
 
-    pad_row.addWidget(QLabel("Смещ. Y:"), 2, 0)
     parent.crop_offset_y_spin = QSpinBox()
     parent.crop_offset_y_spin.setRange(-2000, 2000)
     parent.crop_offset_y_spin.setValue(0)
@@ -331,10 +320,8 @@ def setup_yolo_ae_vae_ui(parent):
         "Смещение области обрезки по вертикали в пикселях.\n"
         "Может быть отрицательным (вверх) или положительным (вниз)."
     )
-    pad_row.addWidget(parent.crop_offset_y_spin, 2, 1)
 
     # NEW: точный доворот кадра вокруг его центра
-    pad_row.addWidget(QLabel("Поворот (°):"), 3, 0)
     parent.crop_rotation_spin = QDoubleSpinBox()
     parent.crop_rotation_spin.setRange(-90.0, 90.0)
     parent.crop_rotation_spin.setSingleStep(1.0)
@@ -345,14 +332,14 @@ def setup_yolo_ae_vae_ui(parent):
         "Диапазон: -90°..+90°. Положительное значение — по часовой\n"
         "стрелке, отрицательное — против часовой."
     )
-    pad_row.addWidget(parent.crop_rotation_spin, 3, 1)
 
     # NEW: сброс отступа и смещений
     parent.btn_reset_offsets = QPushButton("Сбросить смещения")
     parent.btn_reset_offsets.setToolTip("Обнулить отступ и смещения по X и Y.")
-    pad_row.addWidget(parent.btn_reset_offsets, 4, 0, 1, 2)
-
-    controls_layout.addLayout(pad_row)
+    controls_layout.addLayout(compact_parameters(('Отступ:', parent.crop_padding_spin),
+        ('Поворот:', parent.crop_rotation_spin), ('Смещ. X:', parent.crop_offset_x_spin),
+        ('Смещ. Y:', parent.crop_offset_y_spin)))
+    controls_layout.addWidget(parent.btn_reset_offsets)
 
     # --- Авто-действия ---
     parent.chk_auto_crop = QCheckBox("Авто-обрезка по объекту")
