@@ -394,9 +394,12 @@ python tests/run_tests.py common --target test_refine_bga_polygons --target test
 `HistogramRefinementTests` в `test_refine_bga_polygons.py`: выключенная
 обработка сохраняет исходный uint16-массив, включённые log/auto/invert
 соответствуют общей LUT-политике без resize, preview и batch получают
-одинаковые пиксели, исходник не мутирует. GUI проверяет выключенную
-галочку при открытии, независимый снимок настроек, сброс ручных разрешений
-и передачу рецепта в режим датасета.
+одинаковые пиксели, исходник не мутирует. GUI проверяет исходный режим по умолчанию, три варианта выбора,
+независимый снимок настроек, сброс ручных разрешений и передачу рецепта
+в режим датасета. `CombinedRefinementTests` проверяет выбор победителя
+из разных источников, существенное расхождение кандидатов (review),
+совместное перекрытие смешанных результатов, parity preview/batch и
+отсутствие второго прохода без активного постпроцессинга.
 
 ```powershell
 python tests/run_tests.py common --target test_refine_bga_polygons --target test_auto_label_integration --target test_histogram_display
