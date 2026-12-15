@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import numpy as np
 from PyQt5.QtCore import QPointF, Qt
-from PyQt5.QtGui import QPolygonF
+from PyQt5.QtGui import QColor, QPolygonF
 
 from utils_new.annotations.model import ImageSize
 from utils_new.annotations.primitives import TOOLS, primitive_to_annotations
@@ -18,11 +18,17 @@ class PrimitiveDrawingMixin:
         self._primitive_cursor = None
         self._primitive_source_size = None
         self._primitive_tracking = None
+        self._primitive_preview_key = None
+        self._primitive_preview_geometry = ()
+        self._primitive_preview_error = False
         self._primitive_options = dict(width=5.0, sides=5, cap="round", join="round", error=0.25)
 
     def cancel_primitive(self):
         self._primitive_points = []
         self._primitive_cursor = None
+        self._primitive_preview_key = None
+        self._primitive_preview_geometry = ()
+        self._primitive_preview_error = False
         self.viewport().update()
 
     def _primitive_tool_changed(self, tool):
@@ -60,7 +66,8 @@ class PrimitiveDrawingMixin:
         return self._primitive_source_size or ImageSize(self.img_width, self.img_height)
 
     def _primitive_point(self, event, *, constrain=False):
-        if self.img_width <= 0 or self.img_height <= 0:
+        if (self.img_width <= 0 or self.img_height <= 0 or
+                self._current_pixmap is None or self._current_pixmap.isNull()):
             return None
         p = self.mapToScene(event.pos())
         size = self._primitive_size()
@@ -97,9 +104,20 @@ class PrimitiveDrawingMixin:
         self.viewport().update()
 
     def _primitive_move(self, event):
-        if self._primitive_points:
-            self._primitive_cursor = self._primitive_point(event, constrain=True)
+        point = self._primitive_point(event, constrain=True)
+        if point is None:
+            self.cursor_scene_pos = None
             self.viewport().update()
+            return
+        size = self._primitive_size()
+        if 0 <= point[0] <= size.width and 0 <= point[1] <= size.height:
+            self.cursor_scene_pos = (point[0] * self.img_width / size.width,
+                                     point[1] * self.img_height / size.height)
+        else:
+            self.cursor_scene_pos = None
+        if self._primitive_points:
+            self._primitive_cursor = point
+        self.viewport().update()
 
     def _primitive_release(self, event):
         if self._primitive_points and self.current_tool not in ("triangle", "polyline"):
@@ -108,6 +126,22 @@ class PrimitiveDrawingMixin:
                 self._primitive_finish([self._primitive_points[0], p])
             else:
                 self.cancel_primitive()
+
+    def _primitive_double_click(self, event):
+        # Qt delivers the double-click event instead of the second press.
+        # Include the actual endpoint even if the first click was not recorded.
+        if self.current_tool != 'polyline':
+            return
+        point = self._primitive_point(event)
+        if point is None or not self._primitive_points:
+            return
+        size = self._primitive_size()
+        if not (0 <= point[0] <= size.width and 0 <= point[1] <= size.height):
+            return
+        if point != self._primitive_points[-1]:
+            self._primitive_points.append(point)
+        if len(self._primitive_points) >= 2:
+            self._primitive_finish(self._primitive_points)
 
     def _primitive_finish(self, points):
         try:
@@ -158,11 +192,33 @@ class PrimitiveDrawingMixin:
         if self._primitive_cursor is not None and self._primitive_cursor != points[-1]:
             points.append(self._primitive_cursor)
         scale = np.array([self.img_width / size.width, self.img_height / size.height])
+        # Repaints from other overlays must not repeatedly invoke GEOS.
+        key = (self.current_tool, tuple(points), size, tuple(sorted(self._primitive_options.items())))
+        if key != self._primitive_preview_key:
+            minimum = 3 if self.current_tool == 'triangle' else 2
+            self._primitive_preview_error = False
+            try:
+                self._primitive_preview_geometry = (tuple(primitive_to_annotations(
+                    self.current_tool, points, size, **self._primitive_options))
+                    if len(points) >= minimum else ())
+                self._primitive_preview_error = len(points) >= minimum and not self._primitive_preview_geometry
+            except (ValueError, ArithmeticError):
+                self._primitive_preview_geometry = ()
+                self._primitive_preview_error = True
+            self._primitive_preview_key = key
+        annotations = self._primitive_preview_geometry
+        painter.save()
         try:
-            annotations = primitive_to_annotations(self.current_tool, points, size,
-                                                   **self._primitive_options)
-        except (ValueError, ArithmeticError):
-            annotations = []
+            if self._primitive_preview_error:
+                pen = painter.pen()
+                pen.setColor(QColor(230, 75, 75))
+                pen.setStyle(Qt.DashLine)
+                painter.setPen(pen)
+            self._paint_primitive_geometry(painter, annotations, points, scale)
+        finally:
+            painter.restore()
+
+    def _paint_primitive_geometry(self, painter, annotations, points, scale):
         if annotations:
             for a in annotations:
                 painter.drawPolygon(QPolygonF([QPointF(float(x), float(y))

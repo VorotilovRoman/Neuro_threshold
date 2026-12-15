@@ -175,3 +175,21 @@ class PrimitiveTests(unittest.TestCase):
                 preview = render_annotations(image, [a], lambda cls: (0, 255, 0))
                 self.assertGreater(int(preview.max()), 0)
                 self.assertFalse(image.any())
+
+
+    def test_flat_line_has_no_arc_budget_requirement(self):
+        points = line_to_polygon((0, 0), (100000, 0), 100000,
+                                 cap='flat', join='round', error=.01)
+        self.assertEqual(len(points), 4)
+        self.assertAlmostEqual(polygon_area(points), 1e10)
+
+    def test_clip_keeps_tiny_disconnected_fragment(self):
+        # Both endpoints and the joining path are outside the top edge.
+        # The thick line enters the frame in two separated components.
+        size = ImageSize(100, 100)
+        result = primitive_to_annotations('polyline', [(10, 10), (10, -10),
+                    (80, -10), (80, -.9)], size, width=2, cap='square', join='bevel')
+        self.assertEqual(len(result), 2)
+        areas = sorted(polygon_area(a.points_px) for a in result)
+        self.assertLess(areas[0], 1.0)
+        self.assertGreater(areas[1], 10.0)

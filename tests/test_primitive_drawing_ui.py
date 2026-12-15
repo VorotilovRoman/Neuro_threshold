@@ -61,6 +61,18 @@ click(60, 15)
 QTest.keyClick(view, Qt.Key_Backspace)
 QTest.keyClick(view, Qt.Key_Return)
 assert len(out) == 6, out
+# A double-click event must contribute its position to the finished polyline.
+click(20, 15)
+QTest.mouseDClick(target, Qt.LeftButton, Qt.NoModifier, pos(65, 15))
+assert len(out) == 7, out
+assert np.ptp(np.asarray(out[-1]).reshape(-1,2)[:,0]) > .4
+# A selected object cannot hijack the explicit primitive tool.
+view.set_annotations([('segment', 0, [.1,.1,.9,.1,.9,.9,.1,.9])], 100, 50)
+view.set_selected_index(0)
+view.set_drawing_tool('circle')
+drag(35, 20, 40, 25)
+assert len(out) == 8, out
+view.set_drawing_tool('polyline')
 click(20, 15)
 view.set_prompt_tool("box")
 assert not view._primitive_points

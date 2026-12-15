@@ -89,8 +89,11 @@ def polyline_to_polygon(points, width, *, cap="round", join="round",
     line = LineString(p)
     if line.length <= 1e-10:
         raise GeometryError("Line must have positive length")
-    n = _arc_count(width / 2, error, 16, max_vertices)
-    poly = line.buffer(width / 2, resolution=n // 4,
+    # Flat/square caps and bevel/mitre joins do not need a circular
+    # approximation. A straight line has no join at all.
+    rounded = cap == 'round' or (len(p) > 2 and join == 'round')
+    n = _arc_count(width / 2, error, 16, max_vertices) if rounded else 4
+    poly = line.buffer(width / 2, quad_segs=n // 4,
                        cap_style=caps[cap], join_style=joins[join])
     if poly.geom_type != "Polygon" or not poly.is_valid or poly.is_empty:
         raise GeometryError("Line does not produce a valid single polygon")
@@ -132,5 +135,11 @@ def primitive_to_annotations(tool, points, size: ImageSize, *, class_id=0,
     else:
         vertices = polyline_to_polygon(p, width, cap=cap, join=join, error=error)
     annotation = Annotation("segment", class_id, vertices)
-    return clip_annotation(annotation, (0, 0, size.width, size.height),
-                           min_area=min_area, multi_policy="all", hole_policy="error")
+    # Avoid silently dropping a small disconnected fragment when the rest
+    # of the figure is large. Apply the minimum to the total visible area.
+    min_area = _positive(min_area)
+    parts = clip_annotation(annotation, (0, 0, size.width, size.height),
+                            min_area=1e-9, multi_policy="all", hole_policy="error")
+    if sum(Polygon(a.points_px).area for a in parts) < min_area:
+        return []
+    return parts

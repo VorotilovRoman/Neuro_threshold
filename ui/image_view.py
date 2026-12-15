@@ -558,6 +558,8 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
 
     def set_pixmap(self, pixmap, preserve_view=True):
         if pixmap is None or pixmap.isNull():
+            self.cancel_primitive()
+            self._primitive_source_size = None
             self._source_image_provider = None
             self.pixmap_item.setPixmap(pixmap if pixmap is not None else QPixmap())
             self.pixmap_item.setTransform(QTransform())
@@ -1106,8 +1108,9 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
             event.accept()
             return
 
-        # A pending multi-click primitive must not accidentally enter edit mode.
-        if self._primitive_active() and self._primitive_points:
+        # Primitive creation is explicit, even over a selected object.
+        # Ctrl+click above remains the deliberate edit gesture.
+        if self._primitive_active():
             self._primitive_press(event)
             event.accept()
             return
@@ -1213,7 +1216,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
 
     def mouseMoveEvent(self, event):
         try:
-            if self._primitive_active() and self._primitive_points:
+            if self._primitive_active():
                 self._primitive_move(event)
                 event.accept()
                 return
@@ -1614,8 +1617,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton and self._primitive_active():
-            if self.current_tool == 'polyline' and len(self._primitive_points) >= 2:
-                self._primitive_finish(self._primitive_points)
+            self._primitive_double_click(event)
             event.accept()
             return
         # Обрабатываем только ЛКМ.
