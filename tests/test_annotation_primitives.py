@@ -295,3 +295,55 @@ class PrimitiveTests(unittest.TestCase):
                        side_effect=ValueError('precision budget')):
                 self.assertFalse(save_annotations([('segment',0,[.1,.1,.8,.1,.4,.8])],path,100,100))
             self.assertEqual(path.read_text(),'previous')
+
+    def test_legacy_rectangular_segment_mask_contract(self):
+        from utils_new.annotations.model import Annotation
+        from utils_new.annotations.masks import annotation_binary_mask
+        size = ImageSize(100, 80)
+        corners = [(10, 20), (50, 20), (50, 21), (10, 21)]
+        redundant = [(10, 20), (30, 20), (50, 20), (50, 21), (10, 21)]
+        expected = np.zeros((80, 100), dtype=np.uint8)
+        expected[20:21, 10:50] = 1
+        for kind, points in [('detect', corners), ('obb', corners),
+                             ('segment', corners), ('segment', redundant)]:
+            with self.subTest(kind=kind, vertices=len(points)):
+                np.testing.assert_array_equal(
+                    annotation_binary_mask(Annotation(kind, 0, points), size), expected)
+
+    def test_legacy_nonrectangular_segment_mask_unchanged(self):
+        import cv2
+        from utils_new.annotations.model import Annotation
+        from utils_new.annotations.masks import annotation_binary_mask
+        size = ImageSize(100, 80)
+        for points in ([(10, 10), (50, 20), (30, 50)],
+                       [(10, 10), (50, 10), (50, 20), (20, 20), (20, 50), (10, 50)],
+                       [(20, 10), (50, 20), (40, 50), (10, 40)]):
+            with self.subTest(points=points):
+                expected = np.zeros((80, 100), dtype=np.uint8)
+                cv2.fillPoly(expected, [np.asarray(points, dtype=np.int32)], 1)
+                ann = Annotation('segment', 0, points)
+                np.testing.assert_array_equal(annotation_binary_mask(ann, size), expected)
+
+    def test_mixed_legacy_labels_save_and_reload_both_obb_formats(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from utils_new.import_export.yolo_labels import save_annotations, read_yolo_labels
+        from utils_new.annotations.adapters import from_legacy
+        size = ImageSize(100, 100)
+        rows = [('detect', 0, .5, .5, .2, .3),
+                ('obb', 1, [.2,.1,.5,.2,.4,.5,.1,.4]),
+                ('segment', 2, [.1,.1,.8,.1,.4,.8])]
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / 'labels.txt'
+            for xywhr in (False, True):
+                with self.subTest(xywhr=xywhr):
+                    self.assertTrue(save_annotations(rows, path, size.width, size.height,
+                                                     obb_as_xywhr=xywhr))
+                    actual = read_yolo_labels(path, size, strict=True)
+                    self.assertEqual([(a.kind, a.class_id) for a in actual],
+                                     [(r[0], r[1]) for r in rows])
+                    for row, ann in zip(rows, actual):
+                        wanted = from_legacy(row, size)
+                        from shapely.geometry import Polygon
+                        self.assertLess(Polygon(ann.points_px).symmetric_difference(
+                            Polygon(wanted.points_px)).area, .1)
