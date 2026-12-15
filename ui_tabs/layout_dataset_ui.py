@@ -159,8 +159,17 @@ def setup_layout_dataset_ui(parent):
     top_layout.addWidget(parent.primitive_width, 5, 0)
     top_layout.addWidget(parent.primitive_cap, 5, 1)
     top_layout.addWidget(parent.primitive_join, 6, 0, 1, 2)
+    parent.primitive_error = QDoubleSpinBox()
+    parent.primitive_error.setRange(0.01, 5.0)
+    parent.primitive_error.setDecimals(2)
+    parent.primitive_error.setSingleStep(0.05)
+    parent.primitive_error.setValue(0.25)
+    parent.primitive_error.setPrefix('Точность: ')
+    parent.primitive_error.setSuffix(' px')
+    parent.primitive_error.setToolTip('Допустимое отклонение дуги от идеальной геометрии в исходных пикселях.')
+    top_layout.addWidget(parent.primitive_error, 7, 0, 1, 2)
     for widget in (parent.primitive_sides, parent.primitive_width,
-                   parent.primitive_cap, parent.primitive_join):
+                   parent.primitive_cap, parent.primitive_join, parent.primitive_error):
         widget.hide()
 
     # ============================================================

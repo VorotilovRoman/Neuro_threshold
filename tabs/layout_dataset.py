@@ -194,11 +194,17 @@ class Labeler(QMainWindow):
 
         # --- Инструменты рисования ---
         self.tool_group.buttonClicked.connect(self.on_tool_selected)
+        self._restore_primitive_options()
         self.primitive_combo.currentIndexChanged.connect(self._primitive_tool_changed)
         self.primitive_sides.valueChanged.connect(self._apply_primitive_options)
         self.primitive_width.valueChanged.connect(self._apply_primitive_options)
         self.primitive_cap.currentIndexChanged.connect(self._apply_primitive_options)
         self.primitive_join.currentIndexChanged.connect(self._apply_primitive_options)
+        self.primitive_error.valueChanged.connect(self._apply_primitive_options)
+        for combo in (self.primitive_combo, self.primitive_cap, self.primitive_join):
+            combo.activated.connect(self._save_primitive_options)
+        for spin in (self.primitive_sides, self.primitive_width, self.primitive_error):
+            spin.editingFinished.connect(self._save_primitive_options)
         self._apply_primitive_options()
 
         # --- Формат сохранения OBB ---
@@ -309,15 +315,36 @@ class Labeler(QMainWindow):
             b.setChecked(False)
         self.tool_group.setExclusive(True)
 
+    def _restore_primitive_options(self):
+        from utils_new.configuration.settings_store import validate_primitive_settings
+        values = validate_primitive_settings(settings.current.get('annotation_primitives', {}))
+        for combo, key in ((self.primitive_combo, 'tool'), (self.primitive_cap, 'cap'),
+                           (self.primitive_join, 'join')):
+            combo.setCurrentIndex(combo.findData(values[key]))
+        self.primitive_sides.setValue(values['sides'])
+        self.primitive_width.setValue(values['width'])
+        self.primitive_error.setValue(values['error'])
+
+    def _save_primitive_options(self, *_):
+        values = dict(tool=self.primitive_combo.currentData(), sides=self.primitive_sides.value(),
+                      width=self.primitive_width.value(), cap=self.primitive_cap.currentData(),
+                      join=self.primitive_join.currentData(), error=self.primitive_error.value())
+        if values == settings.current.get('annotation_primitives'):
+            return
+        if not settings.save({**settings.current, 'annotation_primitives': values}):
+            self.log('Не удалось сохранить параметры геометрических инструментов.')
+
     def _apply_primitive_options(self, *_):
         tool = self.primitive_combo.currentData()
         self.primitive_sides.setVisible(tool == "regular_polygon")
         self.primitive_width.setVisible(tool in ("line", "polyline"))
         self.primitive_cap.setVisible(tool in ("line", "polyline"))
         self.primitive_join.setVisible(tool == "polyline")
+        self.primitive_error.setVisible(tool in ('circle', 'ellipse', 'line', 'polyline'))
         self.image_view.set_primitive_options(
             sides=self.primitive_sides.value(), width=self.primitive_width.value(),
             cap=self.primitive_cap.currentData(), join=self.primitive_join.currentData(),
+            error=self.primitive_error.value(),
         )
 
     def _primitive_tool_changed(self, *_):
@@ -744,7 +771,6 @@ class Labeler(QMainWindow):
         self.img_h, self.img_w = img.shape[:2]
         source_w, source_h = item.get("source_size", (self.img_w, self.img_h))
         self.image_view.set_primitive_source_size(source_w, source_h)
-        self.primitive_width.setMaximum(max(source_w, source_h))
 
         self.update_histogram(gray, img)
 

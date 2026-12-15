@@ -69,7 +69,7 @@ def _tile_geometry(boxes, ignored, areas, crop, ratio):
     return lower,upper,intersection,visible,retained,ignored_lower,ignored_upper,ignored_visible
 
 
-def _preview_crops(crops, boxes, ignored, areas, ratio, protect, count, seed):
+def _preview_crops(crops, boxes, ignored, areas, ratio, protect, count, seed, *, segment_status=None):
     """Bound the geometry work and show different outcomes when available."""
     import random
     coordinates=np.asarray(crops)
@@ -82,10 +82,14 @@ def _preview_crops(crops, boxes, ignored, areas, ratio, protect, count, seed):
     indices=list(dict.fromkeys(indices))
     groups={}
     for index in indices:
-        _,_,_,visible,retained,_,_,excluded=_tile_geometry(boxes,ignored,areas,crops[index],ratio)
-        status=('excluded' if protect and (np.any(visible & ~retained) or np.any(excluded)) else
-                'unsafe' if np.any(visible & ~retained) or np.any(excluded) else
-                'object' if np.any(retained) else 'background')
+        if segment_status is None:
+            _,_,_,visible,retained,_,_,excluded=_tile_geometry(boxes,ignored,areas,crops[index],ratio)
+            partial = bool(np.any(visible & ~retained) or np.any(excluded))
+            positive = bool(np.any(retained))
+        else:
+            kept, _, dropped, ignored_count = segment_status(crops[index])
+            partial, positive = bool(dropped or ignored_count), bool(kept)
+        status = 'excluded' if protect and partial else 'unsafe' if partial else 'object' if positive else 'background'
         groups.setdefault(status,[]).append(index)
     chosen=[]
     for status in ('object','excluded','background','unsafe'):
@@ -130,6 +134,9 @@ def _segment_parts(shape, crop):
     from shapely.geometry import box
     from shapely.affinity import translate
     result = []
+    x0, y0, x1, y1 = shape.bounds
+    if x1 <= crop[0] or y1 <= crop[1] or x0 >= crop[2] or y0 >= crop[3]:
+        return []
     cut = shape.intersection(box(*crop))
     def add(geom):
         if geom.geom_type == 'Polygon' and geom.area > 1e-9:
@@ -170,7 +177,7 @@ def _segment_tile(shapes, records, ignored_shapes, crop, ratio):
 def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap=.2,
                   min_area_ratio=.3, *, cancel=None, progress=None,
                   exclude_partial=True, channels=3, log=print, preview_limit=0, seed=42, annotation_format="bbox"):
-    """Slice labelled BBoxes using SAHI's grid and float64 intersections.
+    """Slice labelled BBoxes or polygons using SAHI's grid and float64 intersections.
 
     A rejected object fragment is still visible in the pixels. By default drop
     the entire affected tile, including otherwise positive tiles, rather than
@@ -270,7 +277,9 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
         crops = slice_bboxes(height, width, int(slice_size), overlap)
         if preview_limit:
             count=math.ceil((preview_limit-len(result['images']))/(len(images)-index))
-            crops=_preview_crops(crops,boxes,ignored,areas,min_area_ratio,exclude_partial,count,seed+index)
+            segment_status = (lambda crop: _segment_tile(shapes, source_anns, ignored_shapes, crop, min_area_ratio)) if segment_mode else None
+            crops=_preview_crops(crops,boxes,ignored,areas,min_area_ratio,exclude_partial,count,seed+index,
+                                 segment_status=segment_status)
         for crop_index, crop in enumerate(crops):
             checkpoint()
             now = monotonic()
