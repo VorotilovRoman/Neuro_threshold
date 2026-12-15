@@ -542,5 +542,91 @@ assert rows==before and record['replacement'] is None
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
+class HistogramRefinementTests(unittest.TestCase):
+    def test_optional_tone_preserves_geometry_and_default_native_depth(self):
+        from ui.polygon_refinement import refinement_input
+        from utils_new.images.processing import normalize_to_uint8, preprocess_image
+        image = np.arange(60*80, dtype=np.uint16).reshape(60,80)*np.uint16(10)
+        before = image.copy()
+        for params in ({}, {'histogram_preprocessing': {}},
+                       {'histogram_preprocessing': dict(logarithm=False,auto_minmax=False,invert=False)}):
+            actual, solver = refinement_input(image, params)
+            self.assertIs(actual,image)
+            self.assertEqual(solver,{})
+        for tone in (dict(logarithm=True),dict(auto_minmax=True),dict(invert=True),
+                     dict(logarithm=True,auto_minmax=True,invert=True)):
+            params=dict(histogram_preprocessing=tone,smooth_contour=True)
+            actual,solver=refinement_input(image,params)
+            expected=preprocess_image(normalize_to_uint8(image),tone)
+            np.testing.assert_array_equal(actual,expected)
+            self.assertEqual(actual.shape,image.shape)
+            self.assertEqual(actual.dtype,np.uint8)
+            self.assertEqual(solver,dict(smooth_contour=True))
+            self.assertEqual(params['histogram_preprocessing'],tone)
+        np.testing.assert_array_equal(image,before)
+
+    def test_individual_and_batch_use_identical_tone_pixels(self):
+        from threading import Event
+        from ui.polygon_refinement import compute_refinement,refine_dataset_frame
+        from utils_new.import_export.images import file_stat_signature,write_image
+        from utils_new.images.processing import normalize_to_uint8,preprocess_image
+        image=np.arange(60*80,dtype=np.uint16).reshape(60,80)*np.uint16(10)
+        before=image.copy()
+        rows=[('segment',7,[.1,.1,.4,.1,.4,.4,.1,.4])]
+        params=dict(histogram_preprocessing=dict(logarithm=True,auto_minmax=True,invert=True),
+                    smooth_contour=True)
+        expected=preprocess_image(normalize_to_uint8(image),params['histogram_preprocessing'])
+        record=dict(index=0,status='review',replacement=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'original.png'
+            write_image(path,image)
+            stamp=file_stat_signature(path)
+            with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[record]) as backend:
+                preview,records=compute_refinement(str(path),rows,[0],params,stamp,Event(),
+                    lambda done,total:None,expected_size=(80,60))
+                np.testing.assert_array_equal(preview,expected)
+                np.testing.assert_array_equal(backend.call_args.args[0],expected)
+                self.assertNotIn('histogram_preprocessing',backend.call_args.kwargs)
+                result=refine_dataset_frame(image,rows,params,Event())
+                np.testing.assert_array_equal(backend.call_args.args[0],expected)
+                self.assertNotIn('histogram_preprocessing',backend.call_args.kwargs)
+                self.assertEqual(result.annotations,rows)
+                self.assertEqual(result.refinement_counts['review'],1)
+            self.assertEqual(file_stat_signature(path),stamp)
+        np.testing.assert_array_equal(image,before)
+
+    def test_histogram_checkbox_default_snapshot_and_dataset_parameters(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code=r"""
+from PyQt5.QtWidgets import QApplication,QDialog
+from ui.polygon_refinement import PolygonRefinementDialog
+app=QApplication([])
+rows=[('segment',7,[.1,.1,.4,.1,.4,.4,.1,.4])]
+options=dict(logarithm=True,auto_minmax=True,invert=False)
+d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
+assert not d.use_histogram.isChecked()
+options['logarithm']=False
+assert d.histogram_options['logarithm']
+d.manual_replacements[0]=rows[0]
+d.use_histogram.setChecked(True)
+assert not d.manual_replacements and not d.apply_button.isEnabled()
+d.scope.setCurrentIndex(d.scope.findData('dataset'))
+d.start()
+assert d.result()==QDialog.Accepted
+assert d.dataset_parameters['histogram_preprocessing']==dict(logarithm=True,auto_minmax=True,invert=False)
+d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
+d.scope.setCurrentIndex(d.scope.findData('dataset'))
+d.start()
+assert 'histogram_preprocessing' not in d.dataset_parameters
+"""
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,
+                           env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),
+                           capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
