@@ -1,0 +1,332 @@
+"""Shared local BGA contour refinement, independent of Qt and file writes."""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+from scipy.ndimage import gaussian_filter1d
+
+
+def gray(image):
+    if image.ndim == 3:
+        image = image[..., 0] if image.shape[2] == 1 else cv2.cvtColor(
+            image.astype(np.float32), cv2.COLOR_BGRA2GRAY if image.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
+    return np.asarray(image, dtype=np.float32)
+
+
+def normalize(image):
+    finite = image[np.isfinite(image)]
+    if not finite.size:
+        return None
+    lo, hi = np.percentile(finite, [1, 99])
+    if hi <= lo:
+        lo, hi = float(finite.min()), float(finite.max())
+    if hi <= lo:
+        return None
+    return np.clip((np.nan_to_num(image, nan=lo, posinf=hi, neginf=lo) - lo) / (hi - lo), 0, 1).astype(np.float32)
+
+
+def raster(points, shape):
+    mask = np.zeros(shape, np.uint8)
+    cv2.fillPoly(mask, [np.rint(points).astype(np.int32)], 1)
+    return mask.astype(bool)
+
+
+def area(points):
+    return abs(cv2.contourArea(np.asarray(points, np.float32)))
+
+
+def sample(im, x, y):
+    return cv2.remap(im, np.asarray(x, np.float32), np.asarray(y, np.float32),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def radial_dp(score, factors):
+    """Closed path with smooth radial displacement and a hard local jump limit."""
+    n, k = score.shape
+    delta = np.abs(factors[:, None] - factors[None, :])
+    transition = 3.0 * delta + 15.0 * delta**2
+    transition[delta > .14] = 1e6
+    anchor = int(np.argmax(np.max(score, axis=1)))
+    rolled = np.roll(score, -anchor, axis=0)
+    best = None
+    # Exact closure for every possible starting state, vectorized over starts.
+    dp = np.full((k, k), -1e9)
+    np.fill_diagonal(dp, rolled[0])
+    trace = []
+    for i in range(1, n):
+        v = dp[:, :, None] - transition[None, :, :]
+        trace.append(v.argmax(axis=1))
+        dp = v.max(axis=1) + rolled[i][None, :]
+    dp -= transition.T
+    start, end = np.unravel_index(np.argmax(dp), dp.shape)
+    best_value = dp[start, end]
+    if np.isfinite(best_value):
+        path = [int(end)]
+        for table in reversed(trace):
+            path.append(int(table[start, path[-1]]))
+        best = np.roll(np.array(path[::-1]), anchor)
+    return best
+
+
+def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=.50):
+    """Return (new points or None, diagnostic, ROI bounds). Coordinates are pixel edges."""
+    h, w = image.shape[:2]
+    p = np.asarray(points, np.float32)
+    info = {"status": "review", "reason": "", "support": None, "iou": None}
+    span = np.ptp(p, axis=0)
+    x0, y0 = np.maximum(0, np.floor(p.min(axis=0) - margin * span)).astype(int)
+    x1, y1 = np.minimum([w, h], np.ceil(p.max(axis=0) + margin * span + 1)).astype(int)
+    bounds = (int(x0), int(y0), int(x1), int(y1))
+    def reject(reason):
+        info['reason'] = reason
+        return None, info, bounds
+    if min(span) < 8 or area(p) < 30:
+        return reject('small_polygon')
+    if (x1-x0)*(y1-y0) > 4_000_000:
+        return reject('roi_too_large')
+    raw = normalize(gray(image[y0:y1, x0:x1]))
+    if raw is None:
+        return reject('flat_roi')
+    offset = np.array([x0, y0], np.float32)
+    # CV pixel-center coordinates: subtract half a pixel from canonical edges.
+    old = p - offset - .5
+    from shapely.geometry import Polygon, box
+    if not Polygon(old).is_valid:
+        return reject("self_intersecting_prior")
+    old_mask = raster(old, raw.shape)
+    m = cv2.moments(old_mask.astype(np.uint8))
+    if m['m00'] == 0:
+        return reject('empty_mask')
+    cx, cy = m['m10']/m['m00'], m['m01']/m['m00']
+    if not old_mask[int(round(cy)), int(round(cx))]:
+        return reject('non_star_shaped_prior')
+    angles = np.linspace(0, 2*np.pi, 120, endpoint=False)
+    dx, dy = np.cos(angles), np.sin(angles)
+    # Intersect each ray with original polygon segments, not a fitted circle.
+    a = old - [cx, cy]
+    b = np.roll(a, -1, axis=0) - a
+    den = dx[:, None]*b[:, 1] - dy[:, None]*b[:, 0]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = (a[:, 0]*b[:, 1] - a[:, 1]*b[:, 0]) / den
+        u = (a[:, 0]*dy[:, None] - a[:, 1]*dx[:, None]) / den
+    valid = (t > 0) & (u >= -1e-6) & (u <= 1+1e-6) & (np.abs(den) > 1e-8)
+    radii = np.min(np.where(valid, t, np.inf), axis=1)
+    if not np.isfinite(radii).all() or radii.min() < 2:
+        return reject('invalid_radial_prior')
+    prior = gaussian_filter1d(radii, 2, mode='wrap')
+    factors = np.linspace(.65, 1.40, 39)
+    r = prior[:, None] * factors
+    x, y = cx + dx[:, None]*r, cy + dy[:, None]*r
+    inside = (x >= 2) & (y >= 2) & (x <= raw.shape[1]-3) & (y <= raw.shape[0]-3)
+    # True image edges may close a visible fragment; internal ROI edges may not.
+    frame = np.full(len(angles), np.inf)
+    for enabled, origin, direction, edge in (
+        (x0 == 0, cx, dx, -.5), (x1 == w, cx, dx, w-x0-.5),
+        (y0 == 0, cy, dy, -.5), (y1 == h, cy, dy, h-y0-.5),
+    ):
+        if enabled:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                distance = (edge-origin)/direction
+            frame = np.minimum(frame, np.where(distance > 0, distance, np.inf))
+    # Do not allow a ray to leave an internal ROI edge before reaching the frame.
+    with np.errstate(invalid='ignore'):
+        fx, fy = cx+dx*frame, cy+dy*frame
+    frame[(fx < -.50001) | (fx > raw.shape[1]-.49999) |
+          (fy < -.50001) | (fy > raw.shape[0]-.49999)] = np.inf
+    clipped = r >= frame[:, None]
+    # Bridge the sampling gap between the last measurable interior pixel and
+    # a known frame closure, only along a prior already ending at the frame.
+    clipped |= (radii >= frame-1)[:, None] & (r >= frame[:, None]-2) & ~inside
+    step = np.clip(prior[:, None]*.055, 1.2, 3.5)
+    def evidence(im):
+        sm = cv2.GaussianBlur(im, (0, 0), .8)
+        return sample(sm, x+dx[:, None]*step, y+dy[:, None]*step) - sample(sm, x-dx[:, None]*step, y-dy[:, None]*step)
+    raw_e = evidence(raw)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(np.rint(raw*255).astype(np.uint8)).astype(np.float32)/255
+    log_view = np.log1p(8*raw)/np.log(9)
+    views = [raw_e, evidence(clahe), evidence(log_view)]
+    # Raw contrast gate avoids accepting boundaries created solely by CLAHE.
+    noise = np.median(np.abs(raw-cv2.GaussianBlur(raw, (0, 0), 1.0)))
+    threshold = float(max(.035, 5*noise))
+    candidates = []
+    for polarity in (1, -1):
+        for e in views:
+            scale = max(float(np.percentile(np.abs(e), 90)), .025)
+            scores = np.clip(polarity*e/scale, -2, 2) - .65*np.abs(factors-1)[None, :]
+            # Frame closure is neutral, never positive image evidence.
+            scores[clipped] = np.broadcast_to(-.65*np.abs(factors-1), scores.shape)[clipped]
+            allowed = inside | clipped
+            scores[~allowed] = -1e6
+            path = radial_dp(scores, factors)
+            rows = np.arange(len(angles))
+            if path is None or not allowed[rows, path].all():
+                continue
+            at_frame = clipped[rows, path]
+            rr = np.where(at_frame, np.maximum(r[rows, path], frame+1e-4), r[rows, path])
+            contour = np.column_stack((cx+dx*rr, cy+dy*rr)).astype(np.float32)
+            visible = ~at_frame
+            if np.count_nonzero(visible) < 30:
+                continue
+            if at_frame.any():
+                geometry = Polygon(contour).intersection(box(-x0-.5, -y0-.5, w-x0-.5, h-y0-.5))
+                if geometry.geom_type != 'Polygon' or geometry.is_empty:
+                    continue
+                contour = np.asarray(geometry.exterior.coords[:-1], np.float32)
+            mask = raster(contour, raw.shape)
+            inter = np.count_nonzero(mask & old_mask)
+            iou = inter / max(1, np.count_nonzero(mask | old_mask))
+            ratio = area(contour)/area(old)
+            signed = polarity*raw_e[rows, path]
+            support = float(np.mean(signed[visible] >= threshold))
+            # A long unsupported angular interval indicates occlusion or ambiguity.
+            unsupported = (signed < threshold) & visible
+            run = max((len(s) for s in ''.join('1' if v else '0' for v in np.tile(unsupported, 2)).split('0')), default=0)
+            if iou < min_iou or not .60 <= ratio <= 1.60:
+                continue
+            old_x, old_y = cx+dx*radii, cy+dy*radii
+            sm = cv2.GaussianBlur(raw, (0, 0), .8)
+            old_e = polarity*(sample(sm, (old_x+dx*step[:,0])[:,None], (old_y+dy*step[:,0])[:,None]) - sample(sm, (old_x-dx*step[:,0])[:,None], (old_y-dy*step[:,0])[:,None]))[:,0]
+            common = visible & (radii < frame-2)
+            if np.count_nonzero(common) < 24:
+                continue
+            gain = float(np.median(signed[common])-np.median(old_e[common]))
+            quality = support + .22*float(np.clip(np.median(signed[visible])/threshold, 0, 3)) + .12*iou
+            candidates.append((quality, contour, mask, support, iou, ratio, run, gain, int(at_frame.sum())))
+    if not candidates:
+        return reject('no_valid_candidate')
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    q, contour, mask, support, iou, ratio, run, gain, frame_count = candidates[0]
+    info.update(support=round(support, 4), iou=round(float(iou), 4), area_ratio=round(ratio, 4),
+                contrast_gain=round(gain, 5), frame_clipped=bool(frame_count),
+                visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
+    # Preserve the best suggestion for manual review, even when not committed.
+    info['candidate_px'] = (contour+offset+.5).tolist()
+    if support < min_support or run > 30:
+        return reject('weak_or_occluded_boundary')
+    for other in candidates[1:]:
+        agreement = np.count_nonzero(mask & other[2])/max(1, np.count_nonzero(mask | other[2]))
+        if q-other[0] < .08 and agreement < .85:
+            return reject('competing_boundaries')
+    if gain < max(.008, .4*noise):
+        info.pop('candidate_px', None)
+        info.update(status='unchanged', reason='no_clear_improvement')
+        return None, info, bounds
+    for neighbor in neighbors:
+        if np.any(neighbor.max(axis=0) < [x0,y0]) or np.any(neighbor.min(axis=0) > [x1,y1]):
+            continue
+        nm = raster(neighbor-offset-.5, raw.shape)
+        added = (np.count_nonzero(mask & nm)-np.count_nonzero(old_mask & nm))/max(1,np.count_nonzero(old_mask))
+        if added > .16:
+            return reject('new_neighbor_overlap')
+    result = contour+offset+.5
+    if np.any(result < 0) or np.any(result > [w,h]):
+        return reject('out_of_bounds')
+    info.pop('candidate_px', None)
+    info.update(status='refined', reason='supported_visible_boundary' if frame_count else 'supported_boundary')
+    return result, info, bounds
+
+
+def reject_joint_overlaps(proposed):
+    # Second pass catches two independently moving contours merging together.
+    from shapely.geometry import Polygon
+    for a in range(len(proposed)):
+        for b in range(a+1,len(proposed)):
+            pa,pb=proposed[a],proposed[b]
+            if pa[3] is None or pb[3] is None: continue
+            if np.any(pa[3].max(axis=0)<pb[3].min(axis=0)) or np.any(pb[3].max(axis=0)<pa[3].min(axis=0)):
+                continue
+            old_a,old_b=Polygon(pa[2]).buffer(0),Polygon(pb[2]).buffer(0)
+            new_a,new_b=Polygon(pa[3]),Polygon(pb[3])
+            base=min(old_a.area,old_b.area)
+            if base and (new_a.intersection(new_b).area-old_a.intersection(old_b).area)/base>.16:
+                for item in (pa,pb):
+                    item[4]['candidate_px']=item[3].tolist()
+                    item[3]=None; item[4].update(status='review',reason='joint_overlap')
+
+
+def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
+                       min_iou=.50, cancel=None, progress=lambda done, total: None):
+    """Refine selected legacy Segment rows against a detached, original snapshot.
+
+    Returns proposal records only; never mutates input or saves files.
+    All coordinates for numerical refinement are original image pixel edges.
+    """
+    from concurrent.futures import CancelledError
+    from utils_new.annotations.adapters import from_legacy
+    from utils_new.annotations.model import ImageSize, Annotation
+    from shapely.geometry import Polygon
+
+    if not .1 <= margin <= 1 or not .5 <= min_support <= 1 or not .3 <= min_iou <= 1:
+        raise ValueError('Invalid refinement parameters')
+    h, w = image.shape[:2]
+    size = ImageSize(w, h)
+    rows = {}
+    for index, ann in enumerate(annotations):
+        if ann and ann[0] == 'segment':
+            try:
+                canonical = from_legacy(ann, size)
+                p = canonical.points_px
+                if np.any(p < 0) or np.any(p > [w, h]) or not Polygon(p).is_valid:
+                    raise ValueError('Invalid source polygon')
+                rows[index] = (canonical.class_id, p)
+            except (ValueError, TypeError, IndexError, OverflowError):
+                pass
+    targets = list(dict.fromkeys(indices))
+    proposed = []
+    invalid = []
+    def checkpoint():
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+    for done, index in enumerate(targets, 1):
+        checkpoint()
+        if not 0 <= index < len(annotations) or not annotations[index] or annotations[index][0] != 'segment':
+            raise ValueError('Refinement target is not a Segment')
+        if index not in rows:
+            invalid.append(dict(index=index, status='review', reason='invalid_source_polygon',
+                                original=None, candidate=None, replacement=None, bounds=None))
+        else:
+            cid, p = rows[index]
+            neighbors = [q for j, (_, q) in rows.items() if j != index]
+            new, info, bounds = refine(image, p, neighbors, margin=margin,
+                                       min_support=min_support, min_iou=min_iou)
+            proposed.append([index, cid, p, new, info, bounds])
+        progress(done, len(targets))
+    checkpoint()
+    reject_joint_overlaps(proposed)
+    checkpoint()
+    result = invalid
+    for index, cid, old, new, info, bounds in proposed:
+        diagnostic = dict(info)
+        candidate = new if new is not None else diagnostic.pop('candidate_px', None)
+        replacement = None
+        if new is not None:
+            canonical = Annotation('segment', cid, new)
+            if not Polygon(canonical.points_px).is_valid or np.any(new < 0) or np.any(new > [w,h]):
+                raise ValueError('Invalid refined contour')
+            replacement = ('segment', cid, (canonical.points_px / [w,h]).reshape(-1).tolist())
+        result.append(dict(diagnostic, index=index, original=old, candidate=candidate,
+                           replacement=replacement, bounds=bounds))
+    return sorted(result, key=lambda row: row['index'])
+
+
+def refinement_preview(image, record):
+    """Bounded BGR preview: orange original, green accepted, magenta review."""
+    if record['bounds'] is None:
+        return None
+    x0,y0,x1,y1 = record['bounds']
+    if x1 <= x0 or y1 <= y0 or (x1-x0)*(y1-y0) > 4_000_000:
+        return None
+    norm = normalize(gray(image[y0:y1,x0:x1]))
+    if norm is None:
+        norm = np.zeros((y1-y0,x1-x0),np.float32)
+    vis = cv2.cvtColor(np.rint(norm*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    scale = min(4., 700/max(vis.shape[:2]))
+    if scale != 1:
+        vis = cv2.resize(vis, (max(1,round(vis.shape[1]*scale)), max(1,round(vis.shape[0]*scale))),
+                         interpolation=cv2.INTER_NEAREST if scale>1 else cv2.INTER_AREA)
+    color = (0,255,0) if record['replacement'] is not None else (255,0,255)
+    for points, tint in ((record['original'],(0,140,255)), (record['candidate'],color)):
+        if points is not None:
+            cv2.polylines(vis,[np.rint((np.asarray(points)-[x0+.5,y0+.5])*scale).astype(np.int32)],
+                          True,tint,1,cv2.LINE_AA)
+    return vis
