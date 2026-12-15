@@ -30,7 +30,7 @@ REASONS = {
 }
 
 
-def compute_refinement(path, annotations, indices, parameters, expected_stamp, cancel, progress):
+def compute_refinement(path, annotations, indices, parameters, expected_stamp, cancel, progress, expected_size=None):
     from utils_new.import_export.images import read_image_with_fallback, file_stat_signature
     from utils_new.annotations.bga_refinement import refine_annotations
     if cancel.is_set():
@@ -40,6 +40,10 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
     image = read_image_with_fallback(path)
     if image is None:
         raise OSError('Не удалось прочитать исходный снимок')
+    if image.ndim not in (2, 3) or min(image.shape[:2]) < 1 or (image.ndim == 3 and image.shape[2] not in (1, 3, 4)):
+        raise ValueError('Неподдерживаемая геометрия снимка')
+    if expected_size is not None and (image.shape[1], image.shape[0]) != tuple(expected_size):
+        raise ValueError('Размер исходного снимка изменился; перезагрузите снимок')
     if file_stat_signature(path) != expected_stamp:
         raise ValueError('Исходный снимок изменился при чтении')
     rows = refine_annotations(image, annotations, indices, **parameters, cancel=cancel, progress=progress)
@@ -51,14 +55,15 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
 
 
 class RefinementTask(BackgroundTask):
-    def __init__(self, path, annotations, indices, parameters, stamp):
+    def __init__(self, path, annotations, indices, parameters, stamp, expected_size=None):
         super().__init__()
         self.args = (path, annotations, indices, parameters, stamp)
+        self.expected_size = expected_size
 
     def run(self):
         try:
             value = compute_refinement(*self.args, self.cancel_event,
-                lambda n, total: self.publish(self.progress_changed, n, total))
+                lambda n, total: self.publish(self.progress_changed, n, total), self.expected_size)
             if not self.cancelled:
                 self.publish(self.result_ready, value)
         except CancelledError:
@@ -69,9 +74,10 @@ class RefinementTask(BackgroundTask):
 
 class PolygonRefinementDialog(QDialog):
     """Only checked, accepted proposals are returned; no editor/disk writes here."""
-    def __init__(self, path, annotations, selected, stamp, parent=None):
+    def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None):
         super().__init__(parent)
         self.path, self.annotations, self.stamp = path, annotations, stamp
+        self.expected_size = expected_size
         self.indices = [i for i,a in enumerate(annotations) if a and a[0] == 'segment']
         self.selected = selected if selected in self.indices else None
         self.job = None
@@ -170,7 +176,7 @@ class PolygonRefinementDialog(QDialog):
         self.start_button.setEnabled(False)
         self.progress.setRange(0, len(indices))
         self.summary.setText('Поиск границ на исходном снимке…')
-        job = RefinementTask(self.path, self.annotations, indices, params, self.stamp)
+        job = RefinementTask(self.path, self.annotations, indices, params, self.stamp, self.expected_size)
         self.job = job
         job.result_ready.connect(self.finished, Qt.QueuedConnection)
         job.failed.connect(self.failed, Qt.QueuedConnection)
