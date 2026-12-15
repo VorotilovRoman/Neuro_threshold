@@ -190,6 +190,66 @@ with TemporaryDirectory() as temporary:
  window.close()
 ''')
 
+    def test_segment_preview_to_published_dataset_via_ui(self):
+        self.gui('''
+from tabs.slice_dataset_sahi import SahiSlicerWindow
+from utils_new.import_export.images import write_image
+from utils_new.import_export.yolo_labels import write_yolo_labels
+from utils_new.annotations.model import Annotation, ImageSize
+from utils_new.dataset.sahi import validate_yolo_tiles
+from shapely.geometry import Polygon, box
+from shapely.affinity import translate
+
+with TemporaryDirectory() as temporary:
+ root=Path(temporary);inputs=[]
+ shape=Polygon([(20,10),(100,10),(20,50)])
+ size=ImageSize(128,64)
+ for index in range(2):
+  image=root/f'frame{index}.png';label=image.with_suffix('.txt')
+  write_image(image,np.zeros((64,128),np.uint8))
+  write_yolo_labels(label,[Annotation('segment',7,list(shape.exterior.coords)[:-1])],size)
+  inputs.append((str(image),str(label)))
+ window=SahiSlicerWindow();window.show()
+ window._apply_loaded_pairs(inputs,0,'auto',class_names_from_yaml={7:'part'})
+ wait(window._dataset_ready)
+ window.annotation_format_combo.setCurrentIndex(window.annotation_format_combo.findData('segmentation'))
+ window.format_combo.setCurrentIndex(window.format_combo.findData('both'))
+ window.slice_size.setValue(64);window.overlap.setValue(0)
+ window.min_area_ratio.setValue(0);window.visualize_spin.setValue(2)
+ window.keep_negative.setValue(1);window.split_ratio.setValue(.5)
+ window.btn_preview.click()
+ wait(lambda:window.preview_dialog is not None);wait(lambda:not window._is_running())
+ preview=window.preview_dialog.payload['coco']
+ assert preview['annotations'] and all(a['segmentation'] for a in preview['annotations'])
+ window.preview_dialog.close();wait(lambda:window.preview_dialog is None)
+ output=root/'export'
+ window.output_folder=str(output);window.output_edit.setText(str(output))
+ window.update_generate_button_state();assert window.btn_generate.isEnabled()
+ with patch.object(QMessageBox,'information',return_value=QMessageBox.Close), \\
+      patch.object(QMessageBox,'warning',return_value=QMessageBox.Close), \\
+      patch.object(QMessageBox,'critical',return_value=QMessageBox.Close) as critical:
+  window.btn_generate.click()
+  wait(lambda:window.worker is not None and not window._is_running())
+  wait(lambda:window.status_label.text() in ('✅ Готово','❌ Ошибка'))
+  assert not critical.called, window.log_view.toPlainText()
+  assert window.status_label.text()=='✅ Готово',window.log_view.toPlainText()
+ manifest=json.loads((output/'sahi_manifest.json').read_text(encoding='utf-8'))
+ data=json.loads((output/'sliced_coco.json').read_text(encoding='utf-8'))
+ assert manifest['task']=='segment'
+ assert (output/'data.yaml').is_file()
+ assert len(data['images'])==4 and len(data['annotations'])==4
+ validate_yolo_tiles(data,output,1,annotation_format='segmentation')
+ by_id={tile['id']:tile for tile in data['images']}
+ for ann in data['annotations']:
+  crop=by_id[ann['image_id']]['crop_bbox']
+  expected=translate(shape.intersection(box(*crop)),xoff=-crop[0],yoff=-crop[1])
+  actual=Polygon(np.asarray(ann['segmentation'][0]).reshape(-1,2))
+  assert actual.symmetric_difference(expected).area<.01
+ assert {Path(i['file_name']).parts[1] for i in data['images']}=={'train','val'}
+ assert len(list((output/'visualization').rglob('*.png')))==2
+ window.close()
+''')
+
     def test_shared_controls_manifest_and_deep_learning_presets(self):
         self.gui('''
 from ui.sahi_inference import SahiInferenceSettings

@@ -177,3 +177,46 @@ with TemporaryDirectory() as tmp:
                              env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+    def test_primitive_buttons_accessible_at_three_qt_scales(self):
+        # run_process normalizes the environment; set the scale in the child
+        # before QApplication is constructed, not in the parent environment.
+        code = r'''
+import os
+os.environ["QT_SCALE_FACTOR"] = os.environ["NEURO_TEST_SCALE"]
+from PyQt5.QtCore import Qt, QPoint
+from PyQt5.QtWidgets import QApplication, QScrollArea, QMessageBox
+from unittest.mock import patch
+from tabs.layout_dataset import Labeler
+QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+app = QApplication([])
+owner = Labeler()
+owner.resize(1100, 720)
+owner.show()
+app.processEvents()
+assert abs(owner.devicePixelRatioF() - float(os.environ["NEURO_TEST_SCALE"])) < .1
+buttons = list(owner.primitive_buttons.values())
+assert len(buttons) == 7 and all(b.isVisible() for b in buttons)
+group = buttons[0].parentWidget()
+scroll = next(s for s in owner.findChildren(QScrollArea) if s.widget() is not None
+              and s.widget().isAncestorOf(group))
+for i, button in enumerate(buttons):
+    # Every control is reachable by scrolling and its label fits the button.
+    scroll.ensureWidgetVisible(button, 0, 0)
+    app.processEvents()
+    pos = button.mapTo(scroll.viewport(), QPoint(0,0))
+    assert scroll.viewport().rect().contains(pos), button.text()
+    assert scroll.viewport().rect().contains(pos + QPoint(button.width()-1,button.height()-1)), button.text()
+    assert button.width() >= button.minimumSizeHint().width(), button.text()
+    for other in buttons[i+1:]:
+        assert not button.geometry().intersects(other.geometry()), (button.text(),other.text())
+with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
+    owner.close()
+'''
+        for scale in ("1", "1.5", "2"):
+            with self.subTest(scale=scale):
+                result = run_process([sys.executable, "-c", code], cwd=ROOT,
+                    env=dict(os.environ, QT_QPA_PLATFORM="offscreen", NEURO_TEST_SCALE=scale),
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
