@@ -84,12 +84,19 @@ with TemporaryDirectory() as directory:
     # Large 16-bit source exercises the same working resize in both paths.
     write_image(paths[0], np.zeros((1100, 1200), np.uint16))
     load(paths)
-    owner.auto_model = BoxModel()
+    class RecordingModel(BoxModel):
+        def __init__(self): self.calls = []
+        def __call__(self, image, **kwargs):
+            self.calls.append(kwargs)
+            return super().__call__(image, **kwargs)
+    owner.auto_model = RecordingModel()
     owner.auto_device_combo.setCurrentText('cpu')
+    assert owner.auto_max_det_spin.value() == 3000
     shared.update_buttons()
     shared.preview_yolo()
     wait(lambda: not shared.busy)
     assert owner.current_annotations == []
+    assert owner.auto_model.calls[-1]['max_det'] == 3000
     assert owner.image_view.prompt_preview == [ANN]
     assert 'component' in owner.image_view.prompt_preview_labels[0]
     assert '0.870' in owner.image_view.prompt_preview_labels[0]
@@ -100,7 +107,7 @@ with TemporaryDirectory() as directory:
     assert not owner.image_view.prompt_preview
     shared.preview_yolo()
     wait(lambda: not shared.busy)
-    owner.auto_conf_spin.setValue(.4)
+    owner.auto_max_det_spin.setValue(1200)
     assert shared.preview is None and not owner.image_view.prompt_preview
     shared.controls['YOLO'][0].setChecked(True)
     with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
@@ -111,6 +118,7 @@ with TemporaryDirectory() as directory:
     assert owner.all_annotations[2] is None
     assert owner.all_annotations[3] == [ANN]
     assert shared.stats['ok'] == 2 and shared.stats['skip'] == 1 and shared.stats['error'] == 1
+    assert owner.auto_model.calls[-1]['max_det'] == 1200
     assert paths[2] in shared.protected_sources
     assert not Path(paths[0]).with_suffix('.txt').exists()
     assert Path(paths[2]).with_suffix('.txt').read_text() == 'broken'
