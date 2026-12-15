@@ -206,9 +206,12 @@ for i, button in enumerate(buttons):
     scroll.ensureWidgetVisible(button, 0, 0)
     app.processEvents()
     pos = button.mapTo(scroll.viewport(), QPoint(0,0))
-    assert scroll.viewport().rect().contains(pos), button.text()
-    assert scroll.viewport().rect().contains(pos + QPoint(button.width()-1,button.height()-1)), button.text()
-    assert button.width() >= button.minimumSizeHint().width(), button.text()
+    details = (button.text(), pos, button.size(), scroll.viewport().size(),
+               scroll.horizontalScrollBar().value(), scroll.horizontalScrollBar().maximum(),
+               scroll.verticalScrollBar().value(), scroll.verticalScrollBar().maximum())
+    assert scroll.viewport().rect().contains(pos), details
+    assert scroll.viewport().rect().contains(pos + QPoint(button.width()-1,button.height()-1)), details
+    assert button.width() >= button.minimumSizeHint().width(), details
     for other in buttons[i+1:]:
         assert not button.geometry().intersects(other.geometry()), (button.text(),other.text())
 with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):

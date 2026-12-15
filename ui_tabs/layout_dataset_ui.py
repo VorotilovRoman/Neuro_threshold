@@ -135,7 +135,10 @@ def setup_layout_dataset_ui(parent):
         parent.primitive_buttons[tool] = button
         setattr(parent, "btn_tool_" + tool, button)
         row, column = 3 + index // 2, index % 2
-        top_layout.addWidget(button, row, column, 1, 2 if tool == "freehand_line" else 1)
+        # Do not span the entire grid: on a narrow scroll viewport a
+        # two-column button can be wider than the visible area even when
+        # each individual column is reachable by horizontal scrolling.
+        top_layout.addWidget(button, row, column)
 
     parent.primitive_sides = QSpinBox()
     parent.primitive_sides.setRange(3, 128)
