@@ -75,7 +75,7 @@ class RefinementTask(BackgroundTask):
 
 class PolygonRefinementDialog(QDialog):
     """Only checked, accepted proposals are returned; no editor/disk writes here."""
-    def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None):
+    def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None, dataset_count=0):
         super().__init__(parent)
         self.path, self.annotations, self.stamp = path, annotations, stamp
         self.expected_size = expected_size
@@ -85,6 +85,7 @@ class PolygonRefinementDialog(QDialog):
         self.image = None
         self.rows = []
         self.replacements = {}
+        self.dataset_parameters = None
         self.setWindowTitle('Уточнение полигонов БГА')
         self.resize(850, 590)
         layout = QVBoxLayout(self)
@@ -98,6 +99,10 @@ class PolygonRefinementDialog(QDialog):
         if self.selected is not None:
             self.scope.addItem('Выбранный полигон', 'selected')
         self.scope.addItem('Все Segment текущего снимка', 'all')
+        if dataset_count:
+            self.scope.addItem(f'Все Segment всего датасета ({dataset_count} снимков)', 'dataset')
+            if not self.indices:
+                self.scope.setCurrentIndex(self.scope.findData('dataset'))
         form.addRow('Область:', self.scope)
         self.margin = self._spin(.1, 1., .40, .05,
             'Отступ от габаритов исходного полигона для поиска границы.')
@@ -148,7 +153,19 @@ class PolygonRefinementDialog(QDialog):
         for control in (self.scope, self.margin, self.support, self.iou):
             signal = control.currentIndexChanged if control is self.scope else control.valueChanged
             signal.connect(self.clear_preview)
-        self.start_button.setEnabled(bool(self.indices))
+        self.update_scope()
+
+    def update_scope(self):
+        dataset = self.scope.currentData() == 'dataset'
+        self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
+        self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
+        if dataset:
+            self.summary.setText('Обрабатываются все существующие Segment загруженного датасета. '
+                'Достоверные результаты будут применены в память редактора; '
+                'сомнительные останутся без изменений. TXT сохраняются отдельно.')
+            self.preview.setText('Пакетная обработка без индивидуального предпросмотра.')
+        elif not self.indices:
+            self.summary.setText('На текущем снимке нет Segment. Выберите весь датасет.')
 
     @staticmethod
     def _spin(low, high, value, step, tip):
@@ -169,16 +186,21 @@ class PolygonRefinementDialog(QDialog):
         self.progress.setValue(0)
         self.apply_button.setEnabled(False)
         self.summary.setText('Оранжевый — исходный; зелёный — предложенный; пурпурный — неподтверждённый.')
+        self.update_scope()
 
     def start(self):
         if self.job is not None:
             return
         self.clear_preview()
+        params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
+                      smooth_contour=self.smooth_contour.isChecked())
+        if self.scope.currentData() == 'dataset':
+            self.dataset_parameters = params
+            self.accept()
+            return
         indices = [self.selected] if self.scope.currentData() == 'selected' else self.indices
         if not indices:
             return
-        params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
-                      smooth_contour=self.smooth_contour.isChecked())
         self.options.setEnabled(False)
         self.start_button.setEnabled(False)
         self.progress.setRange(0, len(indices))
