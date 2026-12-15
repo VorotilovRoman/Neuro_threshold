@@ -306,3 +306,20 @@ python tests/run_tests.py common --target test_refine_bga_polygons --target test
 редактора, dirty state и защиту от устаревших результатов.
 Новый пакет ожидает запуска Windows; прошлые 42/42 относятся к master до
 интеграции инструмента в редактор.
+
+### Опциональное сглаживание BGA (BGA-SMOOTH)
+
+Шесть новых методов SmoothContourTests в test_refine_bga_polygons:
+локальные радиальные выбросы и сохранение овальности, исключение
+неизмеряемых лучей рамки, четыре формы и завышенный контур, шесть вариантов
+обрезки с точным отрезком на каждой стороне, отсутствие ложного замыкания
+и неподтвержденных результатов, отказ от фрагментированного контакта.
+Существующий GUI-тест также проверяет состояние галочки, оба режима и сброс
+предпросмотра при переключении.
+
+```powershell
+python tests/run_tests.py common --target test_refine_bga_polygons --target test_annotation_primitives --target test_primitive_drawing_ui
+```
+
+Ожидается 17 методов test_refine_bga_polygons, включая 2 GUI.
+Окончательный результат на Windows должен быть зафиксирован отдельно.
