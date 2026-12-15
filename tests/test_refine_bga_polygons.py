@@ -595,7 +595,7 @@ class HistogramRefinementTests(unittest.TestCase):
             self.assertEqual(file_stat_signature(path),stamp)
         np.testing.assert_array_equal(image,before)
 
-    def test_histogram_checkbox_default_snapshot_and_dataset_parameters(self):
+    def test_histogram_mode_default_snapshot_and_dataset_parameters(self):
         import os
         if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
             self.skipTest('GUI tests are opt-in')
@@ -607,25 +607,101 @@ app=QApplication([])
 rows=[('segment',7,[.1,.1,.4,.1,.4,.4,.1,.4])]
 options=dict(logarithm=True,auto_minmax=True,invert=False)
 d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
-assert not d.use_histogram.isChecked()
+assert d.histogram_mode.currentData()=='raw'
+assert d.histogram_mode.count()==3
 options['logarithm']=False
 assert d.histogram_options['logarithm']
 d.manual_replacements[0]=rows[0]
-d.use_histogram.setChecked(True)
+d.histogram_mode.setCurrentIndex(d.histogram_mode.findData('combined'))
 assert not d.manual_replacements and not d.apply_button.isEnabled()
 d.scope.setCurrentIndex(d.scope.findData('dataset'))
 d.start()
 assert d.result()==QDialog.Accepted
+assert d.dataset_parameters['histogram_mode']=='combined'
 assert d.dataset_parameters['histogram_preprocessing']==dict(logarithm=True,auto_minmax=True,invert=False)
 d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
 d.scope.setCurrentIndex(d.scope.findData('dataset'))
 d.start()
 assert 'histogram_preprocessing' not in d.dataset_parameters
+assert d.dataset_parameters['histogram_mode']=='raw'
 """
         result=run_process([sys.executable,'-c',code],cwd=ROOT,
                            env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),
                            capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+
+class CombinedRefinementTests(unittest.TestCase):
+    def test_per_object_selection_and_disagreement(self):
+        from utils_new.annotations.bga_refinement import combine_refinement_candidates
+        a=np.array([[10,10],[40,10],[40,40],[10,40]],np.float32)
+        b=a+1
+        distant=a+12
+        bounds=(0,0,100,100)
+        def accepted(points,support):
+            return points,dict(status='refined',reason='supported_boundary',
+                               support=support,iou=.8,unsupported_arc_deg=6),bounds
+        missing=(None,dict(status='review',reason='flat_roi',support=None),bounds)
+        for first,second,source in ((accepted(a,.9),missing,'raw'),(missing,accepted(b,.9),'processed'),
+                                     (accepted(a,.8),accepted(b,.95),'processed')):
+            new,info,_=combine_refinement_candidates(first,second)
+            self.assertIsNotNone(new)
+            self.assertEqual(info['input_source'],source)
+            self.assertEqual(info['status'],'refined')
+        new,info,_=combine_refinement_candidates(accepted(a,.9),accepted(distant,.92))
+        self.assertIsNone(new)
+        self.assertEqual(info['reason'],'input_disagreement')
+        self.assertEqual(info['status'],'review')
+        self.assertLess(info['input_agreement'],.85)
+        self.assertIsNotNone(info['candidate_px'])
+        unchanged=(None,dict(status='unchanged',reason='no_clear_improvement'),bounds)
+        self.assertEqual(combine_refinement_candidates(missing,unchanged)[1]['status'],'unchanged')
+
+    def test_cross_source_joint_overlap_is_checked_after_selection(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image=np.zeros((100,100),np.uint16)
+        processed=np.zeros((100,100),np.uint8)
+        rows=[('segment',0,[.1,.2,.4,.2,.4,.6,.1,.6]),
+              ('segment',1,[.5,.2,.8,.2,.8,.6,.5,.6])]
+        a=np.array([[10,20],[55,20],[55,60],[10,60]],np.float32)
+        b=np.array([[35,20],[80,20],[80,60],[35,60]],np.float32)
+        def candidate(im,points,*args,**kwargs):
+            is_first=points[:,0].mean()<50
+            if is_first==(im is image):
+                return (a if is_first else b),dict(status='refined',reason='supported_boundary',
+                    support=.9,iou=.7,unsupported_arc_deg=0),(0,0,100,100)
+            return None,dict(status='review',reason='flat_roi'),(0,0,100,100)
+        with patch('utils_new.annotations.bga_refinement.refine',side_effect=candidate):
+            result=refine_annotations(image,rows,[0,1],alternate_image=processed)
+        self.assertEqual([x['input_source'] for x in result],['raw','processed'])
+        self.assertTrue(all(x['replacement'] is None and x['reason']=='joint_overlap' for x in result))
+
+    def test_combined_preview_and_batch_share_inputs_and_skip_duplicate_pass(self):
+        from threading import Event
+        from ui.polygon_refinement import run_refinement,refine_dataset_frame
+        from utils_new.images.processing import preprocess_image,normalize_to_uint8
+        image=np.arange(10000,dtype=np.uint16).reshape(100,100)*np.uint16(5)
+        rows=[('segment',7,[.1,.1,.4,.1,.4,.4,.1,.4])]
+        tone=dict(logarithm=True,auto_minmax=True)
+        params=dict(histogram_mode='combined',histogram_preprocessing=tone)
+        record=dict(index=0,status='review',replacement=None)
+        expected=preprocess_image(normalize_to_uint8(image),tone)
+        with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[record]) as backend:
+            images,records=run_refinement(image,rows,[0],params,Event())
+            self.assertIs(images['raw'],image)
+            np.testing.assert_array_equal(images['processed'],expected)
+            self.assertIs(backend.call_args.args[0],image)
+            np.testing.assert_array_equal(backend.call_args.kwargs['alternate_image'],expected)
+            result=refine_dataset_frame(image,rows,params,Event())
+            self.assertEqual(result.annotations,rows)
+            self.assertIs(backend.call_args.args[0],image)
+            np.testing.assert_array_equal(backend.call_args.kwargs['alternate_image'],expected)
+            actual,_=run_refinement(image,rows,[0],dict(histogram_mode='combined'),Event())
+            self.assertIs(actual,image)
+            self.assertNotIn('alternate_image',backend.call_args.kwargs)
+            actual,_=run_refinement(image,rows,[0],dict(histogram_mode='raw',histogram_preprocessing=tone),Event())
+            self.assertIs(actual,image)
+            self.assertNotIn('alternate_image',backend.call_args.kwargs)
 
 
 if __name__=='__main__':
