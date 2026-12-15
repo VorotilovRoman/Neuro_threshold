@@ -1,6 +1,7 @@
 """Small shared presentation helpers; processing and action handlers stay in tabs."""
 from PyQt5.QtCore import QObject, QEvent, QSignalBlocker, Qt
-from PyQt5.QtWidgets import QAbstractItemView, QCheckBox
+from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QGridLayout, QLabel,
+                             QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 
 def set_panel_visible(button, panel, noun, visible):
@@ -58,3 +59,55 @@ def describe_tabs(tabs, descriptions):
     for index in range(tabs.count()):
         caption = tabs.tabText(index)
         tabs.setTabToolTip(index, descriptions.get(caption, caption))
+
+
+def compact_parameters(*pairs):
+    """Two label/control pairs per row, without changing widgets or signals.
+
+    Prefer short captions and complete tooltips. Long paths, status messages
+    and action buttons remain outside this grid.
+    """
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setHorizontalSpacing(6)
+    grid.setVerticalSpacing(3)
+    grid.setColumnStretch(1, 1)
+    grid.setColumnStretch(3, 1)
+    for index, (caption, field) in enumerate(pairs):
+        label = caption if isinstance(caption, QLabel) else QLabel(caption)
+        label.setWordWrap(True)
+        label.setBuddy(field)
+        if field.toolTip() and not label.toolTip():
+            label.setToolTip(field.toolTip())
+        row, pair = divmod(index, 2)
+        grid.addWidget(label, row, pair * 2)
+        grid.addWidget(field, row, pair * 2 + 1)
+    return grid
+
+
+class CollapsibleSection(QWidget):
+    """Disclosure only: never disables, rebuilds or resets the content."""
+    def __init__(self, title, content, parent=None, *, expanded=True):
+        super().__init__(parent)
+        self.content = content
+        self.toggle = QToolButton(self)
+        self.toggle.setText(title)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle.setCheckable(True)
+        self.toggle.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.toggle.setToolTip('Свернуть или развернуть раздел. Параметры сохраняются.')
+        self.toggle.setAccessibleName(title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        layout.addWidget(self.toggle)
+        layout.addWidget(content, 1)
+        self.toggle.toggled.connect(self._set_expanded)
+        self.toggle.setChecked(expanded)
+        self._set_expanded(expanded)
+
+    def _set_expanded(self, expanded):
+        self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.content.setVisible(expanded)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred if expanded else QSizePolicy.Maximum)
+        self.updateGeometry()
