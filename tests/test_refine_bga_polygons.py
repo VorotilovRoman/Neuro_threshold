@@ -220,6 +220,8 @@ with TemporaryDirectory() as tmp:
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
         assert d.smooth_contour.isChecked()
+        if mode == 'accept':
+            d.smooth_contour.setChecked(False)
         d.start()
         timer = QTimer(d)
         timer.setInterval(20)
@@ -228,12 +230,14 @@ with TemporaryDirectory() as tmp:
                 timer.stop()
                 assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
                 assert d.apply_button.isEnabled()
-                assert d.rows[0]['smooth_contour'] is True
+                assert d.rows[0].get('smooth_contour', False) == (mode == 'cancel')
                 d.list.item(0).setCheckState(Qt.Unchecked)
                 assert not d.apply_button.isEnabled()
                 d.list.item(0).setCheckState(Qt.Checked)
                 assert d.apply_button.isEnabled()
                 if mode == 'cancel':
+                    d.smooth_contour.setChecked(False)
+                    assert not d.rows and not d.apply_button.isEnabled()
                     d.reject()
                 else:
                     d.accept_checked()
