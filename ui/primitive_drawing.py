@@ -1,0 +1,176 @@
+"""Interactive creation of Segment primitives; no changes to existing annotation storage."""
+from __future__ import annotations
+
+import math
+import numpy as np
+from PyQt5.QtCore import QPointF, Qt
+from PyQt5.QtGui import QPolygonF
+
+from utils_new.annotations.model import ImageSize
+from utils_new.annotations.primitives import TOOLS, primitive_to_annotations
+
+
+class PrimitiveDrawingMixin:
+    """Used by the shared image view, including the labeler's PromptInputView."""
+
+    def _init_primitives(self):
+        self._primitive_points = []
+        self._primitive_cursor = None
+        self._primitive_source_size = None
+        self._primitive_tracking = None
+        self._primitive_options = dict(width=5.0, sides=5, cap="round", join="round", error=0.25)
+
+    def cancel_primitive(self):
+        self._primitive_points = []
+        self._primitive_cursor = None
+        self.viewport().update()
+
+    def _primitive_tool_changed(self, tool):
+        self.cancel_primitive()
+        if tool in TOOLS and self._primitive_tracking is None:
+            self._primitive_tracking = self.viewport().hasMouseTracking()
+            self.viewport().setMouseTracking(True)
+        elif tool not in TOOLS and self._primitive_tracking is not None:
+            self.viewport().setMouseTracking(self._primitive_tracking)
+            self._primitive_tracking = None
+
+    def set_primitive_source_size(self, width, height):
+        """Source dimensions, not the possibly resized working image."""
+        self.cancel_primitive()
+        self._primitive_source_size = ImageSize(int(width), int(height))
+
+    def set_primitive_options(self, **options):
+        unknown = set(options) - set(self._primitive_options)
+        if unknown:
+            raise ValueError(f"Unknown primitive options: {unknown}")
+        candidate = {**self._primitive_options, **options}
+        if (not math.isfinite(float(candidate["width"])) or float(candidate["width"]) < 1
+                or not math.isfinite(float(candidate["error"])) or float(candidate["error"]) <= 0
+                or int(candidate["sides"]) != candidate["sides"] or not 3 <= candidate["sides"] <= 128
+                or candidate["cap"] not in ("round", "flat", "square")
+                or candidate["join"] not in ("round", "mitre", "bevel")):
+            raise ValueError("Invalid primitive options")
+        self._primitive_options = candidate
+        self.viewport().update()
+
+    def _primitive_active(self):
+        return self.drawing_mode and not self.edit_mode and self.current_tool in TOOLS
+
+    def _primitive_size(self):
+        return self._primitive_source_size or ImageSize(self.img_width, self.img_height)
+
+    def _primitive_point(self, event, *, constrain=False):
+        if self.img_width <= 0 or self.img_height <= 0:
+            return None
+        p = self.mapToScene(event.pos())
+        size = self._primitive_size()
+        x = p.x() * size.width / self.img_width
+        y = p.y() * size.height / self.img_height
+        if constrain and self._primitive_points and event.modifiers() & Qt.ShiftModifier:
+            origin = self._primitive_points[0]
+            dx, dy = x - origin[0], y - origin[1]
+            if self.current_tool == "ellipse":
+                d = max(abs(dx), abs(dy))
+                x, y = origin[0] + math.copysign(d, dx), origin[1] + math.copysign(d, dy)
+            elif self.current_tool == "line":
+                a = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+                length = math.hypot(dx, dy)
+                x, y = origin[0] + length * math.cos(a), origin[1] + length * math.sin(a)
+        return float(x), float(y)
+
+    def _primitive_press(self, event):
+        p = self._primitive_point(event)
+        if p is None:
+            return
+        size = self._primitive_size()
+        if not (0 <= p[0] <= size.width and 0 <= p[1] <= size.height):
+            return
+        if self.current_tool in ("triangle", "polyline"):
+            if not self._primitive_points or p != self._primitive_points[-1]:
+                self._primitive_points.append(p)
+            self._primitive_cursor = p
+            if self.current_tool == "triangle" and len(self._primitive_points) == 3:
+                self._primitive_finish(self._primitive_points)
+        else:
+            self._primitive_points = [p]
+            self._primitive_cursor = p
+        self.viewport().update()
+
+    def _primitive_move(self, event):
+        if self._primitive_points:
+            self._primitive_cursor = self._primitive_point(event, constrain=True)
+            self.viewport().update()
+
+    def _primitive_release(self, event):
+        if self._primitive_points and self.current_tool not in ("triangle", "polyline"):
+            p = self._primitive_point(event, constrain=True)
+            if p is not None:
+                self._primitive_finish([self._primitive_points[0], p])
+            else:
+                self.cancel_primitive()
+
+    def _primitive_finish(self, points):
+        try:
+            size = self._primitive_size()
+            annotations = primitive_to_annotations(self.current_tool, points, size,
+                                                   **self._primitive_options)
+            if not annotations:
+                raise ValueError("Фигура вне снимка или слишком мала")
+        except (ValueError, ArithmeticError) as error:
+            if self.on_log_callback:
+                self.on_log_callback(f"Примитив не создан: {error}")
+            self.cancel_primitive()
+            return
+        self.cancel_primitive()
+        if self.on_segment_drawn_callback:
+            for a in annotations:
+                normalized = a.points_px / [size.width, size.height]
+                self.on_segment_drawn_callback(normalized.ravel().tolist())
+
+    def _primitive_key(self, event):
+        if not self._primitive_active():
+            return False
+        key = event.key()
+        if key == Qt.Key_Escape:
+            self.cancel_primitive()
+            if self.on_reset_tool_callback:
+                self.on_reset_tool_callback()
+            else:
+                self.set_drawing_tool(None)
+        elif key == Qt.Key_Backspace and self.current_tool in ("triangle", "polyline"):
+            if self._primitive_points:
+                self._primitive_points.pop()
+                self.viewport().update()
+        elif key in (Qt.Key_Return, Qt.Key_Enter) and self.current_tool == "polyline":
+            if len(self._primitive_points) >= 2:
+                self._primitive_finish(self._primitive_points)
+        else:
+            return False
+        event.accept()
+        return True
+
+    def _draw_primitive_preview(self, painter):
+        if not self._primitive_active() or not self._primitive_points:
+            return
+        size = self._primitive_size()
+        points = list(self._primitive_points)
+        if self._primitive_cursor is not None and self._primitive_cursor != points[-1]:
+            points.append(self._primitive_cursor)
+        scale = np.array([self.img_width / size.width, self.img_height / size.height])
+        try:
+            annotations = primitive_to_annotations(self.current_tool, points, size,
+                                                   **self._primitive_options)
+        except (ValueError, ArithmeticError):
+            annotations = []
+        if annotations:
+            for a in annotations:
+                painter.drawPolygon(QPolygonF([QPointF(float(x), float(y))
+                                               for x, y in a.points_px * scale]))
+        else:
+            path = QPolygonF([QPointF(float(x), float(y))
+                              for x, y in np.asarray(points) * scale])
+            if len(path) > 1:
+                painter.drawPolyline(path)
+        for x, y in np.asarray(self._primitive_points) * scale:
+            radius = 3 * self._scene_per_px()
+            painter.drawEllipse(QPointF(float(x), float(y)), radius, radius)

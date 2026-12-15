@@ -46,6 +46,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.settings_service import settings
+from ui.primitive_drawing import PrimitiveDrawingMixin
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def set_fill_color_button_preview(button, color):
     )
 
 
-class SmartGraphicsViewNew(QGraphicsView):
+class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
     """
     Интерактивный виджет для отображения изображений и разметки.
 
@@ -250,6 +251,7 @@ class SmartGraphicsViewNew(QGraphicsView):
         self.on_log_callback = None
 
         self._suppress_context_menu = False
+        self._init_primitives()
 
         self._setup_pan_mode()
 
@@ -305,6 +307,7 @@ class SmartGraphicsViewNew(QGraphicsView):
     # Управление инструментами
     # ==================================================================
     def set_drawing_tool(self, tool):
+        self._primitive_tool_changed(tool)
         self.current_tool = tool
         if tool is not None:
             self.edit_mode = False
@@ -328,6 +331,7 @@ class SmartGraphicsViewNew(QGraphicsView):
             return
         self.edit_mode = enabled
         if enabled:
+            self._primitive_tool_changed(None)
             self.drawing_mode = False
             self.current_tool = None
             self._setup_edit_mode()
@@ -1037,6 +1041,13 @@ class SmartGraphicsViewNew(QGraphicsView):
             event.accept()
             return
 
+        if (self._primitive_active() and self._primitive_points
+                and event.button() == Qt.RightButton and event.modifiers() == Qt.NoModifier):
+            self.cancel_primitive()
+            self._suppress_context_menu = True
+            event.accept()
+            return
+
         # --- Правый клик: аннотация / выход из режимов / контекстное меню ---
         if event.button() == Qt.RightButton:
             if event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
@@ -1092,6 +1103,12 @@ class SmartGraphicsViewNew(QGraphicsView):
                     event.accept()
                     QTimer.singleShot(0, self.viewport().update)
                     return
+            event.accept()
+            return
+
+        # A pending multi-click primitive must not accidentally enter edit mode.
+        if self._primitive_active() and self._primitive_points:
+            self._primitive_press(event)
             event.accept()
             return
 
@@ -1185,7 +1202,10 @@ class SmartGraphicsViewNew(QGraphicsView):
         # --- Режим рисования: старт нового объекта ---
         if self.drawing_mode and self.current_tool is not None:
             event.accept()
-            self._start_drawing(event)
+            if self._primitive_active():
+                self._primitive_press(event)
+            else:
+                self._start_drawing(event)
             return
 
         # --- Обычный режим (без edit) — panning ---
@@ -1193,6 +1213,10 @@ class SmartGraphicsViewNew(QGraphicsView):
 
     def mouseMoveEvent(self, event):
         try:
+            if self._primitive_active() and self._primitive_points:
+                self._primitive_move(event)
+                event.accept()
+                return
             # Обновляем позицию курсора для crosshair при рисовании
             if self.drawing_mode and not self.edit_mode:
                 scene_pos = self.mapToScene(event.pos())
@@ -1546,6 +1570,10 @@ class SmartGraphicsViewNew(QGraphicsView):
             event.accept()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._primitive_active():
+            self._primitive_release(event)
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             if self.edit_mode and self.edit_handle is not None:
                 self._clear_edit_state()
@@ -1576,7 +1604,16 @@ class SmartGraphicsViewNew(QGraphicsView):
     # ==================================================================
     # Двойной клик: удаление / вставка точек сегмента
     # ==================================================================
+    def keyPressEvent(self, event):
+        if not self._primitive_key(event):
+            super().keyPressEvent(event)
+
     def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self._primitive_active():
+            if self.current_tool == 'polyline' and len(self._primitive_points) >= 2:
+                self._primitive_finish(self._primitive_points)
+            event.accept()
+            return
         # Обрабатываем только ЛКМ.
         if event.button() != Qt.LeftButton:
             super().mouseDoubleClickEvent(event)
@@ -2247,6 +2284,8 @@ class SmartGraphicsViewNew(QGraphicsView):
         green_pen = self._cosmetic_pen(green, s.preview_line_width_px)
         painter.setPen(green_pen)
         painter.setBrush(Qt.NoBrush)
+
+        self._draw_primitive_preview(painter)
 
         # detect: перетаскивание прямоугольника
         if self.drawing and self.start_point is not None and self.current_point is not None \
