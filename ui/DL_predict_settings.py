@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source as source_dialogs
+from ui.workspace_ui import compact_parameters
 from utils_new.configuration.training import VALID_TRAIN_RESIZE_MODES, VALID_INFERENCE_RESIZE_MODES
 
 
@@ -73,6 +74,8 @@ class YOLOInferenceSettings(BaseInferenceSettings):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 6, 5, 5)
+        layout.setSpacing(4)
 
         # Выбор файла
         path_layout = QHBoxLayout()
@@ -84,40 +87,26 @@ class YOLOInferenceSettings(BaseInferenceSettings):
         layout.addLayout(path_layout)
 
         # Строка: порог уверенности и порог IoU
-        conf_iou_row = QHBoxLayout()
-        conf_iou_row.addWidget(QLabel("Порог уверенности:"))
         self._conf = QDoubleSpinBox()
         self._conf.setRange(0.01, 1.0)
         self._conf.setValue(0.25)
         self._conf.setSingleStep(0.01)
         self._conf.setDecimals(3)
-        conf_iou_row.addWidget(self._conf)
 
-        conf_iou_row.addSpacing(20)
-        conf_iou_row.addWidget(QLabel("Порог IoU (NMS):"))
         self._iou = QDoubleSpinBox()
         self._iou.setRange(0.01, 1.0)
         self._iou.setValue(0.45)
         self._iou.setSingleStep(0.01)
         self._iou.setDecimals(3)
-        conf_iou_row.addWidget(self._iou)
-        conf_iou_row.addStretch()
-        layout.addLayout(conf_iou_row)
 
         # Строка: размер входа и чекбокс сохранения
-        imgsz_save_row = QHBoxLayout()
-        imgsz_save_row.addWidget(QLabel("Размер входа:"))
         self._imgsz = QSpinBox()
         self._imgsz.setRange(32, 1280)
         self._imgsz.setValue(640)
         self._imgsz.setSingleStep(80)
-        imgsz_save_row.addWidget(self._imgsz)
-
-        imgsz_save_row.addSpacing(20)
         self._save = QCheckBox("Сохранять результаты")
-        imgsz_save_row.addWidget(self._save)
-        imgsz_save_row.addStretch()
-        layout.addLayout(imgsz_save_row)
+        layout.addLayout(compact_parameters(('Conf:', self._conf), ('IoU:', self._iou),
+                                            ('Вход:', self._imgsz), ('', self._save)))
 
         self._box_otsu = QCheckBox(
             "Гибрид: Otsu внутри detect/OBB (не обученная маска)"
@@ -182,6 +171,8 @@ class UNetInferenceSettings(BaseInferenceSettings):
     # ------------------------------------------------------------------
     def _setup_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 6, 5, 5)
+        layout.setSpacing(4)
 
         # ---------- Файл модели ----------
         path_layout = QHBoxLayout()
@@ -197,12 +188,11 @@ class UNetInferenceSettings(BaseInferenceSettings):
         self._encoder.addItems(
             ["resnet18", "resnet34", "resnet50", "efficientnet-b0", "vgg16"]
         )
-        layout.addLayout(self._row("Энкодер", self._encoder))
 
         self._input_size = QComboBox()
         self._input_size.addItems(["256", "512", "1024"])
         self._input_size.setCurrentText("512")
-        layout.addLayout(self._row("Размер входа", self._input_size))
+        layout.addLayout(compact_parameters(('Энкодер:', self._encoder), ('Вход:', self._input_size)))
 
         # --- ДОБАВЛЯЕМ ОТОБРАЖЕНИЕ АРХИТЕКТУРЫ ---
         self._architecture = QLineEdit()
@@ -228,7 +218,8 @@ class UNetInferenceSettings(BaseInferenceSettings):
         # Если параметр есть — поле заполняется и блокируется.
         ov_group = QGroupBox("Override параметров инференса (если нет в meta)")
         ov_form = QFormLayout()
-        ov_form.setSpacing(8)
+        ov_form.setSpacing(3)
+        ov_form.setContentsMargins(4, 4, 4, 4)
         ov_group.setLayout(ov_form)
 
         self._num_classes_override = QSpinBox()
@@ -242,7 +233,6 @@ class UNetInferenceSettings(BaseInferenceSettings):
             "  • >2 → multiclass (argmax, threshold не используется).\n\n"
             "Активно только если параметра нет в *_meta.json."
         )
-        ov_form.addRow("num_classes:", self._num_classes_override)
 
         self._normalize_override = QCheckBox("Применять ImageNet-нормализацию")
         self._normalize_override.setChecked(False)
@@ -251,7 +241,6 @@ class UNetInferenceSettings(BaseInferenceSettings):
             "Только если модель обучалась с нормализацией. Иначе предсказания "
             "будут некорректны."
         )
-        ov_form.addRow("Нормализация:", self._normalize_override)
 
         self._resize_mode_override = QComboBox()
         self._resize_mode_override.addItems(VALID_TRAIN_RESIZE_MODES)
@@ -265,7 +254,9 @@ class UNetInferenceSettings(BaseInferenceSettings):
             "Если выбран random_crop — требуется отдельный выбор режима\n"
             "ресайза при инференсе (поле ниже)."
         )
-        ov_form.addRow("resize_mode (train):", self._resize_mode_override)
+        ov_form.addRow(compact_parameters(("Классов:", self._num_classes_override),
+                                          ("Resize train:", self._resize_mode_override)))
+        ov_form.addRow(self._normalize_override)
 
         self._inference_resize_label = QLabel("Режим ресайза при ИНФЕРЕНСЕ:")
         self._inference_resize_override = QComboBox()
@@ -526,6 +517,8 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 6, 5, 5)
+        layout.setSpacing(4)
 
         # ---------- Файл модели ----------
         path_layout = QHBoxLayout()
@@ -545,13 +538,12 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
         # ---------- Backbone ----------
         self._backbone = QComboBox()
         self._backbone.addItems(["resnet50", "resnet101", "mobilenet_v3", "xception"])
-        layout.addLayout(self._row("Backbone", self._backbone))
 
         # ---------- Output stride ----------
         self._output_stride = QComboBox()
         self._output_stride.addItems(["8", "16", "32"])
         self._output_stride.setCurrentText("16")
-        layout.addLayout(self._row("Output stride", self._output_stride))
+        layout.addLayout(compact_parameters(('Backbone:', self._backbone), ('Stride:', self._output_stride)))
 
         # ---------- Input size (read-only — читается из meta) ----------
         self._input_size = QLineEdit()
@@ -563,7 +555,7 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
         self._output_activation = QLineEdit()
         self._output_activation.setReadOnly(True)
         self._output_activation.setPlaceholderText("Читается из метаданных модели")
-        layout.addLayout(self._row("Активация", self._output_activation))
+        layout.addLayout(compact_parameters(('Вход:', self._input_size), ('Активация:', self._output_activation)))
 
         # ---------- Threshold ----------
         self._threshold = QDoubleSpinBox()
@@ -581,7 +573,8 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
         # ---------- Override-параметры ----------
         ov_group = QGroupBox("Override параметров инференса (если нет в meta)")
         ov_form = QFormLayout()
-        ov_form.setSpacing(8)
+        ov_form.setSpacing(3)
+        ov_form.setContentsMargins(4, 4, 4, 4)
         ov_group.setLayout(ov_form)
 
         self._num_classes_override = QSpinBox()
@@ -595,7 +588,6 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
             "  • >2 → multiclass (argmax, threshold не используется).\n\n"
             "Активно только если параметра нет в *_meta.json."
         )
-        ov_form.addRow("num_classes:", self._num_classes_override)
 
         self._normalize_override = QCheckBox("Применять ImageNet-нормализацию")
         self._normalize_override.setChecked(False)
@@ -604,7 +596,6 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
             "Только если модель обучалась с нормализацией. Иначе предсказания "
             "будут некорректны."
         )
-        ov_form.addRow("Нормализация:", self._normalize_override)
 
         self._resize_mode_override = QComboBox()
         self._resize_mode_override.addItems(VALID_TRAIN_RESIZE_MODES)
@@ -617,7 +608,9 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
             "  • random_crop — случайный кроп (только обучение).\n\n"
             "Для DeepLab обычно используется hard."
         )
-        ov_form.addRow("resize_mode (train):", self._resize_mode_override)
+        ov_form.addRow(compact_parameters(("Классов:", self._num_classes_override),
+                                          ("Resize train:", self._resize_mode_override)))
+        ov_form.addRow(self._normalize_override)
 
         self._inference_resize_label = QLabel("Режим ресайза при ИНФЕРЕНСЕ:")
         self._inference_resize_override = QComboBox()
@@ -922,6 +915,8 @@ class CustomONNXInferenceSettings(BaseInferenceSettings):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 6, 5, 5)
+        layout.setSpacing(4)
 
         path_layout = QHBoxLayout()
         self._model_path = QLineEdit()
