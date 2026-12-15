@@ -111,3 +111,19 @@ class CollapsibleSection(QWidget):
         self.content.setVisible(expanded)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred if expanded else QSizePolicy.Maximum)
         self.updateGeometry()
+
+
+def compact_form_pair(form, first, second):
+    """Combine two adjacent ordinary form rows; keep original labels/widgets."""
+    row, role = form.getWidgetPosition(first)
+    next_row, next_role = form.getWidgetPosition(second)
+    if row < 0 or next_row != row + 1:
+        return False
+    labels = [form.labelForField(first), form.labelForField(second)]
+    if not all(isinstance(label, QLabel) for label in labels):
+        return False
+    # Keep references to the removed layout items until the fields are
+    # transferred. takeRow never deletes the existing widgets.
+    removed = (form.takeRow(next_row), form.takeRow(row))
+    form.insertRow(row, compact_parameters((labels[0], first), (labels[1], second)))
+    return True
