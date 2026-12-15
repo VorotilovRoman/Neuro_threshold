@@ -28,6 +28,7 @@ from ui.sam.panel import AutoLabelStack, SamPanel
 from ui.unet_labeler import UnetLabelerPanel
 from ui.segmentation.prompt_view import PromptInputView
 from ui.log_widget import LogWidget
+from ui.workspace_ui import CollapsibleSection, compact_parameters
 
 
 def setup_layout_dataset_ui(parent):
@@ -201,23 +202,35 @@ def setup_layout_dataset_ui(parent):
     # ----- Правая часть: авторазметка, объекты, лог -----
     right_widget = QWidget()
     right_layout = QVBoxLayout(right_widget)
-    tools = QGroupBox("Инструменты разметки")
+    tools = QWidget()
     tools_layout = QVBoxLayout(tools)
+    tools_layout.setContentsMargins(2, 2, 2, 2)
+    top_layout.setSpacing(3)
     tools_layout.addLayout(top_layout)
-    right_layout.addWidget(tools)
+    parent.tools_section = CollapsibleSection('Инструменты разметки', tools)
+    right_layout.addWidget(parent.tools_section)
+
+    auto_content = QWidget()
+    auto_content_layout = QVBoxLayout(auto_content)
+    auto_content_layout.setContentsMargins(2, 2, 2, 2)
+    auto_content_layout.setSpacing(3)
 
     provider_row = QHBoxLayout()
     provider_row.addWidget(QLabel("Авторазметка:"))
     parent.auto_backend_combo = QComboBox()
     parent.auto_backend_combo.addItems(["YOLO", "SAM", "U-Net"])
     provider_row.addWidget(parent.auto_backend_combo, 1)
-    right_layout.addLayout(provider_row)
+    auto_content_layout.addLayout(provider_row)
     parent.auto_stack = AutoLabelStack()
-    right_layout.addWidget(parent.auto_stack)
+    auto_content_layout.addWidget(parent.auto_stack)
+    parent.auto_section = CollapsibleSection('Авторазметка', auto_content)
+    right_layout.addWidget(parent.auto_section)
 
     # --- Группа автразметки YOLO (сверху справа) ---
     parent.auto_group = QGroupBox("Авторазметка YOLO")
     auto_layout = QVBoxLayout(parent.auto_group)
+    auto_layout.setContentsMargins(4, 5, 4, 4)
+    auto_layout.setSpacing(3)
 
     # Путь к модели
     auto_model_row = QHBoxLayout()
@@ -230,37 +243,36 @@ def setup_layout_dataset_ui(parent):
     auto_layout.addLayout(auto_model_row)
 
     # Параметры инференса
-    auto_params = QGridLayout()
 
-    auto_params.addWidget(QLabel("conf:"), 0, 0)
     parent.auto_conf_spin = QDoubleSpinBox()
     parent.auto_conf_spin.setRange(0.0, 1.0)
     parent.auto_conf_spin.setSingleStep(0.05)
     parent.auto_conf_spin.setDecimals(2)
     parent.auto_conf_spin.setValue(0.25)
-    auto_params.addWidget(parent.auto_conf_spin, 0, 1)
 
-    auto_params.addWidget(QLabel("iou:"), 1, 0)
     parent.auto_iou_spin = QDoubleSpinBox()
     parent.auto_iou_spin.setRange(0.0, 1.0)
     parent.auto_iou_spin.setSingleStep(0.05)
     parent.auto_iou_spin.setDecimals(2)
     parent.auto_iou_spin.setValue(0.45)
-    auto_params.addWidget(parent.auto_iou_spin, 1, 1)
 
-    auto_params.addWidget(QLabel("imgsz:"), 2, 0)
     parent.auto_imgsz_spin = QSpinBox()
     parent.auto_imgsz_spin.setRange(64, 4096)
     parent.auto_imgsz_spin.setSingleStep(32)
     parent.auto_imgsz_spin.setValue(640)
-    auto_params.addWidget(parent.auto_imgsz_spin, 2, 1)
 
-    auto_params.addWidget(QLabel("device:"), 3, 0)
     parent.auto_device_combo = QComboBox()
     parent.auto_device_combo.addItems(["auto", "cpu", "0", "mps"])
-    auto_params.addWidget(parent.auto_device_combo, 3, 1)
 
-    auto_layout.addLayout(auto_params)
+    parent.auto_max_det_spin = QSpinBox()
+    parent.auto_max_det_spin.setRange(1, 100000)
+    parent.auto_max_det_spin.setValue(3000)
+    parent.auto_max_det_spin.setSingleStep(100)
+    parent.auto_max_det_spin.setToolTip('Максимум детекций YOLO на снимок; при SAHI — на каждый тайл. Повышение лимита может увеличить время и расход памяти. Экспорт с встроенным NMS может иметь собственный фиксированный предел.')
+    auto_layout.addLayout(compact_parameters(
+        ('Conf:', parent.auto_conf_spin), ('IoU:', parent.auto_iou_spin),
+        ('imgsz:', parent.auto_imgsz_spin), ('Max det:', parent.auto_max_det_spin),
+        ('Устр.:', parent.auto_device_combo)))
     from ui.sahi_inference import SahiInferenceSettings
     parent.auto_sahi = SahiInferenceSettings()
     auto_layout.addWidget(parent.auto_sahi)
@@ -372,7 +384,7 @@ def setup_layout_dataset_ui(parent):
     right_layout.addWidget(parent.validation_status_label)
 
     # --- Список объектов ---
-    objects_group = QGroupBox("Объекты")
+    objects_group = QWidget()
     objects_layout = QVBoxLayout()
     parent.object_list = QListWidget()
     parent.object_list.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -409,8 +421,11 @@ def setup_layout_dataset_ui(parent):
     hint_label.setWordWrap(True)
     objects_layout.addWidget(hint_label)
 
+    objects_layout.setContentsMargins(2, 2, 2, 2)
+    objects_layout.setSpacing(3)
     objects_group.setLayout(objects_layout)
-    right_layout.addWidget(objects_group, 2)
+    parent.objects_section = CollapsibleSection('Объекты', objects_group)
+    right_layout.addWidget(parent.objects_section, 2)
 
     # --- Лог ---
     parent.log_widget = LogWidget(show_clear_btn=True, show_progress=False)
