@@ -35,7 +35,8 @@
       "test_cluster_audit",
       "test_annotation_primitives",
       "test_sahi_segments",
-      "test_primitive_settings"
+      "test_primitive_settings",
+      "test_refine_bga_polygons"
     ]
   },
   "common": {
@@ -96,7 +97,8 @@
       "test_annotation_primitives",
       "test_primitive_drawing_ui",
       "test_sahi_segments",
-      "test_primitive_settings"
+      "test_primitive_settings",
+      "test_refine_bga_polygons"
     ]
   },
   "full": {
