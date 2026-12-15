@@ -1181,6 +1181,7 @@ class Labeler(QMainWindow):
         conf = float(self.auto_conf_spin.value())
         iou = float(self.auto_iou_spin.value())
         imgsz = int(self.auto_imgsz_spin.value())
+        max_det = int(self.auto_max_det_spin.value())
         sahi = self.auto_sahi.get_params()
         device = self._resolve_auto_device(sliced=sahi is not None)
         if sahi is not None:
@@ -1192,7 +1193,7 @@ class Labeler(QMainWindow):
                         _annotation_signature(self.current_annotations))
             started = state_key()
             results = run_background_sync(self, lambda event,advanced: predict_yolo(model,img_bgr,sahi=sahi,
-                conf=conf,iou=iou,imgsz=imgsz,device=device,
+                conf=conf,iou=iou,imgsz=imgsz,max_det=max_det,device=device,
                 progress=advanced, cancel=lambda:event.is_set() or (cancel is not None and cancel())),
                 'Авторазметка YOLO + SAHI',with_progress=True)
             if cancel is not None and cancel():
