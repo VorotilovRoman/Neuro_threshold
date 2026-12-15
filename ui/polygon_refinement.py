@@ -55,6 +55,37 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
     return image, rows
 
 
+def refine_dataset_frame(image, annotations, parameters, cancel):
+    """Return a full frame with only evidence-approved Segment rows replaced."""
+    from ui.auto_label import BatchProposal
+    from utils_new.annotations.bga_refinement import refine_annotations
+
+    if cancel.is_set():
+        raise CancelledError()
+    indices = [i for i, ann in enumerate(annotations) if ann and ann[0] == 'segment']
+    counts = dict(refined=0, review=0, unchanged=0, no_segments=int(not indices))
+    updated = list(annotations)
+    if not indices:
+        return BatchProposal(updated, refinement_counts=counts)
+    records = refine_annotations(image, annotations, indices, **parameters, cancel=cancel)
+    if cancel.is_set():
+        raise CancelledError()
+    if sorted(record['index'] for record in records) != indices:
+        raise ValueError('Неполный или повторяющийся результат уточнения')
+    for record in records:
+        index = record['index']
+        replacement = record['replacement']
+        if replacement is not None:
+            if (record['status'] != 'refined' or replacement[0] != 'segment'
+                    or replacement[1] != annotations[index][1]):
+                raise ValueError('Некорректный результат уточнения')
+            updated[index] = replacement
+            counts['refined'] += 1
+        else:
+            counts['review' if record['status'] == 'review' else 'unchanged'] += 1
+    return BatchProposal(updated, refinement_counts=counts)
+
+
 class RefinementTask(BackgroundTask):
     def __init__(self, path, annotations, indices, parameters, stamp, expected_size=None):
         super().__init__()
