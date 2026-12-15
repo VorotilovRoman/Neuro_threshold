@@ -146,7 +146,8 @@ class AutoLabelController(QObject):
         owner.unet_panel.reset_preview.clicked.connect(owner.unet_controller.invalidate)
         owner.auto_backend_combo.currentIndexChanged.connect(self.provider_changed)
         for signal in (owner.auto_conf_spin.valueChanged, owner.auto_iou_spin.valueChanged,
-                       owner.auto_imgsz_spin.valueChanged, owner.auto_device_combo.currentIndexChanged,
+                       owner.auto_imgsz_spin.valueChanged, owner.auto_max_det_spin.valueChanged,
+                        owner.auto_device_combo.currentIndexChanged,
                        owner.chk_auto_to_bbox.toggled, owner.chk_auto_convex_hull.toggled,
                        owner.chk_auto_replace.toggled, owner.auto_sahi.changed):
             signal.connect(self.invalidate)
@@ -279,7 +280,7 @@ class AutoLabelController(QObject):
         o = self.owner
         sahi = deepcopy(o.auto_sahi.get_params())
         return dict(conf=float(o.auto_conf_spin.value()), iou=float(o.auto_iou_spin.value()),
-                    imgsz=int(o.auto_imgsz_spin.value()), device=o._resolve_auto_device(sliced=sahi is not None),
+                    imgsz=int(o.auto_imgsz_spin.value()), max_det=int(o.auto_max_det_spin.value()), device=o._resolve_auto_device(sliced=sahi is not None),
                     sahi=sahi, to_bbox=o.chk_auto_to_bbox.isChecked(),
                     convex_hull=o.chk_auto_convex_hull.isChecked(), preprocessing=deepcopy(calculation_options(o)))
 
