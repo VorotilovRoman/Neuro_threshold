@@ -251,6 +251,7 @@ class Labeler(QMainWindow):
         self.log_widget.setVisible(False)
 
         settings.settings_changed.connect(self.on_global_settings_changed)
+        settings.primitive_settings_changed.connect(self.on_primitive_settings_changed)
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,True)
         self.task_modes.controls.current_changed.connect(self.unet_controller.provider_changed)
@@ -330,7 +331,7 @@ class Labeler(QMainWindow):
                       join=self.primitive_join.currentData(), error=self.primitive_error.value())
         if values == settings.current.get('annotation_primitives'):
             return
-        if not settings.save({**settings.current, 'annotation_primitives': values}):
+        if not settings.save_primitive_settings(values):
             self.log('Не удалось сохранить параметры геометрических инструментов.')
 
     def _apply_primitive_options(self, *_):
@@ -1977,18 +1978,21 @@ class Labeler(QMainWindow):
     def toggle_histogram(self, checked):
         set_panel_visible(self.toggle_hist_btn, self.hist_container, "гистограмму", checked)
 
+    def on_primitive_settings_changed(self, _values=None):
+        from PyQt5.QtCore import QSignalBlocker
+        widgets = (self.primitive_cap, self.primitive_join,
+                   self.primitive_sides, self.primitive_width, self.primitive_error)
+        blockers = [QSignalBlocker(widget) for widget in widgets]
+        try:
+            self._restore_primitive_options()
+        finally:
+            for blocker in blockers:
+                blocker.unblock()
+        self._apply_primitive_options()
+
     def on_global_settings_changed(self, new_settings=None):
         if new_settings is not None:
-            from PyQt5.QtCore import QSignalBlocker
-            widgets = (self.primitive_cap, self.primitive_join,
-                       self.primitive_sides, self.primitive_width, self.primitive_error)
-            blockers = [QSignalBlocker(widget) for widget in widgets]
-            try:
-                self._restore_primitive_options()
-            finally:
-                for blocker in blockers:
-                    blocker.unblock()
-            self._apply_primitive_options()
+            self.on_primitive_settings_changed()
         if self.image_paths:
             self.update_image_display()
             # Сохраняем текущее выделение при пересборке списка.
