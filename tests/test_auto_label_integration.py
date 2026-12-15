@@ -107,8 +107,16 @@ with TemporaryDirectory() as directory:
     assert not owner.image_view.prompt_preview
     shared.preview_yolo()
     wait(lambda: not shared.busy)
+    owner.auto_conf_spin.setValue(.4)
+    assert shared.preview is None and not owner.image_view.prompt_preview
+    shared.preview_yolo()
+    wait(lambda: not shared.busy)
+    assert shared.preview is not None
     owner.auto_max_det_spin.setValue(1200)
     assert shared.preview is None and not owner.image_view.prompt_preview
+    values,kind=owner._auto_infer_one(np.zeros((100,100,3),np.uint8))
+    assert kind=='detect' and values==[ANN]
+    assert owner.auto_model.calls[-1]['max_det']==1200
     shared.controls['YOLO'][0].setChecked(True)
     with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
         shared.batch_yolo()
