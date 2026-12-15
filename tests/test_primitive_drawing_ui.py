@@ -112,3 +112,55 @@ view.close()
                              env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+    def test_separate_buttons_activate_tools_and_show_parameters(self):
+        code = r'''
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import numpy as np
+from PyQt5.QtCore import Qt, QElapsedTimer
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from tabs.layout_dataset import Labeler
+from utils_new.import_export.images import write_image
+app = QApplication([])
+owner = Labeler()
+owner.resize(1200, 900)
+owner.show()
+with TemporaryDirectory() as tmp:
+    path = Path(tmp) / "frame.png"
+    write_image(path, np.zeros((80, 120), np.uint8))
+    owner._load_images([str(path)])
+    timer = QElapsedTimer()
+    timer.start()
+    while not owner._current_frame_ready() and timer.elapsed() < 15000:
+        QTest.qWait(10)
+    assert owner._current_frame_ready()
+    expected = {"circle", "ellipse", "triangle", "regular_polygon", "line", "polyline", "freehand_line"}
+    assert set(owner.primitive_buttons) == expected
+    assert len({id(b) for b in owner.primitive_buttons.values()}) == 7
+    assert not hasattr(owner, "primitive_combo")
+    for tool, button in owner.primitive_buttons.items():
+        button.click()
+        app.processEvents()
+        assert button.isChecked() and owner.image_view.current_tool == tool, tool
+        assert sum(b.isChecked() for b in owner.tool_group.buttons()) == 1
+        assert owner.primitive_width.isHidden() == (tool not in ("line","polyline","freehand_line"))
+        assert owner.primitive_sides.isHidden() == (tool != "regular_polygon")
+        assert owner.primitive_join.isHidden() == (tool not in ("polyline","freehand_line"))
+    owner.btn_tool_rect.click()
+    assert owner.image_view.current_tool == "rect"
+    assert owner.primitive_width.isHidden()
+    owner.btn_tool_freehand_line.click()
+    owner.reset_drawing_tool()
+    assert not any(b.isChecked() for b in owner.tool_group.buttons())
+    assert owner.primitive_width.isHidden()
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
+        owner.close()
+'''
+        result = run_process([sys.executable, "-c", code], cwd=ROOT,
+                             env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

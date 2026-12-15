@@ -195,13 +195,12 @@ class Labeler(QMainWindow):
         # --- Инструменты рисования ---
         self.tool_group.buttonClicked.connect(self.on_tool_selected)
         self._restore_primitive_options()
-        self.primitive_combo.currentIndexChanged.connect(self._primitive_tool_changed)
         self.primitive_sides.valueChanged.connect(self._apply_primitive_options)
         self.primitive_width.valueChanged.connect(self._apply_primitive_options)
         self.primitive_cap.currentIndexChanged.connect(self._apply_primitive_options)
         self.primitive_join.currentIndexChanged.connect(self._apply_primitive_options)
         self.primitive_error.valueChanged.connect(self._apply_primitive_options)
-        for combo in (self.primitive_combo, self.primitive_cap, self.primitive_join):
+        for combo in (self.primitive_cap, self.primitive_join):
             combo.activated.connect(self._save_primitive_options)
         for spin in (self.primitive_sides, self.primitive_width, self.primitive_error):
             spin.editingFinished.connect(self._save_primitive_options)
@@ -299,34 +298,33 @@ class Labeler(QMainWindow):
             return "obb"
         if self.btn_tool_segment_line.isChecked():  # NEW
             return "segment_line"
-        if self.btn_tool_primitive.isChecked():
-            return self.primitive_combo.currentData()
+        for tool, button in self.primitive_buttons.items():
+            if button.isChecked():
+                return tool
         return None
 
     def _uncheck_all_tools(self):
         self.tool_group.setExclusive(False)
-        for b in (
-            self.btn_tool_rect,
-            self.btn_tool_segment,
-            self.btn_tool_obb,
-            self.btn_tool_segment_line,
-            self.btn_tool_primitive,
-        ):  # NEW
-            b.setChecked(False)
+        for button in self.tool_group.buttons():
+            button.setChecked(False)
         self.tool_group.setExclusive(True)
+        self._apply_primitive_options()
 
     def _restore_primitive_options(self):
         from utils_new.configuration.settings_store import validate_primitive_settings
         values = validate_primitive_settings(settings.current.get('annotation_primitives', {}))
-        for combo, key in ((self.primitive_combo, 'tool'), (self.primitive_cap, 'cap'),
-                           (self.primitive_join, 'join')):
+        self._last_primitive_tool = values['tool']
+        for combo, key in ((self.primitive_cap, 'cap'), (self.primitive_join, 'join')):
             combo.setCurrentIndex(combo.findData(values[key]))
         self.primitive_sides.setValue(values['sides'])
         self.primitive_width.setValue(values['width'])
         self.primitive_error.setValue(values['error'])
 
     def _save_primitive_options(self, *_):
-        values = dict(tool=self.primitive_combo.currentData(), sides=self.primitive_sides.value(),
+        active = self._active_tool_name()
+        if active in self.primitive_buttons:
+            self._last_primitive_tool = active
+        values = dict(tool=self._last_primitive_tool, sides=self.primitive_sides.value(),
                       width=self.primitive_width.value(), cap=self.primitive_cap.currentData(),
                       join=self.primitive_join.currentData(), error=self.primitive_error.value())
         if values == settings.current.get('annotation_primitives'):
@@ -335,22 +333,18 @@ class Labeler(QMainWindow):
             self.log('Не удалось сохранить параметры геометрических инструментов.')
 
     def _apply_primitive_options(self, *_):
-        tool = self.primitive_combo.currentData()
+        tool = self._active_tool_name()
+        line_tools = ("line", "polyline", "freehand_line")
         self.primitive_sides.setVisible(tool == "regular_polygon")
-        self.primitive_width.setVisible(tool in ("line", "polyline"))
-        self.primitive_cap.setVisible(tool in ("line", "polyline"))
-        self.primitive_join.setVisible(tool == "polyline")
-        self.primitive_error.setVisible(tool in ('circle', 'ellipse', 'line', 'polyline'))
+        self.primitive_width.setVisible(tool in line_tools)
+        self.primitive_cap.setVisible(tool in line_tools)
+        self.primitive_join.setVisible(tool in ("polyline", "freehand_line"))
+        self.primitive_error.setVisible(tool in ("circle", "ellipse", *line_tools))
         self.image_view.set_primitive_options(
             sides=self.primitive_sides.value(), width=self.primitive_width.value(),
             cap=self.primitive_cap.currentData(), join=self.primitive_join.currentData(),
             error=self.primitive_error.value(),
         )
-
-    def _primitive_tool_changed(self, *_):
-        self._apply_primitive_options()
-        if self.btn_tool_primitive.isChecked() and self._current_frame_ready():
-            self.on_tool_selected(self.btn_tool_primitive)
 
     def on_tool_selected(self, btn):
         self.sam_controller.stop_tool()
@@ -362,10 +356,11 @@ class Labeler(QMainWindow):
             tool = "obb"
         elif btn is self.btn_tool_segment_line:  # NEW
             tool = "segment_line"
-        elif btn is self.btn_tool_primitive:
-            tool = self.primitive_combo.currentData()
         else:
-            return
+            tool = next((name for name, button in self.primitive_buttons.items() if button is btn), None)
+            if tool is None:
+                return
+        self._apply_primitive_options()
 
         if not self.image_paths:
             self.log(f"Инструмент: {tool} (изображения не загружены).")
@@ -375,6 +370,8 @@ class Labeler(QMainWindow):
             self.image_view.set_edit_mode(False)
         self.image_view.set_selected_index(-1)
         self.image_view.set_drawing_tool(tool)
+        if tool in self.primitive_buttons:
+            self._save_primitive_options()
         self.image_view.setFocus()
         self.log(f"Инструмент: {tool}")
 
@@ -1029,8 +1026,8 @@ class Labeler(QMainWindow):
         self.btn_tool_segment.setEnabled(has_images)
         self.btn_tool_obb.setEnabled(has_images)
         self.btn_tool_segment_line.setEnabled(has_images)
-        self.btn_tool_primitive.setEnabled(has_images)
-        self.primitive_combo.setEnabled(has_images)
+        for button in self.primitive_buttons.values():
+            button.setEnabled(has_images)
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0
@@ -1968,9 +1965,8 @@ class Labeler(QMainWindow):
     def on_global_settings_changed(self, new_settings=None):
         if new_settings is not None:
             from PyQt5.QtCore import QSignalBlocker
-            widgets = (self.primitive_combo, self.primitive_cap, self.primitive_join,
+            widgets = (self.primitive_cap, self.primitive_join,
                        self.primitive_sides, self.primitive_width, self.primitive_error)
-            old_tool = self.primitive_combo.currentData()
             blockers = [QSignalBlocker(widget) for widget in widgets]
             try:
                 self._restore_primitive_options()
@@ -1978,8 +1974,6 @@ class Labeler(QMainWindow):
                 for blocker in blockers:
                     blocker.unblock()
             self._apply_primitive_options()
-            if self.btn_tool_primitive.isChecked() and old_tool != self.primitive_combo.currentData():
-                self.image_view.set_drawing_tool(self.primitive_combo.currentData())
         if self.image_paths:
             self.update_image_display()
             # Сохраняем текущее выделение при пересборке списка.
