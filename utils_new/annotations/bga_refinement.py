@@ -350,8 +350,58 @@ def reject_joint_overlaps(proposed):
                     item[3]=None; item[4].update(status='review',reason='joint_overlap')
 
 
+def combine_refinement_candidates(raw, processed):
+    """Choose between independently evaluated contours for the same object.
+
+    Prefer an independently accepted contour. When both pass but disagree
+    materially, require manual review rather than inventing an average.
+    Compare support and unsupported arc (not raw intensity amplitudes).
+    """
+    from shapely.geometry import Polygon
+
+    def rank(result):
+        new, info, _ = result
+        return (new is not None, info.get('support') or 0.,
+                -(info.get('unsupported_arc_deg') if info.get('unsupported_arc_deg') is not None else 360.),
+                info.get('iou') or 0.)
+
+    def geometry(result):
+        points = result[0]
+        if points is None:
+            points = result[1].get('candidate_px')
+        if points is None:
+            return None
+        shape = Polygon(points)
+        return shape if shape.is_valid and shape.area > 0 else None
+
+    # Prefer a visible review candidate over a failure with no candidate.
+    # If neither pass can improve, preserve an explicit unchanged result.
+    accepted = [i for i, value in enumerate((raw, processed)) if value[0] is not None]
+    values = (raw, processed)
+    if accepted:
+        chosen = max(accepted, key=lambda i: rank(values[i]))
+    else:
+        unchanged = [i for i, value in enumerate(values) if value[1]['status'] == 'unchanged']
+        visible = [i for i, value in enumerate(values) if geometry(value) is not None]
+        chosen = unchanged[0] if unchanged else (max(visible, key=lambda i: rank(values[i])) if visible else 0)
+    new, info, bounds = values[chosen]
+    info = dict(info)
+    info.update(input_source=('raw', 'processed')[chosen],
+                combined=True,
+                raw_status=raw[1]['status'], processed_status=processed[1]['status'],
+                raw_support=raw[1].get('support'), processed_support=processed[1].get('support'))
+    if len(accepted) == 2:
+        a, b = geometry(raw), geometry(processed)
+        agreement = a.intersection(b).area / a.union(b).area if a is not None and b is not None else 0.
+        info['input_agreement'] = round(agreement, 4)
+        if agreement < .85:
+            info.update(status='review', reason='input_disagreement', candidate_px=np.asarray(new).tolist())
+            new = None
+    return new, info, bounds
+
+
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, smooth_contour=False, cancel=None, progress=lambda done, total: None):
+                       min_iou=.50, smooth_contour=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -365,6 +415,8 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     if not .1 <= margin <= 1 or not .5 <= min_support <= 1 or not .3 <= min_iou <= 1:
         raise ValueError('Invalid refinement parameters')
     h, w = image.shape[:2]
+    if alternate_image is not None and alternate_image.shape[:2] != (h, w):
+        raise ValueError('Alternate image must preserve the source geometry')
     size = ImageSize(w, h)
     rows = {}
     for index, ann in enumerate(annotations):
@@ -395,6 +447,11 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             neighbors = [q for j, (_, q) in rows.items() if j != index]
             new, info, bounds = refine(image, p, neighbors, margin=margin,
                                        min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
+            if alternate_image is not None:
+                checkpoint()
+                alternate = refine(alternate_image, p, neighbors, margin=margin,
+                                   min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
+                new, info, bounds = combine_refinement_candidates((new, info, bounds), alternate)
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()
