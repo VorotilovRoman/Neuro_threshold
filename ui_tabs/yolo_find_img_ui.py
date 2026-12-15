@@ -134,10 +134,10 @@ class setup_yolo_find_img_ui(object):
 
         # --- Дополнительные критерии (все в одной строке) ---
         self.criteria_group = QGroupBox("Дополнительные критерии")
-        criteria_layout = QHBoxLayout(self.criteria_group)
-        criteria_layout.setSpacing(8)
+        from ui.workspace_ui import compact_parameters
+        criteria_layout = QVBoxLayout(self.criteria_group)
+        criteria_layout.setSpacing(3)
 
-        criteria_layout.addWidget(QLabel("Отступ от краёв (px):"))
         self.edge_margin_spin = QSpinBox()
         self.edge_margin_spin.setRange(0, 2000)
         self.edge_margin_spin.setValue(0)
@@ -147,9 +147,7 @@ class setup_yolo_find_img_ui(object):
             "N > 0 — бокс объекта на ИСХОДНОМ снимке должен быть не ближе N px "
             "к каждому краю кадра (сверху, снизу, слева, справа)."
         )
-        criteria_layout.addWidget(self.edge_margin_spin)
 
-        criteria_layout.addWidget(QLabel("Мин. размер (%):"))
         self.min_object_size_spin = QDoubleSpinBox()
         self.min_object_size_spin.setRange(0.0, 100.0)
         self.min_object_size_spin.setDecimals(2)
@@ -161,9 +159,7 @@ class setup_yolo_find_img_ui(object):
             "N > 0 — площадь бокса объекта должна быть ≥ N% от площади кадра.\n"
             "Например, 0.5 — объект занимает не меньше 0.5% площади снимка."
         )
-        criteria_layout.addWidget(self.min_object_size_spin)
 
-        criteria_layout.addWidget(QLabel("Макс. размер (%):"))
         self.max_object_size_spin = QDoubleSpinBox()
         self.max_object_size_spin.setRange(0.0, 100.0)
         self.max_object_size_spin.setDecimals(2)
@@ -176,9 +172,9 @@ class setup_yolo_find_img_ui(object):
             "Например, 90 — объект занимает не больше 90% площади снимка.\n"
             "Полезно, чтобы исключить кадры, где объект «занимает весь снимок»."
         )
-        criteria_layout.addWidget(self.max_object_size_spin)
 
-        criteria_layout.addStretch()
+        criteria_layout.addLayout(compact_parameters(('Край, px:', self.edge_margin_spin),
+            ('Мин. %:', self.min_object_size_spin), ('Макс. %:', self.max_object_size_spin)))
         self.criteria_group.setToolTip(
             "Все три критерия применяются одновременно. Снимок попадает в результаты, "
             "если хотя бы один объект целевого класса удовлетворяет всем активным условиям."
