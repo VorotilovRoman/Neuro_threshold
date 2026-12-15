@@ -71,6 +71,7 @@ def file_stamp(path):
 class BatchProposal:
     annotations: list
     warnings: tuple = ()
+    refinement_counts: dict = None
 
 
 class LabelSourceError(ValueError):
@@ -80,9 +81,10 @@ class LabelSourceError(ValueError):
 class BatchTask(BackgroundTask):
     item_ready = pyqtSignal(object)
 
-    def __init__(self, rows, resize, infer, only_missing):
+    def __init__(self, rows, resize, infer, only_missing, *, native=False):
         super().__init__()
         self.rows, self.resize, self.infer, self.only_missing = rows, resize, infer, only_missing
+        self.native = native
 
     def run(self):
         total = len(self.rows)
@@ -90,8 +92,21 @@ class BatchTask(BackgroundTask):
             if self.cancelled:
                 break
             try:
-                item = load_one_image_item(path, resize_enabled=self.resize, max_side=1024,
-                                           load_annotations_flag=False)
+                image_stamp = None
+                if self.native:
+                    from utils_new.import_export.images import read_image_with_fallback
+                    image_stamp = file_stamp(Path(path))
+                    image = read_image_with_fallback(path)
+                    if (image_stamp is None or image is None or image.ndim not in (2, 3)
+                            or min(image.shape[:2]) < 1
+                            or (image.ndim == 3 and image.shape[2] not in (1, 3, 4))):
+                        raise ValueError('Не удалось прочитать исходный снимок')
+                    if image_stamp != file_stamp(Path(path)):
+                        raise ValueError('Исходный снимок изменился при чтении')
+                    item = dict(image=image, source_size=(image.shape[1], image.shape[0]))
+                else:
+                    item = load_one_image_item(path, resize_enabled=self.resize, max_side=1024,
+                                               load_annotations_flag=False)
                 if item is None:
                     raise ValueError('Не удалось прочитать снимок')
                 try:
@@ -110,7 +125,11 @@ class BatchTask(BackgroundTask):
                         break
                     if not isinstance(proposal, BatchProposal):
                         proposal = BatchProposal(proposal)
+                    if self.native and image_stamp != file_stamp(Path(path)):
+                        raise ValueError('Исходный снимок изменился во время уточнения')
                     value = ('ok', index, path, existing, disk, proposal.annotations, None, label, stamp, proposal.warnings)
+                    if self.native:
+                        value += (dict(image_stamp=image_stamp, counts=proposal.refinement_counts or {}),)
             except CancelledError:
                 self.cancel()
                 break
@@ -180,6 +199,8 @@ class AutoLabelController(QObject):
     def active(self, key):
         o = self.owner
         tasks = getattr(o, 'task_modes', None)
+        if key == 'BGA':
+            return tasks is None or tasks.stack.currentIndex() == 0
         return (tasks is None or tasks.stack.currentIndex() == 0) and o.auto_stack.currentWidget() is {
             'YOLO': o.auto_group, 'U-Net': o.unet_panel, 'SAM': o.sam_panel}[key]
 
@@ -347,7 +368,11 @@ class AutoLabelController(QObject):
         self.status('YOLO', f'Принято объектов: {len(anns)}. Сохраните разметку.')
 
     def status(self, key, message):
-        self.controls[key][2].setText(message)
+        if key == 'BGA':
+            self.owner.refinement_status.setText(message)
+            self.owner.refinement_status.show()
+        else:
+            self.controls[key][2].setText(message)
         self.owner.log(f'[{key}] {message}')
 
     def _start(self, job, key, title):
@@ -381,7 +406,14 @@ class AutoLabelController(QObject):
                     stats = self.stats
                     self.owner._update_validation_status()
                     self.owner._apply_validation_colors_to_list()
-                    self.status(self.provider, ('Отменено. ' if job.cancelled else 'Завершено. ') +
+                    if self.provider == 'BGA':
+                        self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
+                            f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
+                            f"Полигонов уточнено: {stats['refined']}; на проверку: {stats['review']}; "
+                            f"без изменений: {stats['unchanged']}; снимков без Segment: {stats['no_segments']}. "
+                            f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
+                    else:
+                        self.status(self.provider, ('Отменено. ' if job.cancelled else 'Завершено. ') +
                                 f"Обработано: {stats['ok']}; пропущено: {stats['skip']}; "
                                 f"без объектов: {stats['empty']}; ошибок: {stats['error']}; "
                                 f"объектов: {stats['objects']}; предупреждений: {stats['warnings']}; "
@@ -487,19 +519,36 @@ class AutoLabelController(QObject):
                          'Подсказки текущего снимка масштабируются на весь датасет. Геометрическая подсказка не ищет все объекты автоматически.',
                          refine=refine)
 
+    def batch_refine_polygons(self, parameters):
+        """Use the shared protected batch path, without a model or display resize."""
+        from ui.polygon_refinement import refine_dataset_frame
+        params = deepcopy(parameters)
+        self.start_batch('BGA', lambda image, cancel, index, existing:
+                         refine_dataset_frame(image, existing, params, cancel),
+                         True, refine=True)
+
     def start_batch(self, key, infer, replace, note='', refine=False):
         o = self.owner
         if not self.can_start(key) or not o.image_paths:
             return
-        missing, protect, _ = self.controls[key]
-        only_missing, keep_empty = missing.isChecked(), protect.isChecked()
+        native = key == 'BGA'
+        if native:
+            only_missing, keep_empty = False, True
+        else:
+            missing, protect, _ = self.controls[key]
+            only_missing, keep_empty = missing.isChecked(), protect.isChecked()
         if refine and only_missing:
             self.status(key, 'Для уточнения рамок отключите режим только неразмеченных.')
             return
         session = self.session()
-        if QMessageBox.question(o, key, f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
-                + ('Заменить существующие аннотации.' if replace else 'Дополнить существующие аннотации.')
-                + '\n' + note + '\nРезультаты останутся в памяти до Save All.',
+        prompt = (f'Уточнить все Segment загруженного датасета ({len(o.image_paths)} снимков)?\n'
+                  'Только достоверные изменения. Остальные метки сохраняются. '
+                  'При остановке уже обработанные снимки останутся в памяти.\n'
+                  'TXT записываются отдельно через Save All.' if native else
+                  f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
+                  + ('Заменить существующие аннотации.' if replace else 'Дополнить существующие аннотации.')
+                  + '\n' + note + '\nРезультаты останутся в памяти до Save All.')
+        if QMessageBox.question(o, key, prompt,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         if session != self.session() or not self.can_start(key):
@@ -512,14 +561,16 @@ class AutoLabelController(QObject):
         self.batch_session = session
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
+        if native:
+            self.stats.update(refined=0, review=0, unchanged=0, no_segments=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
         self.snapshot = {i: self.signature(memory) for i, path, label, memory in rows}
         self.baselines = dict(o._annotation_baselines)
         self.mode = 'batch'
-        job = BatchTask(rows, session[-1], infer, only_missing)
-        self._start(job, key, f'Авторазметка {key}')
+        job = BatchTask(rows, session[-1], infer, only_missing, native=native)
+        self._start(job, key, 'Уточнение полигонов БГА' if native else f'Авторазметка {key}')
         self.status(key, f'Начата обработка {len(rows)} снимков.')
         job.item_ready.connect(self._batch_item, Qt.QueuedConnection)
         job.start()
@@ -532,7 +583,8 @@ class AutoLabelController(QObject):
                 if job is self.job:
                     job.cancel()
                 return
-            state, index, path, existing, disk, anns, error, label, stamp, warnings = value
+            state, index, path, existing, disk, anns, error, label, stamp, warnings = value[:10]
+            details = value[10] if len(value) > 10 else None
             o = self.owner
             if state in ('error', 'source_error'):
                 if state == 'source_error':
@@ -548,6 +600,10 @@ class AutoLabelController(QObject):
                 self.protected_sources.add(path)
                 self.stats['skip'] += 1
                 self.status(self.provider, f'{Path(path).name}: файл аннотаций изменился; пропущено.')
+                return
+            if details is not None and file_stamp(Path(path)) != details['image_stamp']:
+                self.stats['skip'] += 1
+                self.status(self.provider, f'{Path(path).name}: исходный снимок изменился; пропущено.')
                 return
             o._sync_current_annotations_to_storage()
             current = o.all_annotations[index]
@@ -568,6 +624,12 @@ class AutoLabelController(QObject):
             validation = [self.validate(a) for a in anns]
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
+            if details is not None:
+                for key in ('refined', 'review', 'unchanged', 'no_segments'):
+                    self.stats[key] += details['counts'].get(key, 0)
+                if self.signature(anns) == self.signature(existing):
+                    self.stats['skip'] += 1
+                    return
             self.stats['ok'] += 1
             self.stats['objects'] += len(anns)
             self.stats['warnings'] += len(warnings)
