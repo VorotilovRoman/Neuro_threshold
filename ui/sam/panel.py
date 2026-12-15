@@ -12,6 +12,9 @@ from ui.segmentation.prompt_tools import PromptTools
 from ui.dataset_source import tag_file_action
 
 
+from ui.workspace_ui import compact_parameters
+
+
 class AutoLabelStack(QStackedWidget):
     """Size to the active model's controls, including when SAM is hidden."""
 
@@ -39,11 +42,12 @@ class SamPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.controls = QWidget()
         form = QFormLayout(self.controls)
+        form.setContentsMargins(4, 4, 4, 4)
+        form.setSpacing(3)
         self.model = QComboBox()
         for key, item in MODELS.items():
             self.model.addItem(item.name, key)
         self.model.setCurrentIndex(self.model.findData("sam2.1-tiny"))
-        form.addRow("Архитектура:", self.model)
         self.weights, self.browse_weights = self._path_row(form, "Веса:", "Локальный .pt / .pth")
         self.checkpoint_info = QLabel()
         self.checkpoint_info.setTextFormat(Qt.PlainText)
@@ -55,7 +59,7 @@ class SamPanel(QWidget):
         self.tokenizer_label = form.labelForField(self.tokenizer_row)
         self.device = QComboBox()
         self.device.addItems(["auto", "cpu", "cuda:0"])
-        form.addRow("Устройство:", self.device)
+        form.insertRow(0, compact_parameters(('SAM:', self.model), ('Устр.:', self.device)))
         self.load = tag_file_action(QPushButton("Загрузить SAM"), "input", "Загрузить SAM")
         self.set_model_loaded(False)
         self.download = tag_file_action(QPushButton("Скачать файлы…"), "input", "Скачать файлы SAM…")
@@ -97,7 +101,6 @@ class SamPanel(QWidget):
         self.dino_device = QComboBox()
         self.dino_device.addItem("CPU — меньше VRAM", "cpu")
         self.dino_device.addItem("Как SAM2", "same")
-        grounding_form.addRow("Устройство:", self.dino_device)
         for name, caption, value, tip in (
             ("dino_box_score", "Порог боксов:", 0.35, "Минимальная уверенность детектора Grounding DINO."),
             ("dino_text_score", "Порог текста:", 0.25, "Порог токенов, формирующих текстовую метку детектора."),
@@ -109,11 +112,12 @@ class SamPanel(QWidget):
             spin.setValue(value)
             spin.setToolTip(tip)
             setattr(self, name, spin)
-            grounding_form.addRow(caption, spin)
         self.dino_max_objects = QSpinBox()
         self.dino_max_objects.setRange(1, 500)
         self.dino_max_objects.setValue(50)
-        grounding_form.addRow("Макс. объектов:", self.dino_max_objects)
+        grounding_form.addRow(compact_parameters(('Устр.:', self.dino_device),
+            ('Max obj:', self.dino_max_objects), ('Боксы:', self.dino_box_score),
+            ('Текст:', self.dino_text_score), ('IoU:', self.dino_nms)))
         form.addRow(self.grounding_group)
         self.text = QLineEdit()
         self.text.setPlaceholderText("Например: metal screw")
@@ -128,23 +132,22 @@ class SamPanel(QWidget):
         self.class_id = QSpinBox()
         self.class_id.setRange(0, 1000000)
         self.class_id.setToolTip("ID класса вашего датасета. SAM не назначает классы YOLO автоматически.")
-        form.addRow("ID класса:", self.class_id)
         self.kind = QComboBox()
         for label, key in (("Segment", "segment"), ("BBox", "detect"), ("OBB", "obb")):
             self.kind.addItem(label, key)
         self.kind.setToolTip("Маски преобразуются в редактируемые объекты. Полигон YOLO не сохраняет отверстия маски.")
-        form.addRow("Результат:", self.kind)
-        self.kind_label = form.labelForField(self.kind)
+        self.kind_label = QLabel('Форма:')
         self.score = QDoubleSpinBox()
         self.score.setRange(0, 1)
         self.score.setSingleStep(0.05)
         self.score.setValue(0.5)
         self.score.setToolTip("SAM/SAM2: предсказанный IoU маски; SAM3 с текстом: уверенность. Порог боксов DINO задаётся отдельно.")
-        form.addRow("Мин. оценка:", self.score)
         self.area = QSpinBox()
         self.area.setRange(1, 1000000000)
         self.area.setValue(10)
-        form.addRow("Мин. площадь, px²:", self.area)
+        self.area.setToolTip('Минимальная площадь маски в пикселях (px²).')
+        form.addRow(compact_parameters(('Класс:', self.class_id), (self.kind_label, self.kind),
+                                        ('Оценка:', self.score), ('Мин. px²:', self.area)))
         self.replace = QCheckBox("Заменить все аннотации на снимке")
         form.addRow(self.replace)
         self.run = QPushButton("Предпросмотр")
