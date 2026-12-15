@@ -149,8 +149,11 @@ owner.auto_max_det_spin.setValue(1700)
 owner.auto_conf_spin.setValue(.37)
 owner.auto_backend_combo.setCurrentText('U-Net')
 owner.unet_panel.threshold.setValue(.63)
+from PyQt5.QtCore import QSignalBlocker
+block=QSignalBlocker(owner.object_list)
 owner.object_list.addItem('object')
 owner.object_list.setCurrentRow(0)
+del block
 for section in (owner.auto_section,owner.tools_section,owner.objects_section):
  section.toggle.setChecked(False);app.processEvents()
  assert section.content.isHidden()
@@ -161,6 +164,8 @@ assert owner.unet_panel.threshold.value()==.63
 assert owner.auto_max_det_spin.value()==1700
 assert abs(owner.auto_conf_spin.value()-.37)<1e-6
 assert owner.object_list.currentRow()==0
+block=QSignalBlocker(owner.object_list)
 owner.object_list.clear()
+del block
 owner.close()
 ''')
