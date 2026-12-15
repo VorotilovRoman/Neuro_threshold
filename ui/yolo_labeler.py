@@ -11,6 +11,7 @@ def yolo_proposals(model, image, settings, cancel, progress=None, *, with_scores
         raise CancelledError()
     image = preprocess_image(image, settings['preprocessing'])
     kwargs = {key: settings[key] for key in ('conf', 'iou', 'imgsz', 'device')}
+    kwargs['max_det'] = int(settings.get('max_det', 3000))
     if settings['sahi'] is not None:
         from utils_new.dataset.sahi import predict_yolo
         results = predict_yolo(model, image, sahi=settings['sahi'], cancel=cancel.is_set,
