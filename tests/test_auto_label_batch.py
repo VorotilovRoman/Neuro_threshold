@@ -73,3 +73,52 @@ class AutoLabelBatchTests(unittest.TestCase):
             before = file_stamp(p)
             p.write_text('changed', encoding='utf-8')
             self.assertNotEqual(before, file_stamp(p))
+
+    def test_dense_yolo_result_respects_configured_detection_limit(self):
+        from threading import Event
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import numpy as np
+        from ui.yolo_labeler import yolo_proposals
+
+        class Tensor:
+            def __init__(self, values):
+                self.values = np.asarray(values)
+            def cpu(self):
+                return self
+            def numpy(self):
+                return self.values
+
+        calls = []
+        def model(image, **kwargs):
+            calls.append(kwargs)
+            count = min(625, kwargs.get('max_det', 300))
+            coords = np.array([[4*(i%25), 4*(i//25), 4*(i%25)+2, 4*(i//25)+2]
+                               for i in range(count)])
+            class Boxes:
+                xyxy = Tensor(coords)
+                cls = Tensor(np.zeros(count))
+                conf = np.full(count, .9)
+                def __len__(self):
+                    return count
+            return [SimpleNamespace(boxes=Boxes())]
+
+        image = np.zeros((100,100,3), np.uint8)
+        settings = dict(conf=.25, iou=.45, imgsz=640, device='cpu', sahi=None,
+                        to_bbox=False, convex_hull=False, preprocessing={})
+        with patch('ui.yolo_labeler.preprocess_image', side_effect=lambda image, _:image):
+            for cap, count in ((300,300), (1000,625)):
+                anns, kind, scores = yolo_proposals(model, image, dict(settings,max_det=cap),
+                                                    Event(), with_scores=True)
+                self.assertEqual(kind, 'detect')
+                self.assertEqual(len(anns),count)
+                self.assertEqual(len(scores),count)
+                self.assertEqual(calls[-1]['max_det'],cap)
+            anns, _ = yolo_proposals(model,image,settings,Event())
+            self.assertEqual(len(anns),625)
+            self.assertEqual(calls[-1]['max_det'],3000)
+            with patch('utils_new.dataset.sahi.predict_yolo',
+                       side_effect=lambda model,image,**kwargs:model(image,**kwargs)) as sliced:
+                anns,_ = yolo_proposals(model,image,dict(settings,sahi={},max_det=1200),Event())
+                self.assertEqual(len(anns),625)
+                self.assertEqual(sliced.call_args.kwargs['max_det'],1200)
