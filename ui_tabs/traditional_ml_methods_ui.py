@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.morphology_ui import MorphologyWidget
+from ui.workspace_ui import compact_parameters
 from ui.segmentation.panels import ResultPanel, begin_layout, finish_layout
 
 
@@ -46,16 +47,12 @@ def setup_traditional_ml_ui(parent):
 
     # Параметры SVM / Random Forest (общие)
     parent.svm_container = QWidget()
-    svm_layout = QGridLayout(parent.svm_container)
-    svm_layout.addWidget(QLabel("Ядро SVM:"), 0, 0)
     parent.svm_kernel_combo = QComboBox()
     parent.svm_kernel_combo.addItems(["linear", "rbf", "poly"])
-    svm_layout.addWidget(parent.svm_kernel_combo, 0, 1)
-    svm_layout.addWidget(QLabel("C:"), 1, 0)
     parent.svm_c = QSpinBox()
     parent.svm_c.setRange(1, 100)
     parent.svm_c.setValue(10)
-    svm_layout.addWidget(parent.svm_c, 1, 1)
+    parent.svm_container.setLayout(compact_parameters(('Ядро:', parent.svm_kernel_combo), ('C:', parent.svm_c)))
     controls_layout.addWidget(parent.svm_container)
 
     # Параметры Random Forest
@@ -104,20 +101,20 @@ def setup_traditional_ml_ui(parent):
 
     # ---------- Выбор признаков (в одну строку) ----------
     features_group = QGroupBox("Признаки пикселей")
-    features_layout = QHBoxLayout()
+    features_layout = QGridLayout()
+    features_layout.setSpacing(3)
     parent.color_feature = QCheckBox("Яркость (grayscale)")
     parent.color_feature.setChecked(True)
     parent.texture_feature = QCheckBox("Текстура (LBP)")
     parent.texture_feature.setChecked(False)
     parent.spatial_feature = QCheckBox("Координаты (x, y)")
     parent.spatial_feature.setChecked(False)
-    features_layout.addWidget(parent.color_feature)
-    features_layout.addWidget(parent.texture_feature)
-    features_layout.addWidget(parent.spatial_feature)
+    features_layout.addWidget(parent.color_feature, 0, 0)
+    features_layout.addWidget(parent.texture_feature, 0, 1)
+    features_layout.addWidget(parent.spatial_feature, 1, 0)
     parent.normalize_features = QCheckBox("Нормировать признаки (StandardScaler)")
     parent.normalize_features.setToolTip("Apply StandardScaler to features (recommended for SVM)")
-    features_layout.addWidget(parent.normalize_features)
-    features_layout.addStretch()
+    features_layout.addWidget(parent.normalize_features, 1, 1)
     features_group.setLayout(features_layout)
     controls_layout.addWidget(features_group)
 
