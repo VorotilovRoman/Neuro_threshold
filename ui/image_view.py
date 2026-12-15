@@ -184,6 +184,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
 
         self._current_pixmap = None
         self._last_pixmap_size = None
+        self._image_scene_rect = None
         self._save_basename = "image"
         self.display_style = AnnotationDisplayStyle()
         self._class_name_provider = None
@@ -556,7 +557,12 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
         iw = self.img_width or pw
         ih = self.img_height or ph
         self.pixmap_item.setTransform(QTransform.fromScale(iw / pw, ih / ph))
-        self.setSceneRect(QRectF(0, 0, iw, ih))
+        bounds = QRectF(0, 0, iw, ih)
+        if self._image_scene_rect != bounds:
+            self._image_scene_rect = bounds
+            self.setSceneRect(bounds)
+        # Repainting the same frame must not discard the temporary scroll
+        # margins needed for cursor-anchored zoom.
 
     def set_pixmap(self, pixmap, preserve_view=True):
         if pixmap is None or pixmap.isNull():
@@ -566,6 +572,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
             self.pixmap_item.setPixmap(pixmap if pixmap is not None else QPixmap())
             self.pixmap_item.setTransform(QTransform())
             self._last_pixmap_size = None
+            self._image_scene_rect = None
             self._current_pixmap = None
             self.viewport().update()
             return
@@ -576,15 +583,23 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
         self.pixmap_item.setPixmap(pixmap)
         self._sync_scene_geometry()
         if not (preserve_view and self._last_pixmap_size == new_size):
-            self.fitInView(self.pixmap_item, Qt.KeepAspectRatio)
+            self.reset_view()
         self._last_pixmap_size = new_size
         self.viewport().update()
 
     def reset_view(self):
         if self.pixmap_item.pixmap().isNull():
             return
-        self.resetTransform()
-        self.fitInView(self.pixmap_item, Qt.KeepAspectRatio)
+        old_anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        try:
+            self.resetTransform()
+            if self._image_scene_rect is not None:
+                self.setSceneRect(self._image_scene_rect)
+            self.fitInView(self.pixmap_item, Qt.KeepAspectRatio)
+            self.centerOn(self.pixmap_item.sceneBoundingRect().center())
+        finally:
+            self.setTransformationAnchor(old_anchor)
         self.viewport().update()
 
     def save_current_image(self):
@@ -1034,8 +1049,45 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
     # ==================================================================
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
+        if not delta:
+            delta = event.pixelDelta().y()
+        if not delta or self.pixmap_item.pixmap().isNull():
+            event.ignore()
+            return
+
+        # Anchor to the actual wheel event position, not Qt's cached mouse
+        # position (which may be stale in drawing / prompt modes).
+        pos = QPointF(event.pos())
+        inverse, invertible = self.viewportTransform().inverted()
+        if not invertible:
+            event.ignore()
+            return
+        anchor = inverse.map(pos)
         factor = 1.25 if delta > 0 else 0.8
-        self.scale(factor, factor)
+        old_anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        try:
+            self.scale(factor, factor)
+            inverse, invertible = self.viewportTransform().inverted()
+            if invertible:
+                viewport = self.viewport()
+                target = inverse.mapRect(QRectF(0, 0, viewport.width(), viewport.height()))
+                target.translate(anchor - inverse.map(pos))
+                # Qt otherwise centers axes smaller than the viewport and
+                # clamps scrollbars at image edges. Extend only the VIEW's
+                # scroll rectangle enough to allow the requested camera.
+                # The pixmap and annotation coordinate system stay unchanged.
+                image_bounds = self._image_scene_rect
+                if image_bounds is None:
+                    image_bounds = self.pixmap_item.sceneBoundingRect()
+                pad_x = 2.0 * target.width() / max(1, viewport.width())
+                pad_y = 2.0 * target.height() / max(1, viewport.height())
+                self.setSceneRect(image_bounds.united(
+                    target.adjusted(-pad_x, -pad_y, pad_x, pad_y)))
+                self.centerOn(target.center())
+        finally:
+            self.setTransformationAnchor(old_anchor)
+        self.viewport().update()
         event.accept()
 
     def mousePressEvent(self, event):
