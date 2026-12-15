@@ -1,0 +1,263 @@
+"""Modal, cancellable preview of evidence-gated BGA Segment refinement."""
+from concurrent.futures import CancelledError
+from collections import Counter
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
+    QPushButton, QComboBox, QWidget)
+from ui.segmentation.jobs import BackgroundTask
+
+
+REASONS = {
+    'supported_boundary': 'Граница подтверждена',
+    'supported_visible_boundary': 'Видимая граница подтверждена',
+    'invalid_source_polygon': 'Некорректный исходный полигон',
+    'small_polygon': 'Слишком малый полигон',
+    'roi_too_large': 'Слишком большая область',
+    'flat_roi': 'Недостаточный контраст',
+    'self_intersecting_prior': 'Самопересечение',
+    'empty_mask': 'Пустая маска',
+    'non_star_shaped_prior': 'Сложная форма исходного контура',
+    'invalid_radial_prior': 'Неустойчивый исходный контур',
+    'no_valid_candidate': 'Подходящий контур не найден',
+    'weak_or_occluded_boundary': 'Слабая или перекрытая граница',
+    'competing_boundaries': 'Несколько вероятных границ',
+    'no_clear_improvement': 'Нет явного улучшения',
+    'new_neighbor_overlap': 'Увеличение перекрытия с соседом',
+    'joint_overlap': 'Перекрытие двух предложенных контуров',
+    'out_of_bounds': 'Контур выходит за пределы снимка',
+}
+
+
+def compute_refinement(path, annotations, indices, parameters, expected_stamp, cancel, progress):
+    from utils_new.import_export.images import read_image_with_fallback, file_stat_signature
+    from utils_new.annotations.bga_refinement import refine_annotations
+    if cancel.is_set():
+        raise CancelledError()
+    if expected_stamp is None or file_stat_signature(path) != expected_stamp:
+        raise ValueError('Исходный снимок изменился или недоступен')
+    image = read_image_with_fallback(path)
+    if image is None:
+        raise OSError('Не удалось прочитать исходный снимок')
+    if file_stat_signature(path) != expected_stamp:
+        raise ValueError('Исходный снимок изменился при чтении')
+    rows = refine_annotations(image, annotations, indices, **parameters, cancel=cancel, progress=progress)
+    if cancel.is_set():
+        raise CancelledError()
+    if file_stat_signature(path) != expected_stamp:
+        raise ValueError('Исходный снимок изменился во время анализа')
+    return image, rows
+
+
+class RefinementTask(BackgroundTask):
+    def __init__(self, path, annotations, indices, parameters, stamp):
+        super().__init__()
+        self.args = (path, annotations, indices, parameters, stamp)
+
+    def run(self):
+        try:
+            value = compute_refinement(*self.args, self.cancel_event,
+                lambda n, total: self.publish(self.progress_changed, n, total))
+            if not self.cancelled:
+                self.publish(self.result_ready, value)
+        except CancelledError:
+            pass
+        except Exception as exc:
+            self.publish(self.failed, str(exc))
+
+
+class PolygonRefinementDialog(QDialog):
+    """Only checked, accepted proposals are returned; no editor/disk writes here."""
+    def __init__(self, path, annotations, selected, stamp, parent=None):
+        super().__init__(parent)
+        self.path, self.annotations, self.stamp = path, annotations, stamp
+        self.indices = [i for i,a in enumerate(annotations) if a and a[0] == 'segment']
+        self.selected = selected if selected in self.indices else None
+        self.job = None
+        self.image = None
+        self.rows = []
+        self.replacements = {}
+        self.setWindowTitle('Уточнение полигонов БГА')
+        self.resize(850, 590)
+        layout = QVBoxLayout(self)
+        intro = QLabel('Поиск границы шариков по исходному снимку. '
+            'Неоднозначные результаты остаются без изменений.')
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.options = QWidget()
+        form = QFormLayout(self.options)
+        self.scope = QComboBox()
+        if self.selected is not None:
+            self.scope.addItem('Выбранный полигон', 'selected')
+        self.scope.addItem('Все Segment текущего снимка', 'all')
+        form.addRow('Область:', self.scope)
+        self.margin = self._spin(.1, 1., .40, .05,
+            'Отступ от габаритов исходного полигона для поиска границы.')
+        self.support = self._spin(.5, 1., .72, .02,
+            'Минимальная доля радиальных направлений с подтверждённой границей.')
+        self.iou = self._spin(.3, 1., .50, .05,
+            'Минимальное пересечение с исходным контуром (IoU).')
+        form.addRow('Запас области:', self.margin)
+        form.addRow('Подтверждение границы:', self.support)
+        form.addRow('Минимальный IoU:', self.iou)
+        layout.addWidget(self.options)
+        self.start_button = QPushButton('Предпросмотр')
+        self.start_button.clicked.connect(self.start)
+        layout.addWidget(self.start_button)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
+        self.summary = QLabel('Оранжевый — исходный; зелёный — предложенный; '
+                              'пурпурный — неподтверждённый.')
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        row = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self.show_preview)
+        row.addWidget(self.list, 1)
+        self.preview = QLabel('Выполните предпросмотр')
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumSize(220, 160)
+        self.preview.setWordWrap(True)
+        row.addWidget(self.preview, 2)
+        layout.addLayout(row, 1)
+        self.detail = QLabel('')
+        self.detail.setWordWrap(True)
+        layout.addWidget(self.detail)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.apply_button = self.buttons.addButton('Принять отмеченные', QDialogButtonBox.AcceptRole)
+        self.apply_button.setEnabled(False)
+        self.buttons.accepted.connect(self.accept_checked)
+        self.buttons.rejected.connect(self.reject)
+        self.list.itemChanged.connect(self.update_apply)
+        layout.addWidget(self.buttons)
+        for control in (self.scope, self.margin, self.support, self.iou):
+            signal = control.currentIndexChanged if control is self.scope else control.valueChanged
+            signal.connect(self.clear_preview)
+        self.start_button.setEnabled(bool(self.indices))
+
+    @staticmethod
+    def _spin(low, high, value, step, tip):
+        spin = QDoubleSpinBox()
+        spin.setRange(low, high)
+        spin.setDecimals(2)
+        spin.setSingleStep(step)
+        spin.setValue(value)
+        spin.setToolTip(tip)
+        return spin
+
+    def clear_preview(self, *_):
+        self.rows = []
+        self.image = None
+        self.list.clear()
+        self.preview.setText('Выполните предпросмотр')
+        self.detail.clear()
+        self.progress.setValue(0)
+        self.apply_button.setEnabled(False)
+        self.summary.setText('Оранжевый — исходный; зелёный — предложенный; пурпурный — неподтверждённый.')
+
+    def start(self):
+        if self.job is not None:
+            return
+        self.clear_preview()
+        indices = [self.selected] if self.scope.currentData() == 'selected' else self.indices
+        if not indices:
+            return
+        params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value())
+        self.options.setEnabled(False)
+        self.start_button.setEnabled(False)
+        self.progress.setRange(0, len(indices))
+        self.summary.setText('Поиск границ на исходном снимке…')
+        job = RefinementTask(self.path, self.annotations, indices, params, self.stamp)
+        self.job = job
+        job.result_ready.connect(self.finished, Qt.QueuedConnection)
+        job.failed.connect(self.failed, Qt.QueuedConnection)
+        job.progress_changed.connect(self.set_progress, Qt.QueuedConnection)
+        job.settled.connect(self.settled, Qt.QueuedConnection)
+        job.start()
+
+    def set_progress(self, done, total):
+        if self.sender() is self.job:
+            self.progress.setRange(0, total)
+            self.progress.setValue(done)
+
+    def finished(self, value):
+        if self.sender() is not self.job:
+            return
+        self.image, self.rows = value
+        counts = Counter(record['status'] for record in self.rows)
+        self.summary.setText(f"Уточнено: {counts['refined']} · На проверку: {counts['review']} · "
+            f"Без изменений: {counts['unchanged']}. Оранжевый — исходный; зелёный — предложенный; "
+            "пурпурный — неподтверждённый.")
+        self.list.blockSignals(True)
+        try:
+            for record in self.rows:
+                status = {'refined':'Уточнён', 'review':'Проверить', 'unchanged':'Без изменений'}.get(record['status'], record['status'])
+                item = QListWidgetItem(f"#{record['index']+1} — {status}")
+                if record['replacement'] is not None:
+                    item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked)
+                else:
+                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+                self.list.addItem(item)
+        finally:
+            self.list.blockSignals(False)
+        if self.rows:
+            self.list.setCurrentRow(0)
+        self.update_apply()
+
+    def failed(self, message):
+        if self.sender() is self.job:
+            self.summary.setText('Ошибка: ' + message)
+            self.apply_button.setEnabled(False)
+
+    def settled(self):
+        if self.sender() is not self.job:
+            return
+        job, self.job = self.job, None
+        job.close()
+        self.options.setEnabled(True)
+        self.start_button.setEnabled(bool(self.indices))
+        self.update_apply()
+
+    def show_preview(self, row):
+        if not 0 <= row < len(self.rows) or self.image is None:
+            self.preview.setText('Нет предпросмотра')
+            self.detail.clear()
+            return
+        from utils_new.annotations.bga_refinement import refinement_preview
+        from ui.image_view import numpy_to_qpixmap
+        record = self.rows[row]
+        image = refinement_preview(self.image, record)
+        if image is None:
+            self.preview.setText('Предпросмотр недоступен')
+        else:
+            pixmap = numpy_to_qpixmap(image)
+            self.preview.setPixmap(pixmap.scaled(560, 380, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        detail = REASONS.get(record['reason'], record['reason'])
+        if record.get('support') is not None:
+            detail += f" · Подтверждение: {record['support']:.1%}"
+        if record.get('iou') is not None:
+            detail += f" · IoU с исходным: {record['iou']:.3f}"
+        self.detail.setText(detail)
+
+    def update_apply(self, *_):
+        self.apply_button.setEnabled(self.job is None and any(
+            row['replacement'] is not None and self.list.item(i).checkState() == Qt.Checked
+            for i,row in enumerate(self.rows) if i < self.list.count()))
+
+    def accept_checked(self):
+        if self.job is not None:
+            return
+        self.replacements = {row['index']: row['replacement'] for i,row in enumerate(self.rows)
+            if row['replacement'] is not None and self.list.item(i).checkState() == Qt.Checked}
+        if self.replacements:
+            self.accept()
+
+    def done(self, result):
+        job, self.job = self.job, None
+        if job is not None:
+            job.close()
+        super().done(result)
