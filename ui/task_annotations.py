@@ -323,7 +323,7 @@ class TaskAnnotationWidget(QWidget):
             button = QPushButton(text)
             button.clicked.connect(callback)
             if key in ("model", "predict", "adopt"):
-                model_row.addWidget(button, ("model", "predict", "adopt").index(key), 0, 1, 2)
+                model_row.addWidget(button, ("model", "predict", "adopt").index(key), 0, 1, 4)
             else:
                 positions = dict(new=(1, 0), classes=(1, 1), schema=(2, 0))
                 row.addWidget(button, *positions[key])
@@ -345,8 +345,8 @@ class TaskAnnotationWidget(QWidget):
         )
         confidence_label = QLabel("Порог точек:")
         confidence_label.setVisible(editable and task == "pose")
-        model_row.addWidget(confidence_label, 4, 0)
-        model_row.addWidget(self.kpt_conf, 4, 1)
+        model_row.addWidget(confidence_label, 3, 2)
+        model_row.addWidget(self.kpt_conf, 3, 3)
         self.kpt_conf.setVisible(task == "pose")
         self.buttons["schema"].setVisible(task == "pose")
         self.buttons["save"], self.buttons["export"] = self.nav.add_task_outputs(
