@@ -323,3 +323,15 @@ python tests/run_tests.py common --target test_refine_bga_polygons --target test
 
 Ожидается 18 методов test_refine_bga_polygons, включая 2 GUI.
 Окончательный результат на Windows должен быть зафиксирован отдельно.
+
+## UI-INFER — компактный интерфейс инференса и Max det
+
+```powershell
+python tests/run_tests.py common --target test_auto_label_batch --target test_auto_label_integration --target test_sahi_workflow --target test_ui_usability --target test_primitive_drawing_ui --target test_sam_labeler --target test_unet_labeler --target test_autoencoder_application
+```
+
+Проверки плотной детекции (625 синтетических объектов), лимита 300/1000/3000,
+передачи в SAHI, прямого вызова, сброса preview при изменении conf/Max det,
+сохранения настроек и выделения при сворачивании. Проверки не являются
+оценкой качества обученной модели. GUI-прогоны и реальный плотный набор
+ожидают проверки на Windows.
