@@ -126,7 +126,7 @@ def run(args):
                 if cid not in chosen:
                     counts['other_class']+=1; continue
                 neighbors=[q for j,_,q in rows if j!=idx]
-                new,info,bounds=refine(image,p,neighbors,margin=args.margin,min_support=args.min_support,min_iou=args.min_iou)
+                new,info,bounds=refine(image,p,neighbors,margin=args.margin,min_support=args.min_support,min_iou=args.min_iou, smooth_contour=getattr(args, 'smooth_contour', False))
                 proposed.append([idx,cid,p,new,info,bounds])
             reject_joint_overlaps(proposed)
             changed=False
@@ -169,6 +169,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--yaml',required=True);p.add_argument('--output',required=True)
     group=p.add_mutually_exclusive_group();group.add_argument('--class-id',type=int,action='append');group.add_argument('--all-classes',action='store_true')
+    p.add_argument('--smooth-contour', action='store_true', help='Smooth the measured radial profile and clip the visible contour to the frame')
     p.add_argument('--margin',type=float,default=.40);p.add_argument('--min-support',type=float,default=.72);p.add_argument('--min-iou',type=float,default=.50);p.add_argument('--previews',type=int,default=300)
     args=p.parse_args()
     if not .1<=args.margin<=1 or not .5<=args.min_support<=1 or not .3<=args.min_iou<=1 or args.previews<0:
