@@ -418,5 +418,32 @@ class SmoothContourTests(unittest.TestCase):
         self.assertIsNone(clip_visible_contour(shape,(0,0,60,40)))
 
 
+class DatasetRefinementTests(unittest.TestCase):
+    def test_real_refinement_preserves_other_rows_and_ambiguous_contours(self):
+        from threading import Event
+        from copy import deepcopy
+        from ui.polygon_refinement import refine_dataset_frame
+        image, truth, old = example()
+        rows = [('detect', 2, .05,.05,.05,.05),
+                ('segment', 7, (old/[180,160]).ravel().tolist()),
+                ('obb', 3, [.05,.05,.1,.05,.1,.1,.05,.1])]
+        before = deepcopy(rows)
+        params = dict(margin=.40,min_support=.72,min_iou=.50,smooth_contour=True)
+        result = refine_dataset_frame(image,rows,params,Event())
+        self.assertEqual(rows,before)
+        self.assertEqual(result.annotations[0],rows[0])
+        self.assertEqual(result.annotations[2],rows[2])
+        self.assertEqual(result.annotations[1][:2],('segment',7))
+        self.assertGreater(iou(np.asarray(result.annotations[1][2]).reshape(-1,2)*[180,160],truth),.90)
+        self.assertEqual(result.refinement_counts['refined'],1)
+        flat,_,_ = example(overlap='flat')
+        unchanged = refine_dataset_frame(flat,rows,params,Event())
+        self.assertEqual(unchanged.annotations,rows)
+        self.assertEqual(unchanged.refinement_counts['review'],1)
+        no_segments = refine_dataset_frame(image,[rows[0],rows[2]],params,Event())
+        self.assertEqual(no_segments.annotations,[rows[0],rows[2]])
+        self.assertEqual(no_segments.refinement_counts['no_segments'],1)
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
