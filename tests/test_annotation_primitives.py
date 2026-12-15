@@ -83,6 +83,7 @@ class PrimitiveTests(unittest.TestCase):
             ("regular_polygon", [(40, 40), (55, 40)]),
             ("line", [(25, 30), (55, 50)]),
             ("polyline", [(25, 30), (55, 40), (30, 60)]),
+            ("freehand_line", [(25, 30), (45, 35), (55, 45), (40, 60)]),
         ]
         for tool, points in definitions:
             with self.subTest(tool=tool):
@@ -154,6 +155,7 @@ class PrimitiveTests(unittest.TestCase):
             ("regular_polygon", [(50, 50), (65, 50)]),
             ("line", [(20, 80), (80, 90)]),
             ("polyline", [(30, 30), (50, 65), (90, 45)]),
+            ("freehand_line", [(30, 30), (45, 55), (70, 65), (90, 45)]),
         ]
         image = np.zeros((size.height, size.width, 3), np.uint8)
         for tool, points in definitions:
@@ -246,3 +248,15 @@ class PrimitiveTests(unittest.TestCase):
         self.assertTrue((a.points_px <= [100, 100]).all())
         with self.assertRaises(GeometryError):
             primitive_to_annotations('freehand_line', [(20,20),(70,20),(70,70),(20,70),(20,20)], size)
+
+
+    def test_freehand_yolo_roundtrip_preserves_bent_polygon(self):
+        from shapely.geometry import Polygon
+        from utils_new.annotations.adapters import from_legacy
+        from utils_new.import_export.yolo_labels import decode_yolo_row, serialize_yolo_labels
+        size = ImageSize(120, 100)
+        a, = primitive_to_annotations('freehand_line', [(10,20),(25,50),(60,70)],
+                                      size, width=5, class_id=4)
+        b = from_legacy(decode_yolo_row(serialize_yolo_labels([a], size), size), size)
+        self.assertEqual((b.kind, b.class_id), ('segment', 4))
+        self.assertLess(Polygon(a.points_px).symmetric_difference(Polygon(b.points_px)).area, .02)
