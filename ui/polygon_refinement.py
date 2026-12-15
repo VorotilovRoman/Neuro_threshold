@@ -5,7 +5,7 @@ from collections import Counter
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
-    QPushButton, QComboBox, QCheckBox, QWidget)
+    QPushButton, QComboBox, QCheckBox, QWidget, QMessageBox)
 from ui.segmentation.jobs import BackgroundTask
 
 
@@ -86,6 +86,37 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     return BatchProposal(updated, refinement_counts=counts)
 
 
+def manual_review_replacement(record, annotations, image_shape):
+    """Convert only a real, valid review candidate into a manual Segment.
+
+    Never mutate the diagnostic record or its automatic replacement. The
+    caller must obtain explicit per-object confirmation before staging it.
+    """
+    import numpy as np
+    from shapely.geometry import Polygon
+
+    if record.get('status') != 'review' or record.get('replacement') is not None:
+        return None
+    if record.get('candidate') is None or record.get('bounds') is None:
+        return None
+    try:
+        index = record['index']
+        if not 0 <= index < len(annotations) or annotations[index][0] != 'segment':
+            return None
+        h, w = image_shape[:2]
+        points = np.asarray(record['candidate'], dtype=np.float64)
+        if (min(w, h) <= 0 or points.ndim != 2 or points.shape[1] != 2
+                or len(points) < 3 or not np.isfinite(points).all()
+                or np.any(points < 0) or np.any(points > [w, h])):
+            return None
+        polygon = Polygon(points)
+        if not polygon.is_valid or polygon.area <= 0:
+            return None
+        return ('segment', annotations[index][1], (points / [w, h]).ravel().tolist())
+    except (ValueError, TypeError, IndexError, KeyError, OverflowError):
+        return None
+
+
 class RefinementTask(BackgroundTask):
     def __init__(self, path, annotations, indices, parameters, stamp, expected_size=None):
         super().__init__()
@@ -116,12 +147,14 @@ class PolygonRefinementDialog(QDialog):
         self.image = None
         self.rows = []
         self.replacements = {}
+        self.manual_replacements = {}
+        self.forced_indices = set()
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение полигонов БГА')
         self.resize(850, 590)
         layout = QVBoxLayout(self)
         intro = QLabel('Поиск границы шариков по исходному снимку. '
-            'Неоднозначные результаты остаются без изменений.')
+            'Неоднозначные результаты не принимаются автоматически.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.options = QWidget()
@@ -177,6 +210,11 @@ class PolygonRefinementDialog(QDialog):
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.apply_button = self.buttons.addButton('Принять отмеченные', QDialogButtonBox.AcceptRole)
         self.apply_button.setEnabled(False)
+        self.force_button = self.buttons.addButton('Принять выбранный неподтверждённый', QDialogButtonBox.ActionRole)
+        self.force_button.setEnabled(False)
+        self.force_button.setToolTip('Разрешить только выбранный пурпурный контур после ручной проверки. '
+            'Изменение вступит в силу при нажатии «Принять отмеченные».')
+        self.force_button.clicked.connect(self.force_selected)
         self.buttons.accepted.connect(self.accept_checked)
         self.buttons.rejected.connect(self.reject)
         self.list.itemChanged.connect(self.update_apply)
@@ -190,6 +228,7 @@ class PolygonRefinementDialog(QDialog):
         dataset = self.scope.currentData() == 'dataset'
         self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
         self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
+        self.force_button.setVisible(not dataset)
         if dataset:
             self.summary.setText('Обрабатываются все существующие Segment загруженного датасета. '
                 'Достоверные результаты будут применены в память редактора; '
@@ -211,11 +250,14 @@ class PolygonRefinementDialog(QDialog):
     def clear_preview(self, *_):
         self.rows = []
         self.image = None
+        self.manual_replacements.clear()
+        self.forced_indices.clear()
         self.list.clear()
         self.preview.setText('Выполните предпросмотр')
         self.detail.clear()
         self.progress.setValue(0)
         self.apply_button.setEnabled(False)
+        self.force_button.setEnabled(False)
         self.summary.setText('Оранжевый — исходный; зелёный — предложенный; пурпурный — неподтверждённый.')
         self.update_scope()
 
@@ -289,6 +331,7 @@ class PolygonRefinementDialog(QDialog):
         self.update_apply()
 
     def show_preview(self, row):
+        self.force_button.setEnabled(False)
         if not 0 <= row < len(self.rows) or self.image is None:
             self.preview.setText('Нет предпросмотра')
             self.detail.clear()
@@ -307,18 +350,74 @@ class PolygonRefinementDialog(QDialog):
             detail += f" · Подтверждение: {record['support']:.1%}"
         if record.get('iou') is not None:
             detail += f" · IoU с исходным: {record['iou']:.3f}"
+        if record['index'] in self.manual_replacements:
+            detail += ' · Разрешён вручную (не подтверждён алгоритмом)'
         self.detail.setText(detail)
+        self.update_force()
+
+    def _selected_review(self):
+        row = self.list.currentRow()
+        if (self.job is not None or self.scope.currentData() == 'dataset'
+                or self.image is None or not 0 <= row < len(self.rows)):
+            return None
+        record = self.rows[row]
+        # No invisible candidate may be accepted via this action.
+        if self.preview.pixmap() is None or self.preview.pixmap().isNull():
+            return None
+        if record['index'] in self.manual_replacements:
+            return None
+        replacement = manual_review_replacement(record, self.annotations, self.image.shape)
+        return (row, record, replacement) if replacement is not None else None
+
+    def update_force(self):
+        self.force_button.setEnabled(self._selected_review() is not None)
+
+    def force_selected(self):
+        selected = self._selected_review()
+        if selected is None:
+            return
+        row, record, replacement = selected
+        reason = REASONS.get(record['reason'], record['reason'])
+        if QMessageBox.question(self, 'Неподтверждённый контур',
+                f"Объект #{record['index']+1}: {reason}.\n"
+                'Принять этот контур вручную, несмотря на предупреждение алгоритма?\n'
+                'Проверьте границу и перекрытия с соседями. '
+                'Исходная метка будет заменена только после «Принять отмеченные».',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        current = self._selected_review()
+        if current is None or current[1] is not record:
+            return
+        self.manual_replacements[record['index']] = replacement
+        item = self.list.item(row)
+        item.setText(f"#{record['index']+1} — Разрешён вручную")
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Checked)
+        self.show_preview(row)
+        self.update_apply()
 
     def update_apply(self, *_):
-        self.apply_button.setEnabled(self.job is None and any(
-            row['replacement'] is not None and self.list.item(i).checkState() == Qt.Checked
+        self.apply_button.setEnabled(self.job is None and self.scope.currentData() != 'dataset' and any(
+            (row['replacement'] is not None or row['index'] in self.manual_replacements)
+            and self.list.item(i).checkState() == Qt.Checked
             for i,row in enumerate(self.rows) if i < self.list.count()))
+        self.update_force()
 
     def accept_checked(self):
-        if self.job is not None:
+        if self.job is not None or self.scope.currentData() == 'dataset':
             return
-        self.replacements = {row['index']: row['replacement'] for i,row in enumerate(self.rows)
-            if row['replacement'] is not None and self.list.item(i).checkState() == Qt.Checked}
+        self.replacements = {}
+        self.forced_indices = set()
+        for i, row in enumerate(self.rows):
+            if self.list.item(i).checkState() != Qt.Checked:
+                continue
+            index = row['index']
+            replacement = row['replacement']
+            if replacement is None and index in self.manual_replacements:
+                replacement = self.manual_replacements[index]
+                self.forced_indices.add(index)
+            if replacement is not None:
+                self.replacements[index] = replacement
         if self.replacements:
             self.accept()
 
