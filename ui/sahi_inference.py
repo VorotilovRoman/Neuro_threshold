@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import QGroupBox,QWidget,QVBoxLayout,QFormLayout,QSpinBox,Q
 
 from utils_new.dataset.sahi import SAHI_DEFAULTS,validate_sahi_options
 from ui import dataset_source as source_dialogs
+from ui.workspace_ui import compact_parameters
 
 
 class SahiInferenceSettings(QGroupBox):
@@ -16,11 +17,17 @@ class SahiInferenceSettings(QGroupBox):
         super().__init__('YOLO + SAHI: инференс по тайлам (Detect)',parent)
         self.setCheckable(True);self.setChecked(False)
         layout=QVBoxLayout(self);self.body=QWidget();form=QFormLayout(self.body)
+        layout.setContentsMargins(4, 4, 4, 4);form.setContentsMargins(0, 0, 0, 0);form.setSpacing(3)
         layout.addWidget(self.body);self.controls={}
-        captions=dict(slice_width='Ширина тайла, px:',slice_height='Высота тайла, px:',
-            overlap_width_ratio='Перекрытие по X:',overlap_height_ratio='Перекрытие по Y:',
-            postprocess_type='Объединение:',postprocess_match_metric='Метрика совпадения:',
-            postprocess_match_threshold='Порог объединения:',batch_size='Тайлов в пакете:')
+        pairs=[]
+        captions=dict(slice_width='Ширина:',slice_height='Высота:',
+            overlap_width_ratio='Overlap X:',overlap_height_ratio='Overlap Y:',
+            postprocess_type='Метод:',postprocess_match_metric='Метрика:',
+            postprocess_match_threshold='Порог:',batch_size='Пакет:')
+        tips=dict(slice_width='Ширина тайла, px',slice_height='Высота тайла, px',
+            overlap_width_ratio='Доля перекрытия по X',overlap_height_ratio='Доля перекрытия по Y',
+            postprocess_type='Метод объединения между тайлами',postprocess_match_metric='Метрика совпадения',
+            postprocess_match_threshold='Порог объединения',batch_size='Число тайлов в пакете')
         for key in ('slice_width','slice_height','overlap_width_ratio','overlap_height_ratio',
                     'postprocess_type','postprocess_match_metric','postprocess_match_threshold','batch_size'):
             value=SAHI_DEFAULTS[key]
@@ -35,7 +42,8 @@ class SahiInferenceSettings(QGroupBox):
                 widget=QDoubleSpinBox();widget.setRange(0,.9 if key.startswith('overlap') else 1)
                 widget.setDecimals(3);widget.setSingleStep(.05);widget.setValue(value)
                 widget.valueChanged.connect(self.changed)
-            self.controls[key]=widget;form.addRow(captions[key],widget)
+            widget.setToolTip(tips[key]);self.controls[key]=widget;pairs.append((captions[key],widget))
+        form.addRow(compact_parameters(*pairs))
         for key,caption in (('perform_standard_pred','Дополнительно обработать весь снимок'),
                             ('postprocess_class_agnostic','Объединять предсказания разных классов')):
             widget=QCheckBox(caption);widget.setChecked(SAHI_DEFAULTS[key]);widget.toggled.connect(self.changed)
