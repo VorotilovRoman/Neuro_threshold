@@ -367,8 +367,8 @@ class SliceWorker(BackgroundTask):
                                  'или отключите сохранение исходных split YAML.')
             train_ids = {i['id'] for i in final_dict['images'] if Path(i['file_name']).parts[1] == 'train'}
             if not any(ann['image_id'] in train_ids for ann in final_dict['annotations']):
-                raise ValueError('В train не осталось ни одного BBox: обучение будет состоять только из фона. '
-                                 'Уменьшите минимальную долю BBox, увеличьте тайл или измените отбор классов/исходников.')
+                raise ValueError('В train не осталось ни одного объекта: обучение будет состоять только из фона. '
+                                 'Уменьшите минимальную долю объекта, увеличьте тайл или измените отбор классов/исходников.')
 
         if sliced_json and os.path.abspath(sliced_json) != os.path.abspath(final_json):
             if os.path.exists(sliced_json):

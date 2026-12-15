@@ -121,9 +121,16 @@ def _segment_geometry(record, width, height):
         shape = unary_union(polygons)
     else:
         x, y, w, h = record['bbox']
-        if w <= 0 or h <= 0 or x < -1e-7 or y < -1e-7 or x+w > width+1e-7 or y+h > height+1e-7:
+        if (not np.isfinite([x,y,w,h]).all() or w <= 0 or h <= 0 or x < -1e-7
+                or y < -1e-7 or x+w > width+1e-7 or y+h > height+1e-7):
             raise ValueError('SAHI Segment: invalid source BBox')
         shape = box(x, y, x+w, y+h)
+    if shape.is_empty or not shape.is_valid or shape.area <= 0:
+        raise ValueError('SAHI Segment: invalid or empty source geometry')
+    # Remove floating-point boundary residue, not out-of-frame source geometry.
+    shape = shape.intersection(box(0, 0, width, height))
+    if shape.is_empty or shape.area <= 0:
+        raise ValueError('SAHI Segment: empty geometry after frame intersection')
     for component in ([shape] if shape.geom_type == 'Polygon' else shape.geoms):
         if component.geom_type != 'Polygon' or component.interiors:
             raise ValueError('SAHI Segment: holes cannot be represented in YOLO TXT')
@@ -139,7 +146,7 @@ def _segment_parts(shape, crop):
         return []
     cut = shape.intersection(box(*crop))
     def add(geom):
-        if geom.geom_type == 'Polygon' and geom.area > 1e-9:
+        if geom.geom_type == 'Polygon' and geom.area > 0:
             if geom.interiors:
                 raise ValueError('SAHI Segment: clipping produced a hole')
             result.append(translate(geom, xoff=-crop[0], yoff=-crop[1]))

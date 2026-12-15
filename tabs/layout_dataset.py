@@ -1966,6 +1966,20 @@ class Labeler(QMainWindow):
         set_panel_visible(self.toggle_hist_btn, self.hist_container, "гистограмму", checked)
 
     def on_global_settings_changed(self, new_settings=None):
+        if new_settings is not None:
+            from PyQt5.QtCore import QSignalBlocker
+            widgets = (self.primitive_combo, self.primitive_cap, self.primitive_join,
+                       self.primitive_sides, self.primitive_width, self.primitive_error)
+            old_tool = self.primitive_combo.currentData()
+            blockers = [QSignalBlocker(widget) for widget in widgets]
+            try:
+                self._restore_primitive_options()
+            finally:
+                for blocker in blockers:
+                    blocker.unblock()
+            self._apply_primitive_options()
+            if self.btn_tool_primitive.isChecked() and old_tool != self.primitive_combo.currentData():
+                self.image_view.set_drawing_tool(self.primitive_combo.currentData())
         if self.image_paths:
             self.update_image_display()
             # Сохраняем текущее выделение при пересборке списка.

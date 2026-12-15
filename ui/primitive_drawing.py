@@ -140,6 +140,7 @@ class PrimitiveDrawingMixin:
         elif key == Qt.Key_Backspace and self.current_tool in ("triangle", "polyline"):
             if self._primitive_points:
                 self._primitive_points.pop()
+                self._primitive_cursor = self._primitive_points[-1] if self._primitive_points else None
                 self.viewport().update()
         elif key in (Qt.Key_Return, Qt.Key_Enter) and self.current_tool == "polyline":
             if len(self._primitive_points) >= 2:
