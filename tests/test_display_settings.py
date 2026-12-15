@@ -13,6 +13,71 @@ from utils_new.configuration.settings_store import (
 
 
 class DisplaySettingsTests(unittest.TestCase):
+    def test_wheel_zoom_keeps_event_position_across_shared_views_and_redraw(self):
+        code = r'''
+from PyQt5.QtWidgets import QApplication
+from PyQt5.QtGui import QPixmap,QWheelEvent
+from PyQt5.QtCore import QPoint,QPointF,Qt
+from PyQt5.QtTest import QTest
+from ui.image_view import SmartGraphicsViewNew
+from ui.task_annotations import PoseGraphicsView
+from ui.segmentation.prompt_view import PromptInputView
+
+app=QApplication([])
+for cls in (SmartGraphicsViewNew, PoseGraphicsView, PromptInputView):
+    view=cls();view.resize(640,460);view.show();app.processEvents()
+    # The scene uses working image coordinates even for a smaller pixmap.
+    view.set_annotations([],1200,600)
+    pixmap=QPixmap(600,300);pixmap.fill(Qt.black)
+    view.set_pixmap(pixmap);app.processEvents()
+    fit_scale=view.transform().m11()
+    initial_center=view.mapFromScene(QPointF(600,300))
+    def wheel(pos, delta):
+        inv,ok=view.viewportTransform().inverted()
+        assert ok
+        anchor=inv.map(QPointF(pos))
+        scale=view.transform().m11()
+        event=QWheelEvent(QPointF(pos),QPointF(view.viewport().mapToGlobal(pos)),
+                          QPoint(),QPoint(0,delta),Qt.NoButton,Qt.NoModifier,
+                          Qt.NoScrollPhase,False)
+        QApplication.sendEvent(view.viewport(),event)
+        app.processEvents()
+        actual=view.viewportTransform().map(anchor)
+        error=max(abs(actual.x()-pos.x()),abs(actual.y()-pos.y()))
+        assert error<=1.5,(cls.__name__,pos,delta,error,actual)
+        expected=scale*(1.25 if delta>0 else .8)
+        assert abs(view.transform().m11()-expected)<1e-8
+    # Start at fit-to-window with an off-center event. Also zoom near the
+    # far edge, with a different cursor coordinate, and below fit scale.
+    pos=view.mapFromScene(QPointF(1080,480))
+    for delta in (120,120,120,-120,-120):
+        wheel(pos,delta)
+    pos=QPoint(12,view.viewport().height()-18)
+    for delta in (-120,-120,120):
+        wheel(pos,delta)
+    # Ordinary annotation/pixmap refreshes must not re-center the image.
+    anchor=QPointF(300,200)
+    before=view.viewportTransform().map(anchor)
+    view.set_annotations([],1200,600)
+    view.set_pixmap(pixmap)
+    app.processEvents()
+    after=view.viewportTransform().map(anchor)
+    assert abs(after.x()-before.x())<=1 and abs(after.y()-before.y())<=1,(cls.__name__,before,after)
+    assert view.pixmap_item.sceneBoundingRect().width()==1200
+    assert view.pixmap_item.sceneBoundingRect().height()==600
+    # Middle mouse resets the scale, centering and temporary scroll margins.
+    QTest.mouseClick(view.viewport(),Qt.MiddleButton,Qt.NoModifier,QPoint(80,80))
+    app.processEvents()
+    assert abs(view.transform().m11()-fit_scale)<1e-8
+    assert view.sceneRect()==view.pixmap_item.sceneBoundingRect()
+    assert (view.mapFromScene(QPointF(600,300))-initial_center).manhattanLength()<=2
+    view.close()
+'''
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
+                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                            capture_output=True, text=True, timeout=30)
+        self.assertEqual(value.returncode, 0, value.stdout+value.stderr)
+
     def test_preview_gallery_uses_real_renderers_and_keeps_changes_in_the_draft(self):
         code = r'''
 from copy import deepcopy
