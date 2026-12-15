@@ -136,3 +136,42 @@ class PrimitiveTests(unittest.TestCase):
                                       (120.111, 210.222), (125.333, 240.444)], size)
         b = from_legacy(decode_yolo_row(serialize_yolo_labels([a], size), size), size)
         np.testing.assert_allclose(a.points_px, b.points_px, rtol=0, atol=.01)
+
+
+    def test_common_inspection_rendering_and_metrics(self):
+        from utils_new.annotations.adapters import to_legacy
+        from utils_new.annotations.metrics import normalize_annotations, overlap_matrix
+        from utils_new.annotations.object_info import ObjectInfo
+        from utils_new.annotations.processing import polygon_for_annotation, crop_for_annotation
+        from utils_new.annotations.rendering import render_annotations
+        from utils_new.annotations.masks import rasterize_annotations
+
+        size = ImageSize(160, 120)
+        definitions = [
+            ("circle", [(45, 45), (65, 45)]),
+            ("ellipse", [(35, 30), (70, 55)]),
+            ("triangle", [(30, 30), (70, 40), (35, 70)]),
+            ("regular_polygon", [(50, 50), (65, 50)]),
+            ("line", [(20, 80), (80, 90)]),
+            ("polyline", [(30, 30), (50, 65), (90, 45)]),
+        ]
+        image = np.zeros((size.height, size.width, 3), np.uint8)
+        for tool, points in definitions:
+            with self.subTest(tool=tool):
+                a, = primitive_to_annotations(tool, points, size, class_id=2)
+                row = to_legacy(a, size)
+                info = ObjectInfo.from_tuple(0, row)
+                self.assertAlmostEqual(info.geometry((size.width, size.height)).area,
+                                       polygon_area(a.points_px), delta=1e-7)
+                np.testing.assert_allclose(polygon_for_annotation(row, size.width, size.height),
+                                           a.points_px, atol=1e-10)
+                roi, box = crop_for_annotation(image, row, padding=0)
+                self.assertIsNotNone(box)
+                self.assertGreater(roi.size, 0)
+                objects = normalize_annotations([row], (size.width, size.height))
+                self.assertAlmostEqual(overlap_matrix(objects, objects, class_aware=True)[0, 0], 1)
+                mask = rasterize_annotations([a], size)
+                self.assertEqual(set(np.unique(mask)), {0, 3})
+                preview = render_annotations(image, [a], lambda cls: (0, 255, 0))
+                self.assertGreater(int(preview.max()), 0)
+                self.assertFalse(image.any())
