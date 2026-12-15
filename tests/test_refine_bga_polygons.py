@@ -69,12 +69,41 @@ class RefineTests(unittest.TestCase):
             self.assertIsNone(new)
             self.assertEqual(info['status'],'review')
 
-    def test_border_rejected(self):
+    def test_border_without_object_preserves_original(self):
         im,_,old=example()
         old[:,0]-=old[:,0].min()
         new,info,_=refine(im,old)
         self.assertIsNone(new)
-        self.assertEqual(info['reason'],'image_border')
+        self.assertEqual(info['status'],'review')
+
+    def test_cropped_ball(self):
+        from shapely.geometry import Polygon, box
+        for x0,y0,x1,y1 in [(85,0,180,160),(0,0,95,160),(0,78,180,160),(0,0,180,83),(80,74,180,160),(103,0,180,160)]:
+            with self.subTest(crop=(x0,y0,x1,y1)):
+                im,truth,old=example((39,25),22)
+                im=im[y0:y1,x0:x1];truth=truth[y0:y1,x0:x1]
+                h,w=im.shape
+                old=np.asarray(Polygon(old-[x0,y0]).intersection(box(0,0,w,h)).exterior.coords[:-1],np.float32)
+                new,info,_=refine(im,old)
+                print('crop', (x0,y0,x1,y1), {k:v for k,v in info.items() if k!='candidate_px'}, iou(old,truth), iou(new,truth) if new is not None else None)
+                self.assertEqual(info['status'],'refined')
+                self.assertTrue(info['frame_clipped'])
+                self.assertTrue(np.all(new>=0) and np.all(new<=[w,h]))
+                self.assertGreater(iou(new,truth),.90)
+                self.assertGreater(iou(new,truth),iou(old,truth))
+
+    def test_ambiguous_cropped_ball_preserves_original(self):
+        from shapely.geometry import Polygon, box
+        im,_,old=example((39,25),22,overlap='flat')
+        im=im[:,85:]; h,w=im.shape
+        old=np.asarray(Polygon(old-[85,0]).intersection(box(0,0,w,h)).exterior.coords[:-1],np.float32)
+        new,info,_=refine(im,old)
+        self.assertIsNone(new)
+        self.assertEqual(info['status'],'review')
+        tiny=np.array([[0,25],[4,25],[4,32],[0,32]],np.float32)
+        new,info,_=refine(im,tiny)
+        self.assertIsNone(new)
+        self.assertEqual(info['reason'],'small_polygon')
 
     def test_output_pipeline_with_loader_stub(self):
         # Stub only the project's discovery/reader boundary; run the real write pipeline.

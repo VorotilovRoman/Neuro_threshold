@@ -95,8 +95,6 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
         return None, info, bounds
     if min(span) < 8 or area(p) < 30:
         return reject('small_polygon')
-    if np.any(p.min(axis=0) < 2) or np.any(p.max(axis=0) > np.array([w, h]) - 2):
-        return reject('image_border')
     if (x1-x0)*(y1-y0) > 4_000_000:
         return reject('roi_too_large')
     raw = normalize(gray(image[y0:y1, x0:x1]))
@@ -105,7 +103,7 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     offset = np.array([x0, y0], np.float32)
     # CV pixel-center coordinates: subtract half a pixel from canonical edges.
     old = p - offset - .5
-    from shapely.geometry import Polygon
+    from shapely.geometry import Polygon, box
     if not Polygon(old).is_valid:
         return reject("self_intersecting_prior")
     old_mask = raster(old, raw.shape)
@@ -133,6 +131,25 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     r = prior[:, None] * factors
     x, y = cx + dx[:, None]*r, cy + dy[:, None]*r
     inside = (x >= 2) & (y >= 2) & (x <= raw.shape[1]-3) & (y <= raw.shape[0]-3)
+    # True image edges may close a visible fragment; internal ROI edges may not.
+    frame = np.full(len(angles), np.inf)
+    for enabled, origin, direction, edge in (
+        (x0 == 0, cx, dx, -.5), (x1 == w, cx, dx, w-x0-.5),
+        (y0 == 0, cy, dy, -.5), (y1 == h, cy, dy, h-y0-.5),
+    ):
+        if enabled:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                distance = (edge-origin)/direction
+            frame = np.minimum(frame, np.where(distance > 0, distance, np.inf))
+    # Do not allow a ray to leave an internal ROI edge before reaching the frame.
+    with np.errstate(invalid='ignore'):
+        fx, fy = cx+dx*frame, cy+dy*frame
+    frame[(fx < -.50001) | (fx > raw.shape[1]-.49999) |
+          (fy < -.50001) | (fy > raw.shape[0]-.49999)] = np.inf
+    clipped = r >= frame[:, None]
+    # Bridge the sampling gap between the last measurable interior pixel and
+    # a known frame closure, only along a prior already ending at the frame.
+    clipped |= (radii >= frame-1)[:, None] & (r >= frame[:, None]-2) & ~inside
     step = np.clip(prior[:, None]*.055, 1.2, 3.5)
     def evidence(im):
         sm = cv2.GaussianBlur(im, (0, 0), .8)
@@ -149,36 +166,52 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
         for e in views:
             scale = max(float(np.percentile(np.abs(e), 90)), .025)
             scores = np.clip(polarity*e/scale, -2, 2) - .65*np.abs(factors-1)[None, :]
-            scores[~inside] = -1e6
+            # Frame closure is neutral, never positive image evidence.
+            scores[clipped] = np.broadcast_to(-.65*np.abs(factors-1), scores.shape)[clipped]
+            allowed = inside | clipped
+            scores[~allowed] = -1e6
             path = radial_dp(scores, factors)
             rows = np.arange(len(angles))
-            if path is None or not inside[rows, path].all():
+            if path is None or not allowed[rows, path].all():
                 continue
-            rr = r[rows, path]
+            at_frame = clipped[rows, path]
+            rr = np.where(at_frame, np.maximum(r[rows, path], frame+1e-4), r[rows, path])
             contour = np.column_stack((cx+dx*rr, cy+dy*rr)).astype(np.float32)
+            visible = ~at_frame
+            if np.count_nonzero(visible) < 30:
+                continue
+            if at_frame.any():
+                geometry = Polygon(contour).intersection(box(-x0-.5, -y0-.5, w-x0-.5, h-y0-.5))
+                if geometry.geom_type != 'Polygon' or geometry.is_empty:
+                    continue
+                contour = np.asarray(geometry.exterior.coords[:-1], np.float32)
             mask = raster(contour, raw.shape)
             inter = np.count_nonzero(mask & old_mask)
             iou = inter / max(1, np.count_nonzero(mask | old_mask))
             ratio = area(contour)/area(old)
             signed = polarity*raw_e[rows, path]
-            support = float(np.mean(signed >= threshold))
+            support = float(np.mean(signed[visible] >= threshold))
             # A long unsupported angular interval indicates occlusion or ambiguity.
-            unsupported = signed < threshold
+            unsupported = (signed < threshold) & visible
             run = max((len(s) for s in ''.join('1' if v else '0' for v in np.tile(unsupported, 2)).split('0')), default=0)
             if iou < min_iou or not .60 <= ratio <= 1.60:
                 continue
             old_x, old_y = cx+dx*radii, cy+dy*radii
             sm = cv2.GaussianBlur(raw, (0, 0), .8)
             old_e = polarity*(sample(sm, (old_x+dx*step[:,0])[:,None], (old_y+dy*step[:,0])[:,None]) - sample(sm, (old_x-dx*step[:,0])[:,None], (old_y-dy*step[:,0])[:,None]))[:,0]
-            gain = float(np.median(signed)-np.median(old_e))
-            quality = support + .22*float(np.clip(np.median(signed)/threshold, 0, 3)) + .12*iou
-            candidates.append((quality, contour, mask, support, iou, ratio, run, gain))
+            common = visible & (radii < frame-2)
+            if np.count_nonzero(common) < 24:
+                continue
+            gain = float(np.median(signed[common])-np.median(old_e[common]))
+            quality = support + .22*float(np.clip(np.median(signed[visible])/threshold, 0, 3)) + .12*iou
+            candidates.append((quality, contour, mask, support, iou, ratio, run, gain, int(at_frame.sum())))
     if not candidates:
         return reject('no_valid_candidate')
     candidates.sort(key=lambda c: c[0], reverse=True)
-    q, contour, mask, support, iou, ratio, run, gain = candidates[0]
+    q, contour, mask, support, iou, ratio, run, gain, frame_count = candidates[0]
     info.update(support=round(support, 4), iou=round(float(iou), 4), area_ratio=round(ratio, 4),
-                contrast_gain=round(gain, 5), unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
+                contrast_gain=round(gain, 5), frame_clipped=bool(frame_count),
+                visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
     # Preserve the best suggestion for manual review, even when not committed.
     info['candidate_px'] = (contour+offset+.5).tolist()
     if support < min_support or run > 30:
@@ -202,7 +235,7 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     if np.any(result < 0) or np.any(result > [w,h]):
         return reject('out_of_bounds')
     info.pop('candidate_px', None)
-    info.update(status='refined', reason='supported_boundary')
+    info.update(status='refined', reason='supported_visible_boundary' if frame_count else 'supported_boundary')
     return result, info, bounds
 
 
