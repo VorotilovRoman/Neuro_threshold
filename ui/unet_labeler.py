@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source
+from ui.workspace_ui import compact_parameters
 from ui.operation_progress import track_task
 from ui.segmentation.jobs import BackgroundTask
 from ui.segmentation.preprocessing import calculation_options, signature
@@ -21,6 +22,8 @@ class UnetLabelerPanel(QWidget):
         super().__init__(parent)
         form = QFormLayout(self)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setContentsMargins(4, 4, 4, 4)
+        form.setSpacing(3)
         self.load = dataset_source.make_source_button('model_unet_labeler')
         self.model_info = QLabel('U-Net / U-Net++ · PyTorch / ONNX / NCNN')
         self.model_info.setTextFormat(Qt.PlainText)
@@ -45,10 +48,10 @@ class UnetLabelerPanel(QWidget):
         self.class_id = QSpinBox()
         self.class_id.setRange(0, 1_000_000)
         self.class_id.setToolTip('Класс единственного объекта бинарной модели. Для многоклассового выхода используются ID из метаданных.')
-        for text, widget in (('Устройство PyTorch', self.device), ('Геометрия', self.kind),
-                             ('Бинарный порог', self.threshold), ('Класс бинарной модели', self.class_id),
-                             ('Мин. площадь, px² рабочего снимка', self.area)):
-            form.addRow(text, widget)
+        self.device.setToolTip('Устройство для PyTorch; ONNX/NCNN используют свой backend.')
+        self.area.setToolTip('Минимальная площадь объекта в пикселях рабочего снимка (px²).')
+        form.addRow(compact_parameters(('Устр.:', self.device), ('Форма:', self.kind),
+                    ('Порог:', self.threshold), ('Класс:', self.class_id), ('Мин. px²:', self.area)))
         self.replace = QCheckBox('Заменить текущую разметку')
         form.addRow(self.replace)
         self.run = QPushButton('Предпросмотр')
