@@ -526,7 +526,9 @@ class AutoLabelController(QObject):
         params = deepcopy(parameters)
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
-                         True, refine=True)
+                         True, refine=True,
+                         note=('Обработка гистограммы: ' + ', '.join(k for k,v in params['histogram_preprocessing'].items() if v)
+                               if params.get('histogram_preprocessing') else 'Исходная разрядность, без обработки гистограммы.'))
 
     def start_batch(self, key, infer, replace, note='', refine=False):
         o = self.owner
@@ -545,7 +547,7 @@ class AutoLabelController(QObject):
         prompt = (f'Уточнить все Segment загруженного датасета ({len(o.image_paths)} снимков)?\n'
                   'Только достоверные изменения. Остальные метки сохраняются. '
                   'При остановке уже обработанные снимки останутся в памяти.\n'
-                  'TXT записываются отдельно через Save All.' if native else
+                  'TXT записываются отдельно через Save All.\n' + note if native else
                   f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
                   + ('Заменить существующие аннотации.' if replace else 'Дополнить существующие аннотации.')
                   + '\n' + note + '\nРезультаты останутся в памяти до Save All.')
