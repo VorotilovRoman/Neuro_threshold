@@ -218,6 +218,7 @@ class Labeler(QMainWindow):
         self.btn_auto_all.clicked.connect(lambda: self.run_auto_label(all_images=True))
 
         # --- Список объектов ---
+        self.btn_refine_polygons.clicked.connect(lambda: self.refine_polygons())
         self.delete_button.clicked.connect(self.delete_selected_object)
         self.delete_all_button.clicked.connect(self.delete_all_annotations)
         self.object_list.currentItemChanged.connect(self.on_object_selection_changed)
@@ -1030,6 +1031,8 @@ class Labeler(QMainWindow):
         self.btn_tool_segment_line.setEnabled(has_images)
         for button in self.primitive_buttons.values():
             button.setEnabled(has_images)
+        self.btn_refine_polygons.setEnabled(has_images and any(
+            ann and ann[0] == 'segment' for ann in self.current_annotations))
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0
@@ -1258,6 +1261,73 @@ class Labeler(QMainWindow):
     # ----------------------------------------------------------------------
     #  Редактирование аннотаций
     # ----------------------------------------------------------------------
+    def refine_polygons(self, selected=None):
+        """Preview existing BGA segments on the native source; commit only on Accept."""
+        if not self._current_frame_ready() or not self.image_paths:
+            return
+        if (self.auto_label_controller.busy or self.sam_controller.job is not None
+                or self.unet_controller.job is not None):
+            self.log('Завершите или отмените авторазметку перед уточнением полигонов.')
+            return
+        if getattr(self, '_refinement_dialog_open', False):
+            return
+        indices = [i for i,a in enumerate(self.current_annotations) if a and a[0] == 'segment']
+        if not indices:
+            self.log('На снимке нет Segment для уточнения.')
+            return
+        if selected is None:
+            item = self.object_list.currentItem()
+            selected = item.data(Qt.UserRole) if item is not None else self.image_view.selected_index
+        from copy import deepcopy
+        from utils_new.import_export.images import file_stat_signature
+        from ui.polygon_refinement import PolygonRefinementDialog
+        index = self.current_index
+        path = self.image_paths[index]
+        cache = self._lazy_cache
+        snapshot = deepcopy(self.current_annotations)
+        signature = _annotation_signature(snapshot)
+        stamp = file_stat_signature(path)
+        if stamp is None:
+            self.log('Исходный снимок недоступен.')
+            return
+        self._refinement_dialog_open = True
+        try:
+            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self)
+            try:
+                accepted = dialog.exec_() == QDialog.Accepted
+                replacements = dict(dialog.replacements) if accepted else {}
+            finally:
+                dialog.deleteLater()
+        finally:
+            self._refinement_dialog_open = False
+        if not replacements:
+            return
+        if (not self._current_frame_ready() or self._lazy_cache is not cache
+                or self.current_index != index or self.image_paths[index] != path
+                or _annotation_signature(self.current_annotations) != signature
+                or file_stat_signature(path) != stamp
+                or self.auto_label_controller.busy or self.sam_controller.job is not None
+                or self.unet_controller.job is not None):
+            self.log('Снимок или разметка изменились. Повторите уточнение.')
+            return
+        updated = list(self.current_annotations)
+        for idx, replacement in replacements.items():
+            if (idx not in indices or replacement[0] != 'segment'
+                    or replacement[1] != updated[idx][1] or not _validate_unified_annotation(replacement)[0]):
+                self.log('Уточнение отменено: некорректный результат.')
+                return
+            updated[idx] = replacement
+        self.current_annotations = updated
+        self._sync_current_annotations_to_storage()
+        self.image_view.set_annotations(updated, self.img_w, self.img_h)
+        keep = selected if selected in indices else next(iter(replacements))
+        self._rebuild_object_list(keep_row=keep)
+        self.image_view.set_selected_index(keep)
+        self.update_image_display()
+        self._revalidate_current()
+        self.update_navigation_state()
+        self.log(f'Уточнено полигонов БГА: {len(replacements)}. Для записи TXT сохраните разметку.')
+
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):
             return
@@ -1737,6 +1807,10 @@ class Labeler(QMainWindow):
         edit_action = QAction("Edit…", self)
         edit_action.triggered.connect(lambda: self._open_annotation_edit_dialog(idx))
         menu.addAction(edit_action)
+
+        if ann and ann[0] == 'segment':
+            refine_action = menu.addAction('Уточнить полигон БГА…')
+            refine_action.triggered.connect(lambda: self.refine_polygons(idx))
 
         # Конвертация detect → OBB (только для обычных боксов)
         if ann and ann[0] == "detect":
