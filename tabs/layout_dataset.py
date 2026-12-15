@@ -1301,6 +1301,8 @@ class Labeler(QMainWindow):
                 accepted = dialog.exec_() == QDialog.Accepted
                 replacements = dict(dialog.replacements) if accepted else {}
                 parameters = getattr(dialog, 'dataset_parameters', None) if accepted else None
+                forced = getattr(dialog, 'forced_indices', None) if accepted else None
+                forced_count = len(set(replacements) & forced) if isinstance(forced, set) else 0
             finally:
                 dialog.deleteLater()
         finally:
@@ -1337,7 +1339,7 @@ class Labeler(QMainWindow):
         self.update_image_display()
         self._revalidate_current()
         self.update_navigation_state()
-        self.log(f'Уточнено полигонов БГА: {len(replacements)}. Для записи TXT сохраните разметку.')
+        self.log(f'Уточнено полигонов БГА: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
 
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):
