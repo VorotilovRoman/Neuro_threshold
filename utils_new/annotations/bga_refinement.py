@@ -68,7 +68,59 @@ def radial_dp(score, factors):
     return best
 
 
-def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=.50):
+def smooth_radial_profile(radii, at_frame, *, sigma=2.0):
+    """Suppress local radial spikes without fitting a circle or an ellipse.
+
+    Frame-closure directions are not measurements of the physical contour.
+    Keep them outside the smoothing weights, and keep their original radii
+    so the final polygon can be intersected with the true image rectangle.
+    """
+    from scipy.ndimage import median_filter
+
+    radii = np.asarray(radii, dtype=np.float64)
+    at_frame = np.asarray(at_frame, dtype=bool)
+    visible = ~at_frame
+    if radii.ndim != 1 or radii.shape != at_frame.shape or not np.any(visible):
+        raise ValueError('Invalid radial profile')
+    if not np.isfinite(radii).all() or np.any(radii <= 0):
+        raise ValueError('Invalid radial distances')
+    # Only use the median where all five neighboring rays are measured.
+    complete = visible.copy()
+    for shift in (-2, -1, 1, 2):
+        complete &= np.roll(visible, shift)
+    median = median_filter(radii, size=5, mode='wrap')
+    robust = np.where(complete, median, radii)
+    weights = gaussian_filter1d(visible.astype(float), sigma, mode='wrap')
+    filtered = gaussian_filter1d(np.where(visible, robust, 0.0), sigma, mode='wrap')
+    filtered = np.divide(filtered, weights, out=radii.copy(), where=weights > 1e-8)
+    # Preserve global ellipticity and real asymmetric geometry: this is a
+    # bounded local regularizer, not a global roundness/convex-hull constraint.
+    limit = max(1.0, .06 * float(np.median(radii[visible])))
+    result = radii.copy()
+    result[visible] += np.clip(filtered[visible] - radii[visible], -limit, limit)
+    return result
+
+
+def clip_visible_contour(contour, frame_bounds):
+    """Continuous polygon clipping, with exact straight image-edge segments."""
+    from shapely.geometry import Polygon, box
+
+    geometry = Polygon(contour)
+    if not geometry.is_valid:
+        return None
+    geometry = geometry.intersection(box(*frame_bounds))
+    if geometry.geom_type != 'Polygon' or geometry.is_empty or geometry.interiors:
+        return None
+    # Zero tolerance removes redundant collinear points without rounding arcs.
+    geometry = geometry.simplify(0, preserve_topology=True)
+    if geometry.geom_type != 'Polygon' or not geometry.is_valid:
+        return None
+    result = np.asarray(geometry.exterior.coords[:-1], dtype=np.float32)
+    result = np.clip(result, frame_bounds[:2], frame_bounds[2:]).astype(np.float32)
+    return result if len(result) >= 3 and Polygon(result).is_valid else None
+
+
+def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=.50, smooth_contour=False):
     """Return (new points or None, diagnostic, ROI bounds). Coordinates are pixel edges."""
     h, w = image.shape[:2]
     p = np.asarray(points, np.float32)
@@ -149,6 +201,7 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     noise = np.median(np.abs(raw-cv2.GaussianBlur(raw, (0, 0), 1.0)))
     threshold = float(max(.035, 5*noise))
     candidates = []
+    smooth_rejected = False
     for polarity in (1, -1):
         for e in views:
             scale = max(float(np.percentile(np.abs(e), 90)), .025)
@@ -163,11 +216,47 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
                 continue
             at_frame = clipped[rows, path]
             rr = np.where(at_frame, np.maximum(r[rows, path], frame+1e-4), r[rows, path])
-            contour = np.column_stack((cx+dx*rr, cy+dy*rr)).astype(np.float32)
             visible = ~at_frame
             if np.count_nonzero(visible) < 30:
                 continue
-            if at_frame.any():
+            signed = polarity*raw_e[rows, path]
+            if smooth_contour:
+                original_support = float(np.mean(signed[visible] >= threshold))
+                original_strength = float(np.median(signed[visible]))
+                sm = cv2.GaussianBlur(raw, (0, 0), .8)
+                # Try a weaker regularizer when the stronger one would move
+                # measured boundaries away from actual image evidence.
+                for sigma in (2.0, 1.0):
+                    adjusted = smooth_radial_profile(rr, at_frame, sigma=sigma)
+                    adjusted[visible] = np.clip(adjusted[visible],
+                        r[visible, 0], r[visible, -1])
+                    sx, sy = cx+dx*adjusted, cy+dy*adjusted
+                    # Never turn an interior direction into a fictitious
+                    # frame closure, nor evaluate contrast outside the ROI.
+                    valid_sample = ((sx >= 2) & (sy >= 2) &
+                                    (sx <= raw.shape[1]-3) & (sy <= raw.shape[0]-3) &
+                                    (adjusted < frame))
+                    if not valid_sample[visible].all():
+                        continue
+                    distances = step[:, 0]
+                    measured = polarity*(sample(sm, (sx+dx*distances)[:,None],
+                        (sy+dy*distances)[:,None]) - sample(sm, (sx-dx*distances)[:,None],
+                        (sy-dy*distances)[:,None]))[:,0]
+                    measured_support = float(np.mean(measured[visible] >= threshold))
+                    if (measured_support >= max(min_support, original_support-.08) and
+                            float(np.median(measured[visible])) >= .80*original_strength):
+                        rr, signed = adjusted, measured
+                        break
+                else:
+                    smooth_rejected = True
+                    continue
+            contour = np.column_stack((cx+dx*rr, cy+dy*rr)).astype(np.float32)
+            if at_frame.any() and smooth_contour:
+                contour = clip_visible_contour(contour, (-x0-.5, -y0-.5, w-x0-.5, h-y0-.5))
+                if contour is None:
+                    smooth_rejected = True
+                    continue
+            elif at_frame.any():
                 geometry = Polygon(contour).intersection(box(-x0-.5, -y0-.5, w-x0-.5, h-y0-.5))
                 if geometry.geom_type != 'Polygon' or geometry.is_empty:
                     continue
@@ -176,7 +265,6 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
             inter = np.count_nonzero(mask & old_mask)
             iou = inter / max(1, np.count_nonzero(mask | old_mask))
             ratio = area(contour)/area(old)
-            signed = polarity*raw_e[rows, path]
             support = float(np.mean(signed[visible] >= threshold))
             # A long unsupported angular interval indicates occlusion or ambiguity.
             unsupported = (signed < threshold) & visible
@@ -193,12 +281,12 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
             quality = support + .22*float(np.clip(np.median(signed[visible])/threshold, 0, 3)) + .12*iou
             candidates.append((quality, contour, mask, support, iou, ratio, run, gain, int(at_frame.sum())))
     if not candidates:
-        return reject('no_valid_candidate')
+        return reject('smooth_boundary_not_supported' if smooth_contour and smooth_rejected else 'no_valid_candidate')
     candidates.sort(key=lambda c: c[0], reverse=True)
     q, contour, mask, support, iou, ratio, run, gain, frame_count = candidates[0]
     info.update(support=round(support, 4), iou=round(float(iou), 4), area_ratio=round(ratio, 4),
                 contrast_gain=round(gain, 5), frame_clipped=bool(frame_count),
-                visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
+                smooth_contour=bool(smooth_contour), visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
     # Preserve the best suggestion for manual review, even when not committed.
     info['candidate_px'] = (contour+offset+.5).tolist()
     if support < min_support or run > 30:
@@ -245,7 +333,7 @@ def reject_joint_overlaps(proposed):
 
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, cancel=None, progress=lambda done, total: None):
+                       min_iou=.50, smooth_contour=False, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -288,7 +376,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             cid, p = rows[index]
             neighbors = [q for j, (_, q) in rows.items() if j != index]
             new, info, bounds = refine(image, p, neighbors, margin=margin,
-                                       min_support=min_support, min_iou=min_iou)
+                                       min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()
