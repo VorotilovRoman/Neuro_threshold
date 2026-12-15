@@ -56,6 +56,9 @@ def polygon_area(points) -> float:
     p = np.asarray(points, dtype=np.float64)
     if len(p) < 3:
         return 0.0
+    # Translation before the shoelace formula avoids cancellation on tiny
+    # defects located far from the origin of a high-resolution radiograph.
+    p = p - p[0]
     return float(abs(np.dot(p[:, 0], np.roll(p[:, 1], -1)) -
                      np.dot(p[:, 1], np.roll(p[:, 0], -1))) / 2)
 

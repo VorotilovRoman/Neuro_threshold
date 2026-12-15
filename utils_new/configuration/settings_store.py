@@ -1,10 +1,33 @@
 """Current application settings, independent of QObject and Qt palette code."""
 
 from copy import deepcopy
+import math
 
 from utils_new.import_export.json_objects import read_json_object, write_json_atomic
 
 SETTINGS_VERSION = 1
+
+PRIMITIVE_DEFAULTS = {
+    'tool': 'circle', 'sides': 5, 'width': 5.0,
+    'cap': 'round', 'join': 'round', 'error': 0.25,
+}
+
+
+def validate_primitive_settings(values):
+    if not isinstance(values, dict):
+        raise ValueError('Invalid annotation_primitives settings')
+    result = {**PRIMITIVE_DEFAULTS, **values}
+    if result['tool'] not in ('circle', 'ellipse', 'triangle', 'regular_polygon', 'line', 'polyline', 'freehand_line'):
+        raise ValueError('Invalid primitive tool')
+    if type(result['sides']) is not int or not 3 <= result['sides'] <= 128:
+        raise ValueError('Invalid polygon sides')
+    for key, low, high in (('width', 1, 100000), ('error', 0.01, 5.0)):
+        value = result[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f'Invalid primitive {key}')
+    if result['cap'] not in ('round', 'flat', 'square') or result['join'] not in ('round', 'mitre', 'bevel'):
+        raise ValueError('Invalid line cap/join')
+    return {key: result[key] for key in PRIMITIVE_DEFAULTS}
 
 # Colours use BGR, matching annotation/class settings and OpenCV.
 DISPLAY_DEFAULTS = {
@@ -45,6 +68,8 @@ def normalize_settings(data, defaults):
         }
 
     result = merge(data, defaults)
+    if 'annotation_primitives' in result:
+        result['annotation_primitives'] = validate_primitive_settings(result['annotation_primitives'])
     for field, minimum, maximum in [
         ("font_size_px", 8, 48),
         ("line_thickness_px", 1, 12),
@@ -69,7 +94,16 @@ def normalize_settings(data, defaults):
 
 
 def load_settings(path, defaults):
-    return normalize_settings(read_json_object(path), defaults)
+    data = read_json_object(path)
+    # A damaged optional tool section must not invalidate unrelated settings.
+    # Keep save_settings strict: recovery is only for reading existing files.
+    if isinstance(data, dict) and 'annotation_primitives' in defaults and 'annotation_primitives' in data:
+        try:
+            validate_primitive_settings(data['annotation_primitives'])
+        except (ValueError, TypeError, OverflowError) as exc:
+            print(f'Invalid annotation_primitives settings; using tool defaults: {exc}')
+            data = {**data, 'annotation_primitives': deepcopy(defaults['annotation_primitives'])}
+    return normalize_settings(data, defaults)
 
 
 def save_settings(path, data, defaults):

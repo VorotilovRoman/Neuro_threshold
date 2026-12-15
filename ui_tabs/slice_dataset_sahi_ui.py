@@ -246,13 +246,13 @@ def setup_sahi_slicer_ui(parent):
     parent.min_area_ratio.setSingleStep(0.05)
     parent.min_area_ratio.setDecimals(2)
     parent.min_area_ratio.setValue(0.30)
-    parent.min_area_ratio.setToolTip('Площадь части BBox внутри тайла / площадь исходного BBox. Например, 0.30 сохраняет части от 30%. '
-        '0 — сохранять BBox всех видимых фрагментов, в том числе маленьких: метки не отбрасываются.')
-    par_form.addRow("Мин. доля BBox:", parent.min_area_ratio)
+    parent.min_area_ratio.setToolTip('Площадь части объекта внутри тайла / площадь исходного объекта. Например, 0.30 сохраняет части от 30%. '
+        '0 — сохранять метки всех видимых фрагментов, в том числе маленьких: метки не отбрасываются.')
+    par_form.addRow("Мин. доля объекта:", parent.min_area_ratio)
 
     parent.exclude_partial = QCheckBox('Исключать тайлы с объектами без меток')
     parent.exclude_partial.setChecked(True)
-    parent.exclude_partial.setToolTip('Если хотя бы один BBox не прошёл минимальную долю или виден объект невыбранного класса, '
+    parent.exclude_partial.setToolTip('Если хотя бы один объект не прошёл минимальную долю или виден объект невыбранного класса, '
         'весь тайл исключается. Это действует и при наличии других корректных объектов. '
         'Чтобы сохранить все размеченные фрагменты, установите долю 0 и включите нужные классы.')
     par_form.addRow(parent.exclude_partial)
@@ -290,13 +290,15 @@ def setup_sahi_slicer_ui(parent):
     par_form.addRow("Формат выхода:", parent.format_combo)
 
     parent.annotation_format_combo = QComboBox()
-    parent.annotation_format_combo.addItem("auto (по содержимому)", "auto")
+    parent.annotation_format_combo.addItem("auto (Detect / BBox)", "auto")
     parent.annotation_format_combo.addItem("bbox (HBB)", "bbox")
+    parent.annotation_format_combo.addItem("Segment (полигоны)", "segmentation")
     parent.annotation_format_combo.setCurrentIndex(0)
     parent.annotation_format_combo.setToolTip(
         'SAHI для YOLO Detect: вход и выход BBox, TXT: class cx cy w h. '
-        'При BBox-входе Auto и BBox дают одинаковый результат: Auto определяет тип, BBox задаёт его явно. '
-        'OBB/Segment/Pose не преобразуются в BBox молча — загрузите исходник с BBox.'
+        'Auto и BBox сохраняют прежний режим Detect; Segment выбирается явно. '
+        'Для полигонов выберите Segment: все области обрезаются точно; BBox/OBB становятся полигонами. '
+        'Pose и RLE напрямую не поддерживаются.'
     )
     par_form.addRow("Формат YOLO:", parent.annotation_format_combo)
 

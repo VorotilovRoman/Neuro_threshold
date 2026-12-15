@@ -185,6 +185,10 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
                 raise ValueError(f'Cannot export {kind}: normalized vertices are outside [0,1]')
         hint = 'obb_xywhr' if kind == 'obb' and obb_format == 'xywhr' else 'obb_corners' if kind == 'obb' else kind
         last_error = None
+        original_polygon = None
+        if kind == 'segment':
+            from shapely.geometry import Polygon
+            original_polygon = Polygon(ann.points_px)
         # Six decimals remain the usual output. Thin/large OBB may need more
         # precision so the saved file is still a rectangle on strict re-import.
         for precision in (6, 9, 12, 15):
@@ -192,6 +196,17 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
             try:
                 decoded = decode_yolo_row(row, size, format_hint=hint)
                 restored = from_legacy(decoded, size)
+                if kind == 'segment':
+                    expected = coords.reshape(-1, 2) * [size.width, size.height]
+                    if np.max(np.abs(restored.points_px - expected)) > 0.01:
+                        raise ValueError('Segment coordinate quantization exceeds 0.01 source pixel')
+                    if original_polygon.is_valid:
+                        # A narrow gap or thin neck can collapse after rounding
+                        # even if each individual vertex moved by <0.01 px.
+                        # Increase precision instead of writing invalid topology.
+                        rounded_polygon = Polygon(restored.points_px)
+                        if not rounded_polygon.is_valid or rounded_polygon.is_empty:
+                            raise ValueError('Segment quantization would invalidate polygon topology')
                 if kind == 'obb' and np.any((restored.points_px < 0) | (restored.points_px > [size.width, size.height])):
                     raise ValueError('encoded OBB vertices are outside the image')
             except (ValueError, TypeError, cv2.error) as error:
@@ -324,45 +339,65 @@ def load_annotations(txt_path, img_w, img_h, format_hint='auto', log=None):
     return output
 
 
+def _editor_recovery_row(ann):
+    """Lossless normalized row for repairable invalid editor geometry only."""
+    kind, cls = ann[0], int(ann[1])
+    if cls < 0 or float(ann[1]) != cls:
+        raise ValueError('Invalid class ID')
+    if kind == 'detect' and len(ann) == 6:
+        coords = list(ann[2:])
+    elif kind in ('obb', 'segment') and len(ann) == 3:
+        coords = list(map(float, ann[2]))
+        if kind == 'obb' and len(coords) != 8:
+            raise ValueError('Invalid OBB coordinate count')
+        if kind == 'segment' and (len(coords) < 6 or len(coords) % 2):
+            raise ValueError('Invalid segment coordinate count')
+        if kind == 'segment' and len(coords) == 8:
+            coords = coords[:2] + [(coords[0]+coords[2])/2,
+                                    (coords[1]+coords[3])/2] + coords[2:]
+    else:
+        raise ValueError('Unsupported editor annotation')
+    if not np.isfinite(coords).all():
+        raise ValueError('Nonfinite editor annotation')
+    # Round-trip every binary64 coordinate without dropping narrow contours.
+    return f'{cls} ' + ' '.join(format(float(x), '.17g') for x in coords)
+
+
 def save_annotations(annotations, txt_path, img_w, img_h, obb_as_xywhr=False):
+    """Save valid rows strictly; isolate recoverable invalid rows.
+
+    A failed precision check for valid input must never trigger a less strict
+    writer. Build every row before the one atomic filesystem replacement.
+    """
     try:
         size = ImageSize(int(img_w), int(img_h))
-        canonical = [from_legacy(a, size) for a in annotations]
-        write_yolo_labels(txt_path, canonical, size,
-                          obb_format='xywhr' if obb_as_xywhr else 'corners')
-        return True
-    except (OSError, TypeError, ValueError, cv2.error):
-        pass
-    # Invalid annotations can be edited/repaired and must not silently vanish.
-    # Preserve normalized values when saving as corners; do not fabricate an
-    # xywhr rectangle from invalid geometry.
-    if obb_as_xywhr:
-        return False
-    try:
         rows = []
+        obb_format = 'xywhr' if obb_as_xywhr else 'corners'
         for ann in annotations:
-            kind, cls = ann[0], int(ann[1])
-            if kind == 'detect' and len(ann) == 6:
-                coords = ann[2:]
-            elif kind in ('obb','segment') and len(ann) == 3:
-                coords = list(ann[2])
-                if kind == 'obb' and len(coords) != 8:
-                    raise ValueError('Invalid OBB coordinate count')
-                if kind == 'segment' and (len(coords) < 6 or len(coords) % 2):
-                    raise ValueError('Invalid segment coordinate count')
-                if kind == 'segment' and len(coords) == 8:
-                    coords = coords[:2] + [(coords[0]+coords[2])/2,
-                                            (coords[1]+coords[3])/2] + coords[2:]
-            else:
-                raise ValueError('Unsupported editor annotation')
-            if not np.isfinite(coords).all():
-                raise ValueError('Nonfinite editor annotation')
-            rows.append(f'{cls} ' + ' '.join(f'{float(x):.6f}' for x in coords))
+            try:
+                canonical = from_legacy(ann, size)
+                row = serialize_yolo_labels([canonical], size, obb_format=obb_format)
+            except (TypeError, ValueError, cv2.error):
+                if obb_as_xywhr:
+                    return False
+                raw = _editor_recovery_row(ann)
+                hint = 'obb_corners' if ann[0] == 'obb' else ann[0]
+                try:
+                    original = from_legacy(decode_yolo_row(raw, size, format_hint=hint), size)
+                    if original.kind == 'obb' and not is_rectangle(original.points_px, tol=OBB_INPUT_TOLERANCE):
+                        raise ValueError('Invalid source OBB')
+                except (TypeError, ValueError, cv2.error):
+                    # Already-invalid source row is retained for manual repair.
+                    row = raw + '\n'
+                else:
+                    # Valid input that could not be serialized safely: abort.
+                    return False
+            rows.append(row)
         path = Path(txt_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(path, ('\n'.join(rows)+'\n') if rows else '')
+        write_text_atomic(path, ''.join(rows))
         return True
-    except (OSError, TypeError, ValueError, IndexError):
+    except (OSError, TypeError, ValueError, IndexError, OverflowError, cv2.error):
         return False
 
 

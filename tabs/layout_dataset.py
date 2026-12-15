@@ -168,6 +168,7 @@ class Labeler(QMainWindow):
             on_rect_drawn=self.on_rect_drawn,
             on_obb_drawn=self.on_obb_drawn,
             on_segment_drawn=self.on_segment_drawn,
+            on_segments_drawn=self.on_segments_drawn,
             on_display_update=self.update_image_display,
             on_reset_tool=self.reset_drawing_tool,
             on_annotation_modified=self.on_annotation_modified,
@@ -194,6 +195,17 @@ class Labeler(QMainWindow):
 
         # --- Инструменты рисования ---
         self.tool_group.buttonClicked.connect(self.on_tool_selected)
+        self._restore_primitive_options()
+        self.primitive_sides.valueChanged.connect(self._apply_primitive_options)
+        self.primitive_width.valueChanged.connect(self._apply_primitive_options)
+        self.primitive_cap.currentIndexChanged.connect(self._apply_primitive_options)
+        self.primitive_join.currentIndexChanged.connect(self._apply_primitive_options)
+        self.primitive_error.valueChanged.connect(self._apply_primitive_options)
+        for combo in (self.primitive_cap, self.primitive_join):
+            combo.activated.connect(self._save_primitive_options)
+        for spin in (self.primitive_sides, self.primitive_width, self.primitive_error):
+            spin.editingFinished.connect(self._save_primitive_options)
+        self._apply_primitive_options()
 
         # --- Формат сохранения OBB ---
         self.chk_obb_xywhr.toggled.connect(self.on_obb_format_toggled)
@@ -239,6 +251,7 @@ class Labeler(QMainWindow):
         self.log_widget.setVisible(False)
 
         settings.settings_changed.connect(self.on_global_settings_changed)
+        settings.primitive_settings_changed.connect(self.on_primitive_settings_changed)
         from ui.task_annotations import AnnotationTaskModes
         self.task_modes=AnnotationTaskModes(self,True)
         self.task_modes.controls.current_changed.connect(self.unet_controller.provider_changed)
@@ -287,18 +300,53 @@ class Labeler(QMainWindow):
             return "obb"
         if self.btn_tool_segment_line.isChecked():  # NEW
             return "segment_line"
+        for tool, button in self.primitive_buttons.items():
+            if button.isChecked():
+                return tool
         return None
 
     def _uncheck_all_tools(self):
         self.tool_group.setExclusive(False)
-        for b in (
-            self.btn_tool_rect,
-            self.btn_tool_segment,
-            self.btn_tool_obb,
-            self.btn_tool_segment_line,
-        ):  # NEW
-            b.setChecked(False)
+        for button in self.tool_group.buttons():
+            button.setChecked(False)
         self.tool_group.setExclusive(True)
+        self._apply_primitive_options()
+
+    def _restore_primitive_options(self):
+        from utils_new.configuration.settings_store import validate_primitive_settings
+        values = validate_primitive_settings(settings.current.get('annotation_primitives', {}))
+        self._last_primitive_tool = values['tool']
+        for combo, key in ((self.primitive_cap, 'cap'), (self.primitive_join, 'join')):
+            combo.setCurrentIndex(combo.findData(values[key]))
+        self.primitive_sides.setValue(values['sides'])
+        self.primitive_width.setValue(values['width'])
+        self.primitive_error.setValue(values['error'])
+
+    def _save_primitive_options(self, *_):
+        active = self._active_tool_name()
+        if active in self.primitive_buttons:
+            self._last_primitive_tool = active
+        values = dict(tool=self._last_primitive_tool, sides=self.primitive_sides.value(),
+                      width=self.primitive_width.value(), cap=self.primitive_cap.currentData(),
+                      join=self.primitive_join.currentData(), error=self.primitive_error.value())
+        if values == settings.current.get('annotation_primitives'):
+            return
+        if not settings.save_primitive_settings(values):
+            self.log('Не удалось сохранить параметры геометрических инструментов.')
+
+    def _apply_primitive_options(self, *_):
+        tool = self._active_tool_name()
+        line_tools = ("line", "polyline", "freehand_line")
+        self.primitive_sides.setVisible(tool == "regular_polygon")
+        self.primitive_width.setVisible(tool in line_tools)
+        self.primitive_cap.setVisible(tool in line_tools)
+        self.primitive_join.setVisible(tool in ("polyline", "freehand_line"))
+        self.primitive_error.setVisible(tool in ("circle", "ellipse", *line_tools))
+        self.image_view.set_primitive_options(
+            sides=self.primitive_sides.value(), width=self.primitive_width.value(),
+            cap=self.primitive_cap.currentData(), join=self.primitive_join.currentData(),
+            error=self.primitive_error.value(),
+        )
 
     def on_tool_selected(self, btn):
         self.sam_controller.stop_tool()
@@ -311,7 +359,10 @@ class Labeler(QMainWindow):
         elif btn is self.btn_tool_segment_line:  # NEW
             tool = "segment_line"
         else:
-            return
+            tool = next((name for name, button in self.primitive_buttons.items() if button is btn), None)
+            if tool is None:
+                return
+        self._apply_primitive_options()
 
         if not self.image_paths:
             self.log(f"Инструмент: {tool} (изображения не загружены).")
@@ -321,6 +372,9 @@ class Labeler(QMainWindow):
             self.image_view.set_edit_mode(False)
         self.image_view.set_selected_index(-1)
         self.image_view.set_drawing_tool(tool)
+        if tool in self.primitive_buttons:
+            self._save_primitive_options()
+        self.image_view.setFocus()
         self.log(f"Инструмент: {tool}")
 
     def toggle_drawing_mode(self, checked):
@@ -672,6 +726,7 @@ class Labeler(QMainWindow):
     #  Отображение текущего изображения
     # ----------------------------------------------------------------------
     def display_current_image(self):
+        self.image_view.cancel_primitive()
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
         if hasattr(self, 'auto_label_controller'):
@@ -713,6 +768,8 @@ class Labeler(QMainWindow):
         img = item["image"]
         gray = item["gray"]
         self.img_h, self.img_w = img.shape[:2]
+        source_w, source_h = item.get("source_size", (self.img_w, self.img_h))
+        self.image_view.set_primitive_source_size(source_w, source_h)
 
         self.update_histogram(gray, img)
 
@@ -971,6 +1028,8 @@ class Labeler(QMainWindow):
         self.btn_tool_segment.setEnabled(has_images)
         self.btn_tool_obb.setEnabled(has_images)
         self.btn_tool_segment_line.setEnabled(has_images)
+        for button in self.primitive_buttons.values():
+            button.setEnabled(has_images)
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0
@@ -980,7 +1039,12 @@ class Labeler(QMainWindow):
     #  Рисование новых аннотаций
     # ----------------------------------------------------------------------
     def _append_annotation(self, new_ann, log_text):
-        self.current_annotations.append(new_ann)
+        self._append_annotations([new_ann], log_text)
+
+    def _append_annotations(self, new_annotations, log_text):
+        if not new_annotations:
+            return
+        self.current_annotations.extend(new_annotations)
         self._sync_current_annotations_to_storage()
         self.image_view.set_annotations(
             self.current_annotations, self.img_w, self.img_h
@@ -1034,6 +1098,15 @@ class Labeler(QMainWindow):
             new_ann,
             f"Added segment: class=0, points={n_pts}",
         )
+
+    def on_segments_drawn(self, polygons):
+        """Commit all clipped components in a single editor update."""
+        rows = []
+        for points in polygons:
+            if len(points) < 6 or len(points) % 2 or not np.isfinite(points).all():
+                return
+            rows.append(('segment', 0, [max(0., min(1., float(p))) for p in points]))
+        self._append_annotations(rows, f'Added segments: class=0, count={len(rows)}')
 
     # ======================================================================
     #  AUTO-LABEL (YOLO)
@@ -1905,7 +1978,21 @@ class Labeler(QMainWindow):
     def toggle_histogram(self, checked):
         set_panel_visible(self.toggle_hist_btn, self.hist_container, "гистограмму", checked)
 
+    def on_primitive_settings_changed(self, _values=None):
+        from PyQt5.QtCore import QSignalBlocker
+        widgets = (self.primitive_cap, self.primitive_join,
+                   self.primitive_sides, self.primitive_width, self.primitive_error)
+        blockers = [QSignalBlocker(widget) for widget in widgets]
+        try:
+            self._restore_primitive_options()
+        finally:
+            for blocker in blockers:
+                blocker.unblock()
+        self._apply_primitive_options()
+
     def on_global_settings_changed(self, new_settings=None):
+        if new_settings is not None:
+            self.on_primitive_settings_changed()
         if self.image_paths:
             self.update_image_display()
             # Сохраняем текущее выделение при пересборке списка.

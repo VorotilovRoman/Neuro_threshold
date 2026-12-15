@@ -46,6 +46,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.settings_service import settings
+from ui.primitive_drawing import PrimitiveDrawingMixin
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def set_fill_color_button_preview(button, color):
     )
 
 
-class SmartGraphicsViewNew(QGraphicsView):
+class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
     """
     Интерактивный виджет для отображения изображений и разметки.
 
@@ -241,6 +242,7 @@ class SmartGraphicsViewNew(QGraphicsView):
         self.on_rect_drawn_callback = None
         self.on_obb_drawn_callback = None
         self.on_segment_drawn_callback = None
+        self.on_segments_drawn_callback = None
         self.on_scribble_added_callback = None
         self.on_display_update_callback = None
         self.on_reset_tool_callback = None
@@ -250,6 +252,7 @@ class SmartGraphicsViewNew(QGraphicsView):
         self.on_log_callback = None
 
         self._suppress_context_menu = False
+        self._init_primitives()
 
         self._setup_pan_mode()
 
@@ -305,6 +308,7 @@ class SmartGraphicsViewNew(QGraphicsView):
     # Управление инструментами
     # ==================================================================
     def set_drawing_tool(self, tool):
+        self._primitive_tool_changed(tool)
         self.current_tool = tool
         if tool is not None:
             self.edit_mode = False
@@ -328,6 +332,7 @@ class SmartGraphicsViewNew(QGraphicsView):
             return
         self.edit_mode = enabled
         if enabled:
+            self._primitive_tool_changed(None)
             self.drawing_mode = False
             self.current_tool = None
             self._setup_edit_mode()
@@ -516,10 +521,11 @@ class SmartGraphicsViewNew(QGraphicsView):
                       on_display_update=None, on_reset_tool=None,
                       on_annotation_modified=None, on_selection_changed=None,
                       on_annotation_right_clicked=None,
-                      on_log=None):
+                      on_log=None, on_segments_drawn=None):
         self.on_rect_drawn_callback = on_rect_drawn
         self.on_obb_drawn_callback = on_obb_drawn
         self.on_segment_drawn_callback = on_segment_drawn
+        self.on_segments_drawn_callback = on_segments_drawn
         self.on_scribble_added_callback = on_scribble_added
         self.on_display_update_callback = on_display_update
         self.on_reset_tool_callback = on_reset_tool
@@ -554,6 +560,8 @@ class SmartGraphicsViewNew(QGraphicsView):
 
     def set_pixmap(self, pixmap, preserve_view=True):
         if pixmap is None or pixmap.isNull():
+            self.cancel_primitive()
+            self._primitive_source_size = None
             self._source_image_provider = None
             self.pixmap_item.setPixmap(pixmap if pixmap is not None else QPixmap())
             self.pixmap_item.setTransform(QTransform())
@@ -1037,6 +1045,13 @@ class SmartGraphicsViewNew(QGraphicsView):
             event.accept()
             return
 
+        if (self._primitive_active() and self._primitive_points
+                and event.button() == Qt.RightButton and event.modifiers() == Qt.NoModifier):
+            self.cancel_primitive()
+            self._suppress_context_menu = True
+            event.accept()
+            return
+
         # --- Правый клик: аннотация / выход из режимов / контекстное меню ---
         if event.button() == Qt.RightButton:
             if event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
@@ -1092,6 +1107,13 @@ class SmartGraphicsViewNew(QGraphicsView):
                     event.accept()
                     QTimer.singleShot(0, self.viewport().update)
                     return
+            event.accept()
+            return
+
+        # Primitive creation is explicit, even over a selected object.
+        # Ctrl+click above remains the deliberate edit gesture.
+        if self._primitive_active():
+            self._primitive_press(event)
             event.accept()
             return
 
@@ -1185,7 +1207,10 @@ class SmartGraphicsViewNew(QGraphicsView):
         # --- Режим рисования: старт нового объекта ---
         if self.drawing_mode and self.current_tool is not None:
             event.accept()
-            self._start_drawing(event)
+            if self._primitive_active():
+                self._primitive_press(event)
+            else:
+                self._start_drawing(event)
             return
 
         # --- Обычный режим (без edit) — panning ---
@@ -1193,6 +1218,10 @@ class SmartGraphicsViewNew(QGraphicsView):
 
     def mouseMoveEvent(self, event):
         try:
+            if self._primitive_active():
+                self._primitive_move(event)
+                event.accept()
+                return
             # Обновляем позицию курсора для crosshair при рисовании
             if self.drawing_mode and not self.edit_mode:
                 scene_pos = self.mapToScene(event.pos())
@@ -1518,11 +1547,15 @@ class SmartGraphicsViewNew(QGraphicsView):
                         return
                     elif self.edit_handle == 'move':
                         points = self.edit_original_points
-                        new_points = [(p[0] + dx * self.img_width,
-                                       p[1] + dy * self.img_height) for p in points]
-                        new_points = [(max(0, min(px, self.img_width)),
-                                       max(0, min(py, self.img_height)))
-                                      for px, py in new_points]
+                        # Clamp one translation vector, not each vertex:
+                        # otherwise a circle/line deforms at the image edge.
+                        shift_x = max(-min(p[0] for p in points),
+                                      min(dx * self.img_width,
+                                          self.img_width - max(p[0] for p in points)))
+                        shift_y = max(-min(p[1] for p in points),
+                                      min(dy * self.img_height,
+                                          self.img_height - max(p[1] for p in points)))
+                        new_points = [(p[0] + shift_x, p[1] + shift_y) for p in points]
                         norm_pts = []
                         for px, py in new_points:
                             norm_pts.append(px / self.img_width)
@@ -1546,6 +1579,10 @@ class SmartGraphicsViewNew(QGraphicsView):
             event.accept()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._primitive_active():
+            self._primitive_release(event)
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             if self.edit_mode and self.edit_handle is not None:
                 self._clear_edit_state()
@@ -1576,7 +1613,15 @@ class SmartGraphicsViewNew(QGraphicsView):
     # ==================================================================
     # Двойной клик: удаление / вставка точек сегмента
     # ==================================================================
+    def keyPressEvent(self, event):
+        if not self._primitive_key(event):
+            super().keyPressEvent(event)
+
     def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self._primitive_active():
+            self._primitive_double_click(event)
+            event.accept()
+            return
         # Обрабатываем только ЛКМ.
         if event.button() != Qt.LeftButton:
             super().mouseDoubleClickEvent(event)
@@ -2247,6 +2292,8 @@ class SmartGraphicsViewNew(QGraphicsView):
         green_pen = self._cosmetic_pen(green, s.preview_line_width_px)
         painter.setPen(green_pen)
         painter.setBrush(Qt.NoBrush)
+
+        self._draw_primitive_preview(painter)
 
         # detect: перетаскивание прямоугольника
         if self.drawing and self.start_point is not None and self.current_point is not None \

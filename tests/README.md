@@ -129,6 +129,37 @@ python tests/run_tests.py full --target test_sahi_preview
 Файлы остаются в одном каталоге: существующие тесты используют общие фикстуры
 через взаимные импорты. Временные входные данные создаются тестами автоматически.
 
+### Геометрические примитивы редактора
+
+Целевые проверки (из корня проекта, PowerShell; каждая команда в одну строку):
+
+```powershell
+python tests/run_tests.py quick --target test_annotation_primitives --target test_primitive_settings --target test_label_save_merge --target test_obb_export
+python tests/run_tests.py quick --target test_sahi_dataset --target test_sahi_segments
+python tests/run_tests.py common --target test_primitive_drawing_ui --target test_sahi_workflow
+```
+
+`test_annotation_primitives` проверяет семь инструментов, исходные пиксели,
+обрезку, аугментации, маски, адаптивную точность TXT и безопасную запись
+при некорректной соседней аннотации. `test_primitive_settings` — значения по
+умолчанию, валидацию и JSON. `test_primitive_drawing_ui` — жесты мыши, отмену,
+отдельные кнопки, видимость параметров, групповое добавление и Qt scale 1/1.5/2.
+`test_sahi_workflow` включает сквозной GUI-тест Segment: предпросмотр,
+генерация, train/val, точные контуры, TXT/COCO и манифест.
+Тесты работают с временными фикстурами, без рабочих датасетов.
+
+Исправление компоновки кнопки в `64ac1fe` подтверждено на `4155e1f`:
+заключительный common `20261215T132324Z_common_b13b86`, 15/15 PASS,
+0 FAIL, 0 ERROR, 0 SKIP, 37.5 с. Для воспроизведения только проверки масштаба:
+
+```powershell
+python tests/run_tests.py common --target test_primitive_drawing_ui.PrimitiveDrawingUiTests.test_primitive_buttons_accessible_at_three_qt_scales
+```
+
+Эмуляция Qt scale не заменяет ручную проверку системного DPI на Windows.
+Результаты приемки и оставшиеся проверки — в [PLAN](../docs/PLAN.md#расширение-инструментов-геометрической-разметки).
+Успешные предыдущие прогоны не заменяют результат нового запуска.
+
 ## Результаты
 
 Для каждого запуска создаётся отдельная папка `tests/results/<UTC-время>_<режим>_<id>/`:

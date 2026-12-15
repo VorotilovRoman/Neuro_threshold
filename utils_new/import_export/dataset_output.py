@@ -117,6 +117,9 @@ def _coco_record(ann, image_id, ann_id):
         "bbox": [float(x0), float(y0), float(x1 - x0), float(y1 - y0)],
         "area": float(polygon_area(ann.points_px)),
         "iscrowd": 0,
+        # COCO permits extra metadata; retain an explicit Segment vs OBB
+        # distinction for our own roundtrips without altering the polygon.
+        "annotation_kind": ann.kind,
         "segmentation": []
         if ann.kind == "detect"
         else [ann.points_px.reshape(-1).astype(float).tolist()],

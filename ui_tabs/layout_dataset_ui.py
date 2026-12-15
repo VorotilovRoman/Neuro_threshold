@@ -116,6 +116,67 @@ def setup_layout_dataset_ui(parent):
     top_layout.addWidget(parent.chk_obb_xywhr, 2, 0)
     top_layout.addWidget(parent.btn_convert_all_to_obb, 2, 1)
 
+    # One click activates a tool, using the same exclusive group as BBox/OBB.
+    parent.primitive_buttons = {}
+    for index, (title, tool, hint) in enumerate((
+        ("Круг", "circle", "Зажмите ЛКМ в центре и задайте радиус."),
+        ("Эллипс", "ellipse", "Протяните рамку эллипса; Shift — круг."),
+        ("Треугольник", "triangle", "Три клика по вершинам."),
+        ("N-угольник", "regular_polygon", "Протяните от центра до вершины."),
+        ("Прямая линия", "line", "Протяните от начала до конца; Shift — шаг угла 45°."),
+        ("Ломаная", "polyline", "Клики по точкам; Enter или двойной клик — завершить."),
+        ("Свободная линия", "freehand_line", "Зажмите ЛКМ и ведите мышь; отпускание завершает толстую линию."),
+    )):
+        button = QPushButton(title)
+        button.setCheckable(True)
+        button.setObjectName("btn_tool_" + tool)
+        button.setToolTip(hint + " Сохраняется как Segment. Esc — отмена.")
+        parent.tool_group.addButton(button)
+        parent.primitive_buttons[tool] = button
+        setattr(parent, "btn_tool_" + tool, button)
+        row, column = 3 + index // 2, index % 2
+        # Do not span the entire grid: on a narrow scroll viewport a
+        # two-column button can be wider than the visible area even when
+        # each individual column is reachable by horizontal scrolling.
+        top_layout.addWidget(button, row, column)
+
+    parent.primitive_sides = QSpinBox()
+    parent.primitive_sides.setRange(3, 128)
+    parent.primitive_sides.setValue(5)
+    parent.primitive_sides.setPrefix("Сторон: ")
+    parent.primitive_sides.setToolTip("Число сторон правильного многоугольника.")
+    top_layout.addWidget(parent.primitive_sides, 7, 0, 1, 2)
+    parent.primitive_width = QDoubleSpinBox()
+    parent.primitive_width.setRange(1.0, 100000.0)
+    parent.primitive_width.setDecimals(2)
+    parent.primitive_width.setValue(5.0)
+    parent.primitive_width.setPrefix("Ширина: ")
+    parent.primitive_width.setSuffix(" px")
+    parent.primitive_width.setToolTip("Толщина области в пикселях исходного снимка, не экрана.")
+    parent.primitive_cap = QComboBox()
+    for text, value in (("Круглые концы", "round"), ("Плоские концы", "flat"),
+                        ("Квадратные концы", "square")):
+        parent.primitive_cap.addItem(text, value)
+    parent.primitive_join = QComboBox()
+    for text, value in (("Круглый стык", "round"), ("Острый стык", "mitre"),
+                        ("Скошенный стык", "bevel")):
+        parent.primitive_join.addItem(text, value)
+    top_layout.addWidget(parent.primitive_width, 8, 0)
+    top_layout.addWidget(parent.primitive_cap, 8, 1)
+    top_layout.addWidget(parent.primitive_join, 9, 0, 1, 2)
+    parent.primitive_error = QDoubleSpinBox()
+    parent.primitive_error.setRange(0.01, 5.0)
+    parent.primitive_error.setDecimals(2)
+    parent.primitive_error.setSingleStep(0.05)
+    parent.primitive_error.setValue(0.25)
+    parent.primitive_error.setPrefix('Точность: ')
+    parent.primitive_error.setSuffix(' px')
+    parent.primitive_error.setToolTip('Допустимое отклонение дуги от идеальной геометрии в исходных пикселях.')
+    top_layout.addWidget(parent.primitive_error, 10, 0, 1, 2)
+    for widget in (parent.primitive_sides, parent.primitive_width,
+                   parent.primitive_cap, parent.primitive_join, parent.primitive_error):
+        widget.hide()
+
     # ============================================================
     # Основной сплиттер
     # ============================================================

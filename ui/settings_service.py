@@ -7,7 +7,9 @@ from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtGui import QColor, QPalette, QFont
 
 from path_setup import get_project_root
-from utils_new.configuration.settings_store import DISPLAY_DEFAULTS, load_settings, save_settings
+from utils_new.configuration.settings_store import (
+    DISPLAY_DEFAULTS, PRIMITIVE_DEFAULTS, load_settings, save_settings,
+)
 
 # Общая начальная BGR-палитра классов для всех графических компонентов.
 DEFAULT_DATASET_CLASS_PALETTE_BGR = [
@@ -24,6 +26,7 @@ FONT_SIZE_PX_DEFAULT, LINE_THICKNESS_PX_DEFAULT = 11, 1
 
 class SettingsManager(QObject):
     settings_changed = pyqtSignal(dict)
+    primitive_settings_changed = pyqtSignal(dict)
 
     _instance = None
 
@@ -64,6 +67,7 @@ class SettingsManager(QObject):
             }
         }
         self.defaults.update(deepcopy(DISPLAY_DEFAULTS))
+        self.defaults['annotation_primitives'] = deepcopy(PRIMITIVE_DEFAULTS)
         self.current = self.load()
 
 
@@ -83,6 +87,9 @@ class SettingsManager(QObject):
         if settings is None:
             settings = self.current
         data = deepcopy(settings)
+        # Older settings forms may not expose this editor-local section.
+        if 'annotation_primitives' not in data and hasattr(self, 'current'):
+            data['annotation_primitives'] = deepcopy(self.current.get('annotation_primitives', PRIMITIVE_DEFAULTS))
         try:
             data = save_settings(self.settings_file, data, self.defaults)
             self.current = data
@@ -91,6 +98,20 @@ class SettingsManager(QObject):
         except (OSError, ValueError, TypeError) as exc:
             print(f"Error saving settings: {exc}")
             return False
+
+    def save_primitive_settings(self, values):
+        """Persist editor-local options without refreshing unrelated views."""
+        data = {**self.current, 'annotation_primitives': deepcopy(values)}
+        try:
+            normalized = save_settings(self.settings_file, data, self.defaults)
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            print(f"Error saving primitive settings: {exc}")
+            return False
+        changed = normalized['annotation_primitives'] != self.current.get('annotation_primitives')
+        self.current = normalized
+        if changed:
+            self.primitive_settings_changed.emit(deepcopy(normalized['annotation_primitives']))
+        return True
 
     def get_color(self, name):
         colors = self.current.get("colors", {}) or {}

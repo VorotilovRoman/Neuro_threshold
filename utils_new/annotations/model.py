@@ -46,7 +46,10 @@ class Annotation:
             raise ValueError(f'{self.kind} must have 4 points')
         if not np.isfinite(pts).all():
             raise ValueError('points_px contains NaN or infinity')
-        x, y = pts[:, 0], pts[:, 1]
+        # Use local coordinates to keep subpixel polygons valid even at
+        # large pixel offsets. The stored vertices remain unmodified.
+        local = pts - pts[0]
+        x, y = local[:, 0], local[:, 1]
         area2 = float(abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
         if area2 < 1e-10:
             raise ValueError('Annotation polygon has zero area')
