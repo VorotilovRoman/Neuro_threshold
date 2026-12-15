@@ -524,11 +524,17 @@ class AutoLabelController(QObject):
         """Use the shared protected batch path, without a model or display resize."""
         from ui.polygon_refinement import refine_dataset_frame
         params = deepcopy(parameters)
+        tone = params.get('histogram_preprocessing') or {}
+        mode = params.get('histogram_mode', 'processed' if tone else 'raw')
+        mode_label = {'raw': 'Без обработки', 'processed': 'С учётом постпроцессинга',
+                      'combined': 'Обобщение результатов'}.get(mode, mode)
+        active = ', '.join(k for k,v in tone.items() if v)
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,
-                         note=('Обработка гистограммы: ' + ', '.join(k for k,v in params['histogram_preprocessing'].items() if v)
-                               if params.get('histogram_preprocessing') else 'Исходная разрядность, без обработки гистограммы.'))
+                         note=f'Режим: {mode_label}. ' +
+                              (f'Операции: {active}.' if mode != 'raw' and active else
+                               'Исходная разрядность, без активной обработки гистограммы.'))
 
     def start_batch(self, key, infer, replace, note='', refine=False):
         o = self.owner
