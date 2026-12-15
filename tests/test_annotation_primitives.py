@@ -193,3 +193,30 @@ class PrimitiveTests(unittest.TestCase):
         areas = sorted(polygon_area(a.points_px) for a in result)
         self.assertLess(areas[0], 1.0)
         self.assertGreater(areas[1], 10.0)
+
+
+    def test_subpixel_area_at_large_offset(self):
+        from utils_new.annotations.model import Annotation
+        p = np.array([[0, 0], [.001, 0], [.001, .002], [0, .002]])
+        translated = p + [1_000_000., 1_000_000.]
+        a = Annotation('segment', 0, translated)
+        self.assertAlmostEqual(polygon_area(a.points_px), 2e-6, delta=1e-12)
+        np.testing.assert_array_equal(a.points_px, translated)
+
+    def test_yolo_precision_prevents_narrow_gap_collapse(self):
+        from shapely.geometry import Polygon
+        from utils_new.annotations.model import Annotation
+        from utils_new.annotations.adapters import from_legacy
+        from utils_new.import_export.yolo_labels import decode_yolo_row, serialize_yolo_labels
+
+        size = ImageSize(1000, 1000)
+        # A polygon with a narrow open notch: 6 normalized decimals turn
+        # both sides of the notch into the same x coordinate.
+        points = [[10,10],[80,10],[80,80],[40.0004,80],[40.0004,20],
+                  [40.0001,20],[40.0001,80],[10,80]]
+        a = Annotation('segment', 0, points)
+        self.assertTrue(Polygon(a.points_px).is_valid)
+        text = serialize_yolo_labels([a], size)
+        b = from_legacy(decode_yolo_row(text, size), size)
+        self.assertTrue(Polygon(b.points_px).is_valid)
+        np.testing.assert_allclose(b.points_px, a.points_px, rtol=0, atol=1e-6)

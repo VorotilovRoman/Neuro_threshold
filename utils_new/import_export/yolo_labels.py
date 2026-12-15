@@ -185,6 +185,10 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
                 raise ValueError(f'Cannot export {kind}: normalized vertices are outside [0,1]')
         hint = 'obb_xywhr' if kind == 'obb' and obb_format == 'xywhr' else 'obb_corners' if kind == 'obb' else kind
         last_error = None
+        original_polygon = None
+        if kind == 'segment':
+            from shapely.geometry import Polygon
+            original_polygon = Polygon(ann.points_px)
         # Six decimals remain the usual output. Thin/large OBB may need more
         # precision so the saved file is still a rectangle on strict re-import.
         for precision in (6, 9, 12, 15):
@@ -196,6 +200,13 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
                     expected = coords.reshape(-1, 2) * [size.width, size.height]
                     if np.max(np.abs(restored.points_px - expected)) > 0.01:
                         raise ValueError('Segment coordinate quantization exceeds 0.01 source pixel')
+                    if original_polygon.is_valid:
+                        # A narrow gap or thin neck can collapse after rounding
+                        # even if each individual vertex moved by <0.01 px.
+                        # Increase precision instead of writing invalid topology.
+                        rounded_polygon = Polygon(restored.points_px)
+                        if not rounded_polygon.is_valid or rounded_polygon.is_empty:
+                            raise ValueError('Segment quantization would invalidate polygon topology')
                 if kind == 'obb' and np.any((restored.points_px < 0) | (restored.points_px > [size.width, size.height])):
                     raise ValueError('encoded OBB vertices are outside the image')
             except (ValueError, TypeError, cv2.error) as error:
