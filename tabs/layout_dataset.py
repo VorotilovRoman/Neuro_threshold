@@ -194,6 +194,12 @@ class Labeler(QMainWindow):
 
         # --- Инструменты рисования ---
         self.tool_group.buttonClicked.connect(self.on_tool_selected)
+        self.primitive_combo.currentIndexChanged.connect(self._primitive_tool_changed)
+        self.primitive_sides.valueChanged.connect(self._apply_primitive_options)
+        self.primitive_width.valueChanged.connect(self._apply_primitive_options)
+        self.primitive_cap.currentIndexChanged.connect(self._apply_primitive_options)
+        self.primitive_join.currentIndexChanged.connect(self._apply_primitive_options)
+        self._apply_primitive_options()
 
         # --- Формат сохранения OBB ---
         self.chk_obb_xywhr.toggled.connect(self.on_obb_format_toggled)
@@ -287,6 +293,8 @@ class Labeler(QMainWindow):
             return "obb"
         if self.btn_tool_segment_line.isChecked():  # NEW
             return "segment_line"
+        if self.btn_tool_primitive.isChecked():
+            return self.primitive_combo.currentData()
         return None
 
     def _uncheck_all_tools(self):
@@ -296,9 +304,26 @@ class Labeler(QMainWindow):
             self.btn_tool_segment,
             self.btn_tool_obb,
             self.btn_tool_segment_line,
+            self.btn_tool_primitive,
         ):  # NEW
             b.setChecked(False)
         self.tool_group.setExclusive(True)
+
+    def _apply_primitive_options(self, *_):
+        tool = self.primitive_combo.currentData()
+        self.primitive_sides.setVisible(tool == "regular_polygon")
+        self.primitive_width.setVisible(tool in ("line", "polyline"))
+        self.primitive_cap.setVisible(tool in ("line", "polyline"))
+        self.primitive_join.setVisible(tool == "polyline")
+        self.image_view.set_primitive_options(
+            sides=self.primitive_sides.value(), width=self.primitive_width.value(),
+            cap=self.primitive_cap.currentData(), join=self.primitive_join.currentData(),
+        )
+
+    def _primitive_tool_changed(self, *_):
+        self._apply_primitive_options()
+        if self.btn_tool_primitive.isChecked() and self._current_frame_ready():
+            self.on_tool_selected(self.btn_tool_primitive)
 
     def on_tool_selected(self, btn):
         self.sam_controller.stop_tool()
@@ -310,6 +335,8 @@ class Labeler(QMainWindow):
             tool = "obb"
         elif btn is self.btn_tool_segment_line:  # NEW
             tool = "segment_line"
+        elif btn is self.btn_tool_primitive:
+            tool = self.primitive_combo.currentData()
         else:
             return
 
@@ -321,6 +348,7 @@ class Labeler(QMainWindow):
             self.image_view.set_edit_mode(False)
         self.image_view.set_selected_index(-1)
         self.image_view.set_drawing_tool(tool)
+        self.image_view.setFocus()
         self.log(f"Инструмент: {tool}")
 
     def toggle_drawing_mode(self, checked):
@@ -672,6 +700,7 @@ class Labeler(QMainWindow):
     #  Отображение текущего изображения
     # ----------------------------------------------------------------------
     def display_current_image(self):
+        self.image_view.cancel_primitive()
         self.sam_controller.frame_changed()
         self.unet_controller.frame_changed()
         if hasattr(self, 'auto_label_controller'):
@@ -713,6 +742,9 @@ class Labeler(QMainWindow):
         img = item["image"]
         gray = item["gray"]
         self.img_h, self.img_w = img.shape[:2]
+        source_w, source_h = item.get("source_size", (self.img_w, self.img_h))
+        self.image_view.set_primitive_source_size(source_w, source_h)
+        self.primitive_width.setMaximum(max(source_w, source_h))
 
         self.update_histogram(gray, img)
 
@@ -971,6 +1003,8 @@ class Labeler(QMainWindow):
         self.btn_tool_segment.setEnabled(has_images)
         self.btn_tool_obb.setEnabled(has_images)
         self.btn_tool_segment_line.setEnabled(has_images)
+        self.btn_tool_primitive.setEnabled(has_images)
+        self.primitive_combo.setEnabled(has_images)
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0

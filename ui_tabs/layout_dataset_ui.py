@@ -116,6 +116,53 @@ def setup_layout_dataset_ui(parent):
     top_layout.addWidget(parent.chk_obb_xywhr, 2, 0)
     top_layout.addWidget(parent.btn_convert_all_to_obb, 2, 1)
 
+    parent.primitive_combo = QComboBox()
+    for title, tool, hint in (
+        ("Круг", "circle", "Зажмите ЛКМ в центре и задайте радиус."),
+        ("Эллипс", "ellipse", "Протяните рамку эллипса; Shift — круг."),
+        ("Треугольник", "triangle", "Три клика по вершинам."),
+        ("N-угольник", "regular_polygon", "Протяните от центра до вершины."),
+        ("Линия", "line", "Протяните от начала до конца; Shift — шаг угла 45°."),
+        ("Ломаная", "polyline", "Клики по точкам; Enter или двойной клик — завершить."),
+    ):
+        parent.primitive_combo.addItem(title, tool)
+        parent.primitive_combo.setItemData(parent.primitive_combo.count() - 1, hint, Qt.ToolTipRole)
+    parent.primitive_combo.setToolTip("Все фигуры сохраняются как Segment.")
+    parent.btn_tool_primitive = QPushButton("Рисовать фигуру")
+    parent.btn_tool_primitive.setCheckable(True)
+    parent.btn_tool_primitive.setToolTip("Активировать выбранный примитив. Esc — отмена.")
+    parent.tool_group.addButton(parent.btn_tool_primitive)
+    top_layout.addWidget(parent.primitive_combo, 3, 0)
+    top_layout.addWidget(parent.btn_tool_primitive, 3, 1)
+
+    parent.primitive_sides = QSpinBox()
+    parent.primitive_sides.setRange(3, 128)
+    parent.primitive_sides.setValue(5)
+    parent.primitive_sides.setPrefix("Сторон: ")
+    parent.primitive_sides.setToolTip("Число сторон правильного многоугольника.")
+    top_layout.addWidget(parent.primitive_sides, 4, 0, 1, 2)
+    parent.primitive_width = QDoubleSpinBox()
+    parent.primitive_width.setRange(1.0, 100000.0)
+    parent.primitive_width.setDecimals(2)
+    parent.primitive_width.setValue(5.0)
+    parent.primitive_width.setPrefix("Ширина: ")
+    parent.primitive_width.setSuffix(" px")
+    parent.primitive_width.setToolTip("Толщина области в пикселях исходного снимка, не экрана.")
+    parent.primitive_cap = QComboBox()
+    for text, value in (("Круглые концы", "round"), ("Плоские концы", "flat"),
+                        ("Квадратные концы", "square")):
+        parent.primitive_cap.addItem(text, value)
+    parent.primitive_join = QComboBox()
+    for text, value in (("Круглый стык", "round"), ("Острый стык", "mitre"),
+                        ("Скошенный стык", "bevel")):
+        parent.primitive_join.addItem(text, value)
+    top_layout.addWidget(parent.primitive_width, 5, 0)
+    top_layout.addWidget(parent.primitive_cap, 5, 1)
+    top_layout.addWidget(parent.primitive_join, 6, 0, 1, 2)
+    for widget in (parent.primitive_sides, parent.primitive_width,
+                   parent.primitive_cap, parent.primitive_join):
+        widget.hide()
+
     # ============================================================
     # Основной сплиттер
     # ============================================================
