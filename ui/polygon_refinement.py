@@ -24,6 +24,7 @@ REASONS = {
     'smooth_boundary_not_supported': 'Гладкая граница не подтверждена снимком',
     'weak_or_occluded_boundary': 'Слабая или перекрытая граница',
     'competing_boundaries': 'Несколько вероятных границ',
+    'input_disagreement': 'Исходный и обработанный снимки дали разные подтверждённые границы',
     'no_clear_improvement': 'Нет явного улучшения',
     'new_neighbor_overlap': 'Увеличение перекрытия с соседом',
     'joint_overlap': 'Перекрытие двух предложенных контуров',
@@ -43,14 +44,32 @@ def refinement_input(image, parameters):
     )
     solver = dict(parameters)
     tone = validate_image_preprocessing(solver.pop('histogram_preprocessing', None))
-    if not tone:
+    mode = solver.pop('histogram_mode', 'processed' if tone else 'raw')
+    if mode not in ('raw', 'processed', 'combined'):
+        raise ValueError('Неизвестный режим обработки гистограммы')
+    if mode == 'raw' or not tone:
         return image, solver
     return preprocess_image(normalize_to_uint8(image), tone), solver
 
 
+def run_refinement(image, annotations, indices, parameters, cancel, progress=lambda done,total: None):
+    """Share exactly the same candidate selection between preview and batch."""
+    from utils_new.annotations.bga_refinement import refine_annotations
+    processed, solver = refinement_input(image, parameters)
+    if cancel.is_set():
+        raise CancelledError()
+    combined = parameters.get('histogram_mode') == 'combined' and processed is not image
+    if combined:
+        rows = refine_annotations(image, annotations, indices, **solver,
+                                  alternate_image=processed, cancel=cancel, progress=progress)
+        return {'raw': image, 'processed': processed}, rows
+    rows = refine_annotations(processed, annotations, indices, **solver,
+                              cancel=cancel, progress=progress)
+    return processed, rows
+
+
 def compute_refinement(path, annotations, indices, parameters, expected_stamp, cancel, progress, expected_size=None):
     from utils_new.import_export.images import read_image_with_fallback, file_stat_signature
-    from utils_new.annotations.bga_refinement import refine_annotations
     if cancel.is_set():
         raise CancelledError()
     if expected_stamp is None or file_stat_signature(path) != expected_stamp:
@@ -64,10 +83,7 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
         raise ValueError('Размер исходного снимка изменился; перезагрузите снимок')
     if file_stat_signature(path) != expected_stamp:
         raise ValueError('Исходный снимок изменился при чтении')
-    image, solver = refinement_input(image, parameters)
-    if cancel.is_set():
-        raise CancelledError()
-    rows = refine_annotations(image, annotations, indices, **solver, cancel=cancel, progress=progress)
+    image, rows = run_refinement(image, annotations, indices, parameters, cancel, progress)
     if cancel.is_set():
         raise CancelledError()
     if file_stat_signature(path) != expected_stamp:
@@ -78,7 +94,6 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
 def refine_dataset_frame(image, annotations, parameters, cancel):
     """Return a full frame with only evidence-approved Segment rows replaced."""
     from ui.auto_label import BatchProposal
-    from utils_new.annotations.bga_refinement import refine_annotations
 
     if cancel.is_set():
         raise CancelledError()
@@ -87,10 +102,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     updated = list(annotations)
     if not indices:
         return BatchProposal(updated, refinement_counts=counts)
-    image, solver = refinement_input(image, parameters)
-    if cancel.is_set():
-        raise CancelledError()
-    records = refine_annotations(image, annotations, indices, **solver, cancel=cancel)
+    _, records = run_refinement(image, annotations, indices, parameters, cancel)
     if cancel.is_set():
         raise CancelledError()
     if sorted(record['index'] for record in records) != indices:
@@ -170,6 +182,7 @@ class PolygonRefinementDialog(QDialog):
         self.selected = selected if selected in self.indices else None
         self.job = None
         self.image = None
+        self.processed_image = None
         self.rows = []
         self.replacements = {}
         self.manual_replacements = {}
@@ -207,18 +220,21 @@ class PolygonRefinementDialog(QDialog):
         self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
         form.addRow(self.smooth_contour)
         self.smooth_contour.toggled.connect(self.clear_preview)
-        self.use_histogram = QCheckBox('Учитывать обработку гистограммы')
-        self.use_histogram.setChecked(False)
-        self.use_histogram.setToolTip('Применить текущие Логарифм снимка, Авто min–max и Инверсию к исходному разрешению. '
-            'При активной обработке используются 8-битные значения как в просмотрщике. '
-            'Без обработки сохраняется исходная разрядность. log Y графика не влияет на поиск.')
-        form.addRow(self.use_histogram)
+        self.histogram_mode = QComboBox()
+        self.histogram_mode.addItem('Без обработки', 'raw')
+        self.histogram_mode.addItem('С учётом постпроцессинга', 'processed')
+        self.histogram_mode.addItem('Обобщение результатов', 'combined')
+        self.histogram_mode.setToolTip('Два независимых поиска в комбинированном режиме. '
+            'Для каждого полигона выбирается подтверждённая граница; при существенном '
+            'расхождении двух подтверждённых кандидатов требуется ручная проверка. '
+            'Активный постпроцессинг использует 8-битные интенсивности без resize.')
+        form.addRow('Режим изображения:', self.histogram_mode)
         names = {'logarithm': 'Логарифм', 'auto_minmax': 'Авто min–max', 'invert': 'Инверсия'}
         active = [names[k] for k, enabled in self.histogram_options.items() if enabled]
         self.histogram_hint = QLabel('Текущие настройки: ' + (', '.join(active) if active else 'все выключены'))
         self.histogram_hint.setWordWrap(True)
         form.addRow(self.histogram_hint)
-        self.use_histogram.toggled.connect(self.clear_preview)
+        self.histogram_mode.currentIndexChanged.connect(self.clear_preview)
         layout.addWidget(self.options)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
@@ -287,6 +303,7 @@ class PolygonRefinementDialog(QDialog):
     def clear_preview(self, *_):
         self.rows = []
         self.image = None
+        self.processed_image = None
         self.manual_replacements.clear()
         self.forced_indices.clear()
         self.list.clear()
@@ -304,7 +321,9 @@ class PolygonRefinementDialog(QDialog):
         self.clear_preview()
         params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
                       smooth_contour=self.smooth_contour.isChecked())
-        if self.use_histogram.isChecked() and self.histogram_options:
+        mode = self.histogram_mode.currentData()
+        params['histogram_mode'] = mode
+        if mode != 'raw' and self.histogram_options:
             params['histogram_preprocessing'] = dict(self.histogram_options)
         if self.scope.currentData() == 'dataset':
             self.dataset_parameters = params
@@ -316,7 +335,8 @@ class PolygonRefinementDialog(QDialog):
         self.options.setEnabled(False)
         self.start_button.setEnabled(False)
         self.progress.setRange(0, len(indices))
-        self.summary.setText('Поиск границ с обработкой гистограммы…' if params.get('histogram_preprocessing')
+        self.summary.setText(('Два варианта поиска: исходный и обработанный…' if mode == 'combined'
+                              else 'Поиск границ с обработкой гистограммы…') if params.get('histogram_preprocessing')
                              else 'Поиск границ на исходном снимке…')
         job = RefinementTask(self.path, self.annotations, indices, params, self.stamp, self.expected_size)
         self.job = job
@@ -334,7 +354,13 @@ class PolygonRefinementDialog(QDialog):
     def finished(self, value):
         if self.sender() is not self.job:
             return
-        self.image, self.rows = value
+        images, self.rows = value
+        if isinstance(images, dict):
+            self.image = images['raw']
+            self.processed_image = images['processed']
+        else:
+            self.image = images
+            self.processed_image = None
         counts = Counter(record['status'] for record in self.rows)
         self.summary.setText(f"Уточнено: {counts['refined']} · На проверку: {counts['review']} · "
             f"Без изменений: {counts['unchanged']}. Оранжевый — исходный; зелёный — предложенный; "
@@ -379,7 +405,8 @@ class PolygonRefinementDialog(QDialog):
         from utils_new.annotations.bga_refinement import refinement_preview
         from ui.image_view import numpy_to_qpixmap
         record = self.rows[row]
-        image = refinement_preview(self.image, record)
+        source = self.processed_image if (self.processed_image is not None and record.get('input_source') == 'processed') else self.image
+        image = refinement_preview(source, record)
         if image is None:
             self.preview.setText('Предпросмотр недоступен')
         else:
@@ -392,7 +419,14 @@ class PolygonRefinementDialog(QDialog):
             detail += f" · IoU с исходным: {record['iou']:.3f}"
         if record['index'] in self.manual_replacements:
             detail += ' · Разрешён вручную (не подтверждён алгоритмом)'
-        if self.use_histogram.isChecked() and self.histogram_options:
+        if record.get('combined'):
+            detail += ' · Источник: ' + ('обработанный' if record['input_source'] == 'processed' else 'исходный')
+            for key, label in (('raw_support', 'Без обработки'), ('processed_support', 'С обработкой')):
+                if record.get(key) is not None:
+                    detail += f" · {label}: {record[key]:.1%}"
+            if record.get('input_agreement') is not None:
+                detail += f" · IoU двух контуров: {record['input_agreement']:.3f}"
+        elif self.histogram_mode.currentData() != 'raw' and self.histogram_options:
             detail += ' · Обработка гистограммы'
         self.detail.setText(detail)
         self.update_force()
