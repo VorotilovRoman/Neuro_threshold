@@ -192,6 +192,10 @@ def serialize_yolo_labels(annotations, size: ImageSize, *, obb_format='corners')
             try:
                 decoded = decode_yolo_row(row, size, format_hint=hint)
                 restored = from_legacy(decoded, size)
+                if kind == 'segment':
+                    expected = coords.reshape(-1, 2) * [size.width, size.height]
+                    if np.max(np.abs(restored.points_px - expected)) > 0.01:
+                        raise ValueError('Segment coordinate quantization exceeds 0.01 source pixel')
                 if kind == 'obb' and np.any((restored.points_px < 0) | (restored.points_px > [size.width, size.height])):
                     raise ValueError('encoded OBB vertices are outside the image')
             except (ValueError, TypeError, cv2.error) as error:

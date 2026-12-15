@@ -1542,11 +1542,15 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
                         return
                     elif self.edit_handle == 'move':
                         points = self.edit_original_points
-                        new_points = [(p[0] + dx * self.img_width,
-                                       p[1] + dy * self.img_height) for p in points]
-                        new_points = [(max(0, min(px, self.img_width)),
-                                       max(0, min(py, self.img_height)))
-                                      for px, py in new_points]
+                        # Clamp one translation vector, not each vertex:
+                        # otherwise a circle/line deforms at the image edge.
+                        shift_x = max(-min(p[0] for p in points),
+                                      min(dx * self.img_width,
+                                          self.img_width - max(p[0] for p in points)))
+                        shift_y = max(-min(p[1] for p in points),
+                                      min(dy * self.img_height,
+                                          self.img_height - max(p[1] for p in points)))
+                        new_points = [(p[0] + shift_x, p[1] + shift_y) for p in points]
                         norm_pts = []
                         for px, py in new_points:
                             norm_pts.append(px / self.img_width)

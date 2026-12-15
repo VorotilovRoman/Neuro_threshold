@@ -11,7 +11,7 @@ from utils_new.annotations.geometry import (
     GeometryError,
     bounds,
     canonical_obb_points,
-    is_axis_aligned,
+    polygon_area,
     rectangle_points,
 )
 from utils_new.annotations.model import Annotation, ImageSize, MaskEncoding
@@ -48,17 +48,34 @@ def _dtype_for_values(values):
     )
 
 
+def _rectangular_footprint(points):
+    """Recognize axis-aligned rectangles even with redundant edge vertices.
+
+    YOLO saves a four-vertex Segment with an extra collinear vertex to
+    distinguish it from OBB. That must not change its raster footprint.
+    """
+    p = np.asarray(points, dtype=np.float64)
+    local = p - p.min(axis=0)
+    edges = np.roll(local, -1, axis=0) - local
+    tolerance = max(1e-9, float(np.spacing(max(1.0, np.abs(p).max()))) * 8)
+    if not np.all(np.min(np.abs(edges), axis=1) <= tolerance):
+        return False
+    w, h = local.max(axis=0)
+    area = w * h
+    return area > 0 and abs(polygon_area(local) - area) <= max(1e-8, area * 1e-10)
+
+
 def annotation_binary_mask(ann: Annotation, size: ImageSize) -> np.ndarray:
     """Raster footprint with half-open pixel-center semantics for rectangles.
 
-    A Detect and the identical contour converted to a four-corner Segment or
-    axis-aligned OBB MUST rasterize identically. For irregular/rotated polygons
+    A Detect and the identical contour converted to a Segment (including
+    redundant collinear points) or axis-aligned OBB MUST rasterize identically. For irregular/rotated polygons
     OpenCV fillPoly is retained; its boundary convention can differ by at most
     a narrow edge band from the continuous polygon area.
     """
     selected = np.zeros((size.height, size.width), dtype=np.uint8)
     points = ann.points_px
-    if ann.kind == "detect" or (len(points) == 4 and is_axis_aligned(points)):
+    if ann.kind == "detect" or _rectangular_footprint(points):
         x0, y0, x1, y1 = bounds(points)
         # A pixel at integer index x has physical center x+.5.
         left = max(0, int(np.ceil(x0 - 0.5)))

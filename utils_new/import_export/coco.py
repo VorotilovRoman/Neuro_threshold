@@ -221,6 +221,7 @@ def load_coco(json_path, log_cb=None, *, preserve_category_ids=False, infer_obb=
                         poly_abs.append(poly_norm[i + 1] * h)
                     if (
                         infer_obb
+                        and a.get('annotation_kind') != 'segment'
                         and len(poly_abs) == 8
                         and _is_polygon_rectangle(poly_abs)
                     ):

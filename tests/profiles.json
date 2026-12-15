@@ -32,7 +32,8 @@
       "test_sahi_preview.SahiPreviewButtonSmoke",
       "test_sahi_preview.SahiPreviewContracts.test_preview_needs_no_destination_reads_at_most_three_sources_and_writes_only_examples",
       "test_audit_inventory",
-      "test_cluster_audit"
+      "test_cluster_audit",
+      "test_annotation_primitives"
     ]
   },
   "common": {
@@ -89,7 +90,9 @@
       "test_preprocessing.PreprocessingContracts",
       "test_audit_inventory",
       "test_cluster_audit",
-      "test_application_audit"
+      "test_application_audit",
+      "test_annotation_primitives",
+      "test_primitive_drawing_ui"
     ]
   },
   "full": {
