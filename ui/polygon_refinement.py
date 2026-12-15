@@ -5,7 +5,7 @@ from collections import Counter
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
-    QPushButton, QComboBox, QWidget)
+    QPushButton, QComboBox, QCheckBox, QWidget)
 from ui.segmentation.jobs import BackgroundTask
 
 
@@ -21,6 +21,7 @@ REASONS = {
     'non_star_shaped_prior': 'Сложная форма исходного контура',
     'invalid_radial_prior': 'Неустойчивый исходный контур',
     'no_valid_candidate': 'Подходящий контур не найден',
+    'smooth_boundary_not_supported': 'Гладкая граница не подтверждена снимком',
     'weak_or_occluded_boundary': 'Слабая или перекрытая граница',
     'competing_boundaries': 'Несколько вероятных границ',
     'no_clear_improvement': 'Нет явного улучшения',
@@ -107,6 +108,11 @@ class PolygonRefinementDialog(QDialog):
         form.addRow('Запас области:', self.margin)
         form.addRow('Подтверждение границы:', self.support)
         form.addRow('Минимальный IoU:', self.iou)
+        self.smooth_contour = QCheckBox('Гладкий контур')
+        self.smooth_contour.setChecked(True)
+        self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
+        form.addRow(self.smooth_contour)
+        self.smooth_contour.toggled.connect(self.clear_preview)
         layout.addWidget(self.options)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
@@ -171,7 +177,8 @@ class PolygonRefinementDialog(QDialog):
         indices = [self.selected] if self.scope.currentData() == 'selected' else self.indices
         if not indices:
             return
-        params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value())
+        params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
+                      smooth_contour=self.smooth_contour.isChecked())
         self.options.setEnabled(False)
         self.start_button.setEnabled(False)
         self.progress.setRange(0, len(indices))
