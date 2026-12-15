@@ -147,5 +147,111 @@ class RefineTests(unittest.TestCase):
             for p,data in originals.items():self.assertEqual(p.read_bytes(),data)
 
 
+class EditorRefinementTests(unittest.TestCase):
+    def test_mixed_annotations_preserve_class_order_and_original_snapshot(self):
+        from copy import deepcopy
+        from utils_new.annotations.bga_refinement import refine_annotations, refinement_preview
+        image, truth, old = example()
+        rows = [('detect', 2, .05, .05, .05, .05),
+                ('segment', 7, (old / [180,160]).ravel().tolist()),
+                ('obb', 3, [.05,.05,.1,.05,.1,.1,.05,.1])]
+        before = deepcopy(rows)
+        proposals = refine_annotations(image, rows, [1])
+        self.assertEqual(rows, before)
+        self.assertEqual(len(proposals), 1)
+        result = proposals[0]
+        self.assertEqual(result['index'], 1)
+        self.assertEqual(result['status'], 'refined')
+        self.assertEqual(result['replacement'][:2], ('segment', 7))
+        self.assertGreater(iou(np.asarray(result['replacement'][2]).reshape(-1,2)*[180,160], truth), .90)
+        vis = refinement_preview(image, result)
+        self.assertEqual(vis.ndim, 3)
+        self.assertLessEqual(max(vis.shape[:2]), 700)
+
+    def test_cancel_and_invalid_polygons_do_not_produce_replacements(self):
+        from threading import Event
+        from concurrent.futures import CancelledError
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, _, old = example(overlap='flat')
+        rows = [('segment', 0, (old/[180,160]).ravel().tolist()),
+                ('segment', 1, [.1,.1,.2,.2,.1,.2,.2,.1])]
+        cancel = Event()
+        cancel.set()
+        with self.assertRaises(CancelledError):
+            refine_annotations(image, rows, [0, 1], cancel=cancel)
+        result = refine_annotations(image, rows, [0, 1])
+        self.assertTrue(all(row['replacement'] is None for row in result))
+        self.assertEqual(result[1]['reason'], 'invalid_source_polygon')
+        with self.assertRaises(ValueError):
+            refine_annotations(image, [('detect', 0, .5,.5,.2,.2)], [0])
+
+    def test_joint_overlap_gate_shared_with_cli(self):
+        from utils_new.annotations.bga_refinement import reject_joint_overlaps
+        a = np.array([[0,0],[10,0],[10,10],[0,10]], dtype=float)
+        b = a + [12,0]
+        rows = [[0,0,a,a+[4,0],dict(status='refined'),None],
+                [1,0,b,b-[4,0],dict(status='refined'),None]]
+        reject_joint_overlaps(rows)
+        self.assertTrue(all(row[3] is None for row in rows))
+        self.assertTrue(all(row[4]['reason']=='joint_overlap' for row in rows))
+        self.assertTrue(all('candidate_px' in row[4] for row in rows))
+
+    def test_dialog_preview_cancel_and_accept_checked(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code = r"""
+from PyQt5.QtWidgets import QApplication, QDialog
+from PyQt5.QtCore import QTimer, Qt
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import cv2
+from test_refine_bga_polygons import example
+from ui.polygon_refinement import PolygonRefinementDialog
+from utils_new.import_export.images import file_stat_signature
+app = QApplication([])
+with TemporaryDirectory() as tmp:
+    image, _, old = example()
+    path = Path(tmp)/'ball.png'
+    assert cv2.imwrite(str(path), image)
+    ann = [('segment', 7, (old/[180,160]).ravel().tolist())]
+    stamp = file_stat_signature(path)
+    def dialog():
+        d = PolygonRefinementDialog(str(path), ann, 0, stamp)
+        d.start()
+        timer = QTimer(d)
+        timer.setInterval(20)
+        def ready():
+            if d.job is None:
+                timer.stop()
+                assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
+                assert d.apply_button.isEnabled()
+                d.list.item(0).setCheckState(Qt.Unchecked)
+                assert not d.apply_button.isEnabled()
+                d.list.item(0).setCheckState(Qt.Checked)
+                assert d.apply_button.isEnabled()
+                if mode == 'cancel':
+                    d.reject()
+                else:
+                    d.accept_checked()
+        timer.timeout.connect(ready)
+        timer.start()
+        QTimer.singleShot(12000, d.reject)
+        return d
+    mode = 'cancel'
+    d = dialog()
+    assert d.exec_() == QDialog.Rejected and not d.replacements
+    mode = 'accept'
+    d = dialog()
+    assert d.exec_() == QDialog.Accepted and d.replacements[0][:2] == ('segment',7)
+    assert ann[0][2] == (old/[180,160]).ravel().tolist()
+    assert file_stat_signature(path) == stamp
+"""
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
