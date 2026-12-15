@@ -411,9 +411,14 @@ def setup_layout_dataset_ui(parent):
     objects_layout.addLayout(delete_row)
 
     parent.btn_refine_polygons = QPushButton('Уточнить полигоны…')
-    parent.btn_refine_polygons.setToolTip('Уточнить существующие контуры шариков БГА по исходному снимку. Предпросмотр и выбор результатов; TXT сохраняется отдельно.')
+    parent.btn_refine_polygons.setToolTip('Уточнить существующие контуры шариков БГА по исходному снимку. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
     parent.btn_refine_polygons.setEnabled(False)
     objects_layout.addWidget(parent.btn_refine_polygons)
+    parent.refinement_status = QLabel()
+    parent.refinement_status.setWordWrap(True)
+    parent.refinement_status.setTextFormat(Qt.PlainText)
+    parent.refinement_status.hide()
+    objects_layout.addWidget(parent.refinement_status)
 
     # Подсказка по горячим клавишам
     hint_label = QLabel("Ctrl+0…9 — сменить класс выделенного объекта")
