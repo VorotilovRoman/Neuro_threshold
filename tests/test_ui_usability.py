@@ -120,3 +120,47 @@ for index,(key,title) in enumerate(ALL_TABS):
   assert all(owner.autoencoder_train_widget.pages.tabToolTip(i) for i in range(7))
 window.close()
 ''')
+
+    def test_compact_inference_sections_keep_widgets_values_and_selection(self):
+        self.gui('''
+from PyQt5.QtWidgets import QSpinBox,QFormLayout
+from ui.workspace_ui import compact_parameters,compact_form_pair,CollapsibleSection
+from tabs.layout_dataset import Labeler
+from ui.DL_predict_settings import (YOLOInferenceSettings,UNetInferenceSettings,
+    DeepLabV3InferenceSettings,SegFormerInferenceSettings,CustomONNXInferenceSettings)
+from ui.sam.panel import SamPanel
+from ui.sahi_inference import SahiInferenceSettings
+root=QWidget();form=QFormLayout(root)
+a,b=QSpinBox(),QSpinBox()
+a.setValue(17);b.setValue(24)
+form.addRow('A:',a);form.addRow('B:',b)
+assert compact_form_pair(form,a,b) and form.rowCount()==1
+assert (a.value(),b.value())==(17,24)
+grid=form.itemAt(0,QFormLayout.SpanningRole).layout()
+assert grid.itemAtPosition(0,1).widget() is a
+assert grid.itemAtPosition(0,3).widget() is b
+for cls in (YOLOInferenceSettings,UNetInferenceSettings,DeepLabV3InferenceSettings,
+            SegFormerInferenceSettings,CustomONNXInferenceSettings,SamPanel,SahiInferenceSettings):
+ widget=cls();widget.show();app.processEvents()
+ assert widget.layout().count()>0
+ widget.close()
+owner=Labeler();owner.resize(1280,900);owner.show();app.processEvents()
+owner.auto_max_det_spin.setValue(1700)
+owner.auto_conf_spin.setValue(.37)
+owner.auto_backend_combo.setCurrentText('U-Net')
+owner.unet_panel.threshold.setValue(.63)
+owner.object_list.addItem('object')
+owner.object_list.setCurrentRow(0)
+for section in (owner.auto_section,owner.tools_section,owner.objects_section):
+ section.toggle.setChecked(False);app.processEvents()
+ assert section.content.isHidden()
+ section.toggle.setChecked(True);app.processEvents()
+ assert not section.content.isHidden()
+assert owner.auto_stack.currentWidget() is owner.unet_panel
+assert owner.unet_panel.threshold.value()==.63
+assert owner.auto_max_det_spin.value()==1700
+assert abs(owner.auto_conf_spin.value()-.37)<1e-6
+assert owner.object_list.currentRow()==0
+owner.object_list.clear()
+owner.close()
+''')
