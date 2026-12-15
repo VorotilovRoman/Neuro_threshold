@@ -148,8 +148,9 @@ python tests/run_tests.py common --target test_primitive_drawing_ui --target tes
 генерация, train/val, точные контуры, TXT/COCO и манифест.
 Тесты работают с временными фикстурами, без рабочих датасетов.
 
-После исправления компоновки кнопки в `64ac1fe` достаточно для точечной
-перепроверки выполнить:
+Исправление компоновки кнопки в `64ac1fe` подтверждено на `4155e1f`:
+заключительный common `20261215T132324Z_common_b13b86`, 15/15 PASS,
+0 FAIL, 0 ERROR, 0 SKIP, 37.5 с. Для воспроизведения только проверки масштаба:
 
 ```powershell
 python tests/run_tests.py common --target test_primitive_drawing_ui.PrimitiveDrawingUiTests.test_primitive_buttons_accessible_at_three_qt_scales
