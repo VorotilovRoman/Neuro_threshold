@@ -217,6 +217,18 @@ class SahiSourceAndExport(unittest.TestCase):
                 worker(root,path,min_area_ratio=.9)._pipeline()
             self.assertFalse((root/'result').exists())
 
+    def test_segment_fragments_filtered_from_every_tile_do_not_publish_background_only_training(self):
+        with TemporaryDirectory() as temporary:
+            root=Path(temporary);path,data=source(root,shape=(256,256),bbox=(50,50,80,80))
+            for ann in data['annotations']:
+                ann['segmentation'] = [[50,50,130,50,130,130,50,130]]
+                ann['annotation_kind'] = 'segment'
+            path.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'ни одного Segment'):
+                worker(root,path,min_area_ratio=.9,ann_format='segmentation')._pipeline()
+            self.assertFalse((root/'result').exists())
+            self.assertFalse(list(root.glob('.sahi-*')))
+
     def test_existing_yaml_train_val_test_are_preserved(self):
         with TemporaryDirectory() as temporary:
             root=Path(temporary);_,data=source(root,count=3,shape=(64,64));pairs=[];cfg=dict(names={7:'A'})
