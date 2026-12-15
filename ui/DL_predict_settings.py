@@ -106,7 +106,8 @@ class YOLOInferenceSettings(BaseInferenceSettings):
         self._imgsz.setSingleStep(80)
         self._save = QCheckBox("Сохранять результаты")
         layout.addLayout(compact_parameters(('Conf:', self._conf), ('IoU:', self._iou),
-                                            ('Вход:', self._imgsz), ('', self._save)))
+                                            ('Вход:', self._imgsz)))
+        layout.addWidget(self._save)
 
         self._box_otsu = QCheckBox(
             "Гибрид: Otsu внутри detect/OBB (не обученная маска)"
@@ -549,7 +550,6 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
         self._input_size = QLineEdit()
         self._input_size.setReadOnly(True)
         self._input_size.setPlaceholderText("Читается из метаданных модели")
-        layout.addLayout(self._row("Размер входа", self._input_size))
 
         # ---------- Output activation (read-only) ----------
         self._output_activation = QLineEdit()
