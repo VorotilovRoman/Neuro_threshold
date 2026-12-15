@@ -72,7 +72,8 @@ def compact_parameters(*pairs):
     grid.setHorizontalSpacing(6)
     grid.setVerticalSpacing(3)
     grid.setColumnStretch(1, 1)
-    grid.setColumnStretch(3, 1)
+    if len(pairs) > 1:
+        grid.setColumnStretch(3, 1)
     for index, (caption, field) in enumerate(pairs):
         label = caption if isinstance(caption, QLabel) else QLabel(caption)
         label.setWordWrap(True)
