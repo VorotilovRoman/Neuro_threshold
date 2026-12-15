@@ -69,9 +69,79 @@ for cls in (SmartGraphicsViewNew, PoseGraphicsView, PromptInputView):
     QTest.mouseClick(view.viewport(),Qt.MiddleButton,Qt.NoModifier,QPoint(80,80))
     app.processEvents()
     assert abs(view.transform().m11()-fit_scale)<1e-8
-    assert view.sceneRect()==view.pixmap_item.sceneBoundingRect()
+    bounds=view.pixmap_item.sceneBoundingRect()
+    assert view.sceneRect().contains(bounds)
+    assert view.sceneRect().width()>bounds.width()
+    assert view.sceneRect().height()>bounds.height()
     assert (view.mapFromScene(QPointF(600,300))-initial_center).manhattanLength()<=2
     view.close()
+'''
+        value = run_process([sys.executable, '-c', code], cwd=ROOT,
+                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                            capture_output=True, text=True, timeout=30)
+        self.assertEqual(value.returncode, 0, value.stdout+value.stderr)
+
+    def test_pan_can_place_each_image_corner_at_viewport_center(self):
+        code = r'''
+from PyQt5.QtWidgets import QApplication
+from PyQt5.QtGui import QPixmap,QWheelEvent,QMouseEvent
+from PyQt5.QtCore import QPoint,QPointF,QEvent,Qt
+from PyQt5.QtTest import QTest
+from ui.image_view import SmartGraphicsViewNew
+
+app=QApplication([])
+view=SmartGraphicsViewNew()
+view.resize(640,460);view.show();app.processEvents()
+annotations=[('detect',0,.5,.5,.1,.1)]
+view.set_annotations(annotations,1200,600)
+pixmap=QPixmap(600,300);pixmap.fill(Qt.black)
+view.set_pixmap(pixmap);app.processEvents()
+fit=view.transform().m11()
+def check_center(point):
+    mapped=view.viewportTransform().map(point)
+    center=QPointF(view.viewport().width()/2,view.viewport().height()/2)
+    assert max(abs(mapped.x()-center.x()),abs(mapped.y()-center.y()))<=1.5,(point,mapped,center)
+def corners():
+    for point in (QPointF(0,0),QPointF(1200,0),QPointF(0,600),QPointF(1200,600)):
+        view.centerOn(point);app.processEvents()
+        check_center(point)
+        view.set_pixmap(pixmap)
+        check_center(point)
+corners()
+view.reset_view();app.processEvents()
+# Real left-button hand drag from a blank part of the image. Moving the
+# top-left corner to the viewport center must work even at fit scale.
+target=view.viewport()
+origin=view.mapFromScene(QPointF(0,0))
+start=origin+QPoint(12,12)
+end=start+(QPoint(target.width()//2,target.height()//2)-origin)
+QTest.mousePress(target,Qt.LeftButton,Qt.NoModifier,start)
+move=QMouseEvent(QEvent.MouseMove,QPointF(end),Qt.NoButton,Qt.LeftButton,Qt.NoModifier)
+QApplication.sendEvent(target,move)
+QTest.mouseRelease(target,Qt.LeftButton,Qt.NoModifier,end)
+app.processEvents()
+check_center(QPointF(0,0))
+# Verify both anchored zoom and panning remain available after moving
+# away from the initial centered camera.
+pos=QPoint(target.width()//2,target.height()//2)
+anchor=view.mapToScene(pos)
+for _ in range(3):
+    event=QWheelEvent(QPointF(pos),QPointF(target.mapToGlobal(pos)),QPoint(),QPoint(0,120),
+                      Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)
+    QApplication.sendEvent(target,event);app.processEvents()
+    check_center(anchor)
+corners()
+view.resize(820,570);app.processEvents()
+corners()
+assert view.annotations==annotations
+assert view.pixmap_item.sceneBoundingRect().width()==1200
+assert view.pixmap_item.sceneBoundingRect().height()==600
+QTest.mouseClick(target,Qt.MiddleButton,Qt.NoModifier,QPoint(60,60))
+app.processEvents()
+check_center(QPointF(600,300))
+assert view.transform().m11()>fit
+corners()
+view.close()
 '''
         value = run_process([sys.executable, '-c', code], cwd=ROOT,
                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
