@@ -1031,7 +1031,8 @@ class Labeler(QMainWindow):
         self.btn_tool_segment_line.setEnabled(has_images)
         for button in self.primitive_buttons.values():
             button.setEnabled(has_images)
-        self.btn_refine_polygons.setEnabled(has_images and not (shared and shared.busy))
+        self.btn_refine_polygons.setEnabled(has_images and not (shared and shared.busy)
+            and self.sam_controller.job is None and self.unet_controller.job is None)
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0
