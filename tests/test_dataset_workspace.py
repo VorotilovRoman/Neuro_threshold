@@ -267,6 +267,8 @@ from PyQt5.QtTest import QTest
 from tabs.preparing_dataset_yaml import DatasetPreparationWindow
 from ui.pair_validation_dialog_new import PairValidationDialog
 app=QApplication([]);owner=DatasetPreparationWindow();owner.show()
+assert owner.resize_keep.isChecked()
+assert not owner.resize_fixed.isChecked() and not owner.resize_stretch.isChecked()
 with tempfile.TemporaryDirectory() as directory:
  image=Path(directory)/'image.png';cv2.imwrite(str(image),np.zeros((40,80),np.uint8));label=image.with_suffix('.txt');label.write_text('0 .5 .5 .4 .4\\n0 .51 .5 .4 .4\\n')
  pairs=[(str(image),str(label))]
