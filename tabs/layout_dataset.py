@@ -168,6 +168,7 @@ class Labeler(QMainWindow):
             on_rect_drawn=self.on_rect_drawn,
             on_obb_drawn=self.on_obb_drawn,
             on_segment_drawn=self.on_segment_drawn,
+            on_segments_drawn=self.on_segments_drawn,
             on_display_update=self.update_image_display,
             on_reset_tool=self.reset_drawing_tool,
             on_annotation_modified=self.on_annotation_modified,
@@ -1037,7 +1038,12 @@ class Labeler(QMainWindow):
     #  Рисование новых аннотаций
     # ----------------------------------------------------------------------
     def _append_annotation(self, new_ann, log_text):
-        self.current_annotations.append(new_ann)
+        self._append_annotations([new_ann], log_text)
+
+    def _append_annotations(self, new_annotations, log_text):
+        if not new_annotations:
+            return
+        self.current_annotations.extend(new_annotations)
         self._sync_current_annotations_to_storage()
         self.image_view.set_annotations(
             self.current_annotations, self.img_w, self.img_h
@@ -1091,6 +1097,15 @@ class Labeler(QMainWindow):
             new_ann,
             f"Added segment: class=0, points={n_pts}",
         )
+
+    def on_segments_drawn(self, polygons):
+        """Commit all clipped components in a single editor update."""
+        rows = []
+        for points in polygons:
+            if len(points) < 6 or len(points) % 2 or not np.isfinite(points).all():
+                return
+            rows.append(('segment', 0, [max(0., min(1., float(p))) for p in points]))
+        self._append_annotations(rows, f'Added segments: class=0, count={len(rows)}')
 
     # ======================================================================
     #  AUTO-LABEL (YOLO)

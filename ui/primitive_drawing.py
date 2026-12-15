@@ -175,10 +175,12 @@ class PrimitiveDrawingMixin:
             self.cancel_primitive()
             return
         self.cancel_primitive()
-        if self.on_segment_drawn_callback:
-            for a in annotations:
-                normalized = a.points_px / [size.width, size.height]
-                self.on_segment_drawn_callback(normalized.ravel().tolist())
+        rows = [(a.points_px / [size.width, size.height]).ravel().tolist() for a in annotations]
+        if self.on_segments_drawn_callback:
+            self.on_segments_drawn_callback(rows)
+        elif self.on_segment_drawn_callback:
+            for row in rows:
+                self.on_segment_drawn_callback(row)
 
     def _primitive_key(self, event):
         if not self._primitive_active():

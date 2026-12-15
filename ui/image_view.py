@@ -242,6 +242,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
         self.on_rect_drawn_callback = None
         self.on_obb_drawn_callback = None
         self.on_segment_drawn_callback = None
+        self.on_segments_drawn_callback = None
         self.on_scribble_added_callback = None
         self.on_display_update_callback = None
         self.on_reset_tool_callback = None
@@ -520,10 +521,11 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
                       on_display_update=None, on_reset_tool=None,
                       on_annotation_modified=None, on_selection_changed=None,
                       on_annotation_right_clicked=None,
-                      on_log=None):
+                      on_log=None, on_segments_drawn=None):
         self.on_rect_drawn_callback = on_rect_drawn
         self.on_obb_drawn_callback = on_obb_drawn
         self.on_segment_drawn_callback = on_segment_drawn
+        self.on_segments_drawn_callback = on_segments_drawn
         self.on_scribble_added_callback = on_scribble_added
         self.on_display_update_callback = on_display_update
         self.on_reset_tool_callback = on_reset_tool

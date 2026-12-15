@@ -106,6 +106,14 @@ assert not view._primitive_points
 QTest.mousePress(target, Qt.LeftButton, Qt.NoModifier, pos(20, 15))
 view.set_drawing_tool("circle")
 assert not view._primitive_points and len(out) == 9
+# A clipped stroke has two components, delivered together.
+batches = []
+view.set_callbacks(on_segment_drawn=out.append, on_segments_drawn=batches.append)
+view.set_drawing_tool('polyline')
+view.set_primitive_source_size(100,50)
+view.set_primitive_options(width=2, cap='square', join='bevel')
+view._primitive_finish([(10,10),(10,-10),(80,-10),(80,-.9)])
+assert len(batches) == 1 and len(batches[0]) == 2 and len(out) == 9
 view.close()
 '''
         result = run_process([sys.executable, "-c", code], cwd=ROOT,
@@ -150,6 +158,11 @@ with TemporaryDirectory() as tmp:
         assert owner.primitive_width.isHidden() == (tool not in ("line","polyline","freehand_line"))
         assert owner.primitive_sides.isHidden() == (tool != "regular_polygon")
         assert owner.primitive_join.isHidden() == (tool not in ("polyline","freehand_line"))
+    before = len(owner.current_annotations)
+    with patch.object(owner, '_revalidate_current', wraps=owner._revalidate_current) as validate:
+        owner.on_segments_drawn([[.1,.1,.2,.1,.1,.2],[.6,.6,.8,.6,.6,.8]])
+        assert len(owner.current_annotations) == before + 2
+        assert validate.call_count == 1
     owner.btn_tool_rect.click()
     assert owner.image_view.current_tool == "rect"
     assert owner.primitive_width.isHidden()

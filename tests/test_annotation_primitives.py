@@ -260,3 +260,38 @@ class PrimitiveTests(unittest.TestCase):
         b = from_legacy(decode_yolo_row(serialize_yolo_labels([a], size), size), size)
         self.assertEqual((b.kind, b.class_id), ('segment', 4))
         self.assertLess(Polygon(a.points_px).symmetric_difference(Polygon(b.points_px)).area, .02)
+
+
+    def test_editor_recovery_does_not_reduce_valid_segment_precision(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from utils_new.annotations.adapters import from_legacy, to_legacy
+        from utils_new.import_export.yolo_labels import save_annotations, decode_yolo_row, serialize_yolo_labels
+        size = ImageSize(200000, 100000)
+        a, = primitive_to_annotations('triangle', [(100.12345,200.56789),
+            (120.111,210.222),(125.333,240.444)], size)
+        good = to_legacy(a, size)
+        bad = ('segment', 9, [.1,.1,.2,.2,.3,.3])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'labels.txt'
+            self.assertTrue(save_annotations([good,bad,good], path, size.width,size.height))
+            rows = path.read_text().splitlines()
+            self.assertEqual(len(rows),3)
+            self.assertEqual(rows[0],serialize_yolo_labels([a],size).strip())
+            self.assertEqual(rows[0],rows[2])
+            restored = from_legacy(decode_yolo_row(rows[0],size),size)
+            np.testing.assert_allclose(restored.points_px,a.points_px,atol=.01,rtol=0)
+            self.assertEqual(list(map(float,rows[1].split()[1:])),bad[2])
+
+    def test_editor_refuses_precision_failure_without_replacing_previous_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from utils_new.import_export.yolo_labels import save_annotations
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'labels.txt'
+            path.write_text('previous')
+            with patch('utils_new.import_export.yolo_labels.serialize_yolo_labels',
+                       side_effect=ValueError('precision budget')):
+                self.assertFalse(save_annotations([('segment',0,[.1,.1,.8,.1,.4,.8])],path,100,100))
+            self.assertEqual(path.read_text(),'previous')
