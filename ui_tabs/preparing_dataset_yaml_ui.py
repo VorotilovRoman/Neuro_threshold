@@ -212,7 +212,7 @@ def setup_preparing_dataset_yaml_ui(parent):
     parent.resize_keep = QRadioButton("Исходный размер")
     parent.resize_fixed = QRadioButton("Вписать с полями")
     parent.resize_stretch = QRadioButton("Растянуть")
-    parent.resize_fixed.setChecked(True)
+    parent.resize_keep.setChecked(True)
     parent.resize_size = QSpinBox()
     parent.resize_size.setRange(32, 4096)
     parent.resize_size.setSingleStep(32)
