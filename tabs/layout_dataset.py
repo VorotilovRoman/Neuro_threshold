@@ -1201,7 +1201,7 @@ class Labeler(QMainWindow):
             if started != state_key():
                 raise CancelledError('Исходник или разметка изменились; результат SAHI не применён')
         else:
-            results = self.auto_model(img_bgr,conf=conf,iou=iou,imgsz=imgsz,device=device,verbose=False)
+            results = self.auto_model(img_bgr,conf=conf,iou=iou,imgsz=imgsz,max_det=max_det,device=device,verbose=False)
         from ui.yolo_labeler import decode_results
         return decode_results(results, img_bgr.shape[:2],
                               self.chk_auto_to_bbox.isChecked(), self.chk_auto_convex_hull.isChecked())
