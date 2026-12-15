@@ -1296,7 +1296,8 @@ class Labeler(QMainWindow):
         self._refinement_dialog_open = True
         try:
             dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self,
-                expected_size=expected_size, dataset_count=len(self.image_paths))
+                expected_size=expected_size, dataset_count=len(self.image_paths),
+                histogram_options=self.hist_display_controls.image_options())
             try:
                 accepted = dialog.exec_() == QDialog.Accepted
                 replacements = dict(dialog.replacements) if accepted else {}
