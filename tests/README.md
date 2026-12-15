@@ -321,5 +321,5 @@ python tests/run_tests.py common --target test_refine_bga_polygons --target test
 python tests/run_tests.py common --target test_refine_bga_polygons --target test_annotation_primitives --target test_primitive_drawing_ui
 ```
 
-Ожидается 17 методов test_refine_bga_polygons, включая 2 GUI.
+Ожидается 18 методов test_refine_bga_polygons, включая 2 GUI.
 Окончательный результат на Windows должен быть зафиксирован отдельно.
