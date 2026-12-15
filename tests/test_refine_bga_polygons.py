@@ -445,5 +445,102 @@ class DatasetRefinementTests(unittest.TestCase):
         self.assertEqual(no_segments.refinement_counts['no_segments'],1)
 
 
+class ManualReviewTests(unittest.TestCase):
+    def test_manual_candidate_geometry_and_batch_isolation(self):
+        from threading import Event
+        from ui.polygon_refinement import manual_review_replacement, refine_dataset_frame
+        rows = [('detect', 2, .5,.5,.1,.1),
+                ('segment', 7, [.1,.1,.4,.1,.4,.4,.1,.4])]
+        candidate = [[10,10],[45,10],[45,45],[10,45]]
+        record = dict(index=1,status='review',reason='competing_boundaries',
+                      candidate=candidate,bounds=(0,0,100,100),replacement=None)
+        replacement = manual_review_replacement(record,rows,(100,100))
+        self.assertEqual(replacement,('segment',7,[.1,.1,.45,.1,.45,.45,.1,.45]))
+        self.assertIsNone(record['replacement'])
+        for points in (None, [[10,10],[20,20]], [[10,10],[20,20],[30,30]],
+                       [[10,10],[45,45],[10,45],[45,10]],
+                       [[-1,10],[45,10],[45,45]], [[10,10],[101,10],[45,45]],
+                       [[float('nan'),10],[45,10],[45,45]]):
+            self.assertIsNone(manual_review_replacement(dict(record,candidate=points),rows,(100,100)))
+        for changes in (dict(status='unchanged'),dict(status='refined'),dict(bounds=None),dict(index=0)):
+            self.assertIsNone(manual_review_replacement(dict(record,**changes),rows,(100,100)))
+        with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[record]):
+            result=refine_dataset_frame(np.zeros((100,100),np.uint8),rows,{},Event())
+        self.assertEqual(result.annotations,rows)
+        self.assertEqual(result.refinement_counts['review'],1)
+        self.assertIsNone(record['replacement'])
+
+    def test_manual_review_requires_explicit_confirmation_and_final_accept(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code = r"""
+from copy import deepcopy
+from unittest.mock import patch
+from PyQt5.QtWidgets import QApplication,QDialog,QMessageBox
+from PyQt5.QtCore import Qt
+from PyQt5.QtTest import QTest
+from ui.polygon_refinement import PolygonRefinementDialog
+import numpy as np
+app=QApplication([])
+image=np.zeros((100,100),np.uint16)
+rows=[('segment',7,[.1,.1,.4,.1,.4,.4,.1,.4]),
+      ('segment',8,[.5,.5,.8,.5,.8,.8,.5,.8])]
+before=deepcopy(rows)
+record=dict(index=0,status='review',reason='competing_boundaries',
+            candidate=[[10,10],[45,10],[45,45],[10,45]],bounds=(0,0,100,100),
+            original=[[10,10],[40,10],[40,40],[10,40]],replacement=None)
+missing=dict(index=1,status='review',reason='no_valid_candidate',
+             candidate=None,bounds=(0,0,100,100),original=None,replacement=None)
+def preview():
+    d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3)
+    d.scope.setCurrentIndex(d.scope.findData('all'))
+    with patch('ui.polygon_refinement.compute_refinement',return_value=(image,[record,missing])):
+        d.start()
+        for _ in range(300):
+            if d.job is None:break
+            QTest.qWait(10)
+    assert d.job is None and len(d.rows)==2
+    assert not d.apply_button.isEnabled() and d.force_button.isEnabled()
+    return d
+d=preview()
+with patch.object(QMessageBox,'question',return_value=QMessageBox.No):
+    d.force_selected()
+assert not d.manual_replacements and not d.apply_button.isEnabled()
+d.list.setCurrentRow(1)
+assert not d.force_button.isEnabled()
+d.list.setCurrentRow(0)
+with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+    d.force_selected()
+assert d.apply_button.isEnabled() and not d.force_button.isEnabled()
+assert d.rows[0]['replacement'] is None and rows==before
+d.list.item(0).setCheckState(Qt.Unchecked)
+assert not d.apply_button.isEnabled()
+d.list.item(0).setCheckState(Qt.Checked)
+d.scope.setCurrentIndex(d.scope.findData('dataset'))
+assert not d.manual_replacements and not d.apply_button.isEnabled() and d.force_button.isHidden()
+d.reject()
+assert not d.replacements
+d=preview()
+with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+    d.force_selected()
+d.reject()
+assert not d.replacements and rows==before
+d=preview()
+with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+    d.force_selected()
+d.accept_checked()
+assert d.result()==QDialog.Accepted
+assert d.forced_indices=={0} and set(d.replacements)=={0}
+assert d.replacements[0]==('segment',7,[.1,.1,.45,.1,.45,.45,.1,.45])
+assert rows==before and record['replacement'] is None
+"""
+        result=run_process([sys.executable,'-c',code],cwd=ROOT,
+                           env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),
+                           capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
