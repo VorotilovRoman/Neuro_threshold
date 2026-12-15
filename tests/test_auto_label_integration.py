@@ -277,3 +277,105 @@ with TemporaryDirectory() as directory:
     assert not owner.dirty_annotation_indices()
     close()
 ''')
+
+    def test_bga_dataset_scope_preserves_native_pixels_and_other_annotations(self):
+        self.run_case(r'''
+from PyQt5.QtWidgets import QDialog
+from PyQt5.QtCore import QTimer
+from ui.polygon_refinement import PolygonRefinementDialog
+from ui.auto_label import read_existing
+with TemporaryDirectory() as directory:
+    paths=setup(directory,4)
+    # Open a blank frame; the dataset option must still be available.
+    write_image(paths[1], np.full((1100,1200), 32000, np.uint16))
+    segment='7 .20 .20 .40 .20 .45 .30 .40 .40 .20 .40 .15 .30'
+    detect='3 .7 .7 .1 .1'
+    for i in (1,2):
+        Path(paths[i]).with_suffix('.txt').write_text(detect+'\n'+segment+'\n',encoding='utf-8')
+    Path(paths[3]).with_suffix('.txt').write_text('broken',encoding='utf-8')
+    before={p:Path(p).with_suffix('.txt').read_bytes() for p in paths[1:]}
+    load(paths)
+    assert not owner.current_annotations and owner.btn_refine_polygons.isEnabled()
+    calls=[]
+    def fake_refine(image, rows, indices, **kwargs):
+        calls.append((image.shape,image.dtype,int(image.max()),kwargs['smooth_contour']))
+        assert indices==[1]
+        old=rows[1]
+        if image.dtype==np.uint16:
+            new=('segment',old[1],[.21,.21,.39,.21,.44,.30,.39,.39,.21,.39,.16,.30])
+            return [dict(index=1,replacement=new,status='refined')]
+        return [dict(index=1,replacement=None,status='review')]
+    def open_dataset():
+        dialog=next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog))
+        assert dialog.scope.currentData()=='dataset'
+        assert dialog.scope.findData('all')>=0
+        dialog.smooth_contour.setChecked(False)
+        dialog.start()
+    with patch('utils_new.annotations.bga_refinement.refine_annotations',side_effect=fake_refine):
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+            QTimer.singleShot(0,open_dataset)
+            owner.refine_polygons()
+        assert shared.busy
+        wait(lambda:not shared.busy)
+    assert calls[0]==((1100,1200),np.dtype('uint16'),32000,False),calls
+    assert len(calls)==2
+    assert shared.stats['refined']==1 and shared.stats['review']==1,shared.stats
+    assert shared.stats['no_segments']==1 and shared.stats['error']==1,shared.stats
+    assert shared.stats['ok']==1 and shared.stats['skip']==2,shared.stats
+    original=read_existing(Path(paths[1]).with_suffix('.txt'),(1200,1100))
+    assert owner.all_annotations[1][0]==original[0]
+    assert owner.all_annotations[1][1][:2]==('segment',7)
+    assert owner.all_annotations[1][1]!=original[1]
+    assert owner.all_annotations[2] is None and owner.all_annotations[3] is None
+    assert owner.dirty_annotation_indices()==[1]
+    assert all(Path(p).with_suffix('.txt').read_bytes()==value for p,value in before.items())
+    assert not Path(paths[0]).with_suffix('.txt').exists()
+    assert paths[3] in shared.protected_sources
+    assert owner.btn_refine_polygons.isEnabled() and owner.btn_save_all.isEnabled()
+    close()
+''')
+
+    def test_bga_dataset_cancellation_and_external_label_guard(self):
+        self.run_case(r'''
+from ui.auto_label import BatchProposal
+with TemporaryDirectory() as directory:
+    paths=setup(directory,3)
+    row='7 .20 .20 .40 .20 .45 .30 .40 .40 .20 .40 .15 .30'
+    for p in paths:
+        Path(p).with_suffix('.txt').write_text(row+'\n',encoding='utf-8')
+    load(paths)
+    entered,release=Event(),Event()
+    calls=[]
+    def fake_frame(image, existing, params, cancel):
+        calls.append(1)
+        if len(calls)==2:
+            entered.set()
+            assert release.wait(5)
+        new=('segment',7,[.21,.21,.39,.21,.44,.30,.39,.39,.21,.39,.16,.30])
+        return BatchProposal([new],refinement_counts=dict(refined=1))
+    with patch('ui.polygon_refinement.refine_dataset_frame',side_effect=fake_frame):
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+            shared.batch_refine_polygons(dict(smooth_contour=True))
+        wait(entered.is_set)
+        assert owner.dirty_annotation_indices()==[0]
+        shared.cancel()
+        release.set()
+        wait(lambda:not shared.busy)
+    assert owner.dirty_annotation_indices()==[0]
+    assert owner.all_annotations[1] is None and owner.all_annotations[2] is None
+    assert all(Path(p).with_suffix('.txt').read_text()==row+'\n' for p in paths)
+    calls.clear()
+    def conflict(image, existing, params, cancel):
+        calls.append(1)
+        if len(calls)==2:
+            Path(paths[1]).with_suffix('.txt').write_text(row+'\n'+row+'\n',encoding='utf-8')
+        return BatchProposal(list(existing),refinement_counts=dict(unchanged=1))
+    with patch('ui.polygon_refinement.refine_dataset_frame',side_effect=conflict):
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+            shared.batch_refine_polygons({})
+        wait(lambda:not shared.busy)
+    assert paths[1] in shared.protected_sources
+    assert owner.all_annotations[1] is None
+    assert owner.dirty_annotation_indices()==[0]
+    close()
+''')
