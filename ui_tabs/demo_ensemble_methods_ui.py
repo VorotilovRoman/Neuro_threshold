@@ -239,26 +239,18 @@ def setup_demo_ensemble_methods_ui(parent):
     ensemble_layout.addWidget(parent.normalize_btn)
     parent.normalize_btn.clicked.connect(parent.normalize_weights)
 
-    ensemble_layout.addWidget(QLabel(""))
 
     # Пороги в одной строке: уверенность, затем IoU
-    thresholds_row = QHBoxLayout()
-    thresholds_row.addWidget(QLabel("Порог уверенности:"))
     parent.ensemble_conf = QDoubleSpinBox()
     parent.ensemble_conf.setRange(0.0, 1.0)
     parent.ensemble_conf.setValue(0.1)
     parent.ensemble_conf.setSingleStep(0.05)
-    thresholds_row.addWidget(parent.ensemble_conf)
-
-    thresholds_row.addSpacing(20)
-    thresholds_row.addWidget(QLabel("IoU объединения:"))
     parent.ensemble_iou = QDoubleSpinBox()
     parent.ensemble_iou.setRange(0.01, 1.0)
     parent.ensemble_iou.setValue(0.5)
     parent.ensemble_iou.setSingleStep(0.05)
-    thresholds_row.addWidget(parent.ensemble_iou)
-    thresholds_row.addStretch()
-    ensemble_layout.addLayout(thresholds_row)
+    from ui.workspace_ui import compact_parameters
+    ensemble_layout.addLayout(compact_parameters(('Conf:', parent.ensemble_conf), ('IoU:', parent.ensemble_iou)))
 
     ensemble_containment_row = QHBoxLayout()
     parent.ensemble_use_containment = QCheckBox(
