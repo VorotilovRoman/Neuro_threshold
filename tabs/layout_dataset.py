@@ -1031,8 +1031,7 @@ class Labeler(QMainWindow):
         self.btn_tool_segment_line.setEnabled(has_images)
         for button in self.primitive_buttons.values():
             button.setEnabled(has_images)
-        self.btn_refine_polygons.setEnabled(has_images and any(
-            ann and ann[0] == 'segment' for ann in self.current_annotations))
+        self.btn_refine_polygons.setEnabled(has_images and not (shared and shared.busy))
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
             has_images and len(self.current_annotations) > 0
@@ -1273,9 +1272,6 @@ class Labeler(QMainWindow):
         if getattr(self, '_refinement_dialog_open', False):
             return
         indices = [i for i,a in enumerate(self.current_annotations) if a and a[0] == 'segment']
-        if not indices:
-            self.log('На снимке нет Segment для уточнения.')
-            return
         if selected is None:
             item = self.object_list.currentItem()
             selected = item.data(Qt.UserRole) if item is not None else self.image_view.selected_index
@@ -1287,6 +1283,7 @@ class Labeler(QMainWindow):
         cache = self._lazy_cache
         snapshot = deepcopy(self.current_annotations)
         signature = _annotation_signature(snapshot)
+        dataset_session = self.auto_label_controller.session()
         stamp = file_stat_signature(path)
         if stamp is None:
             self.log('Исходный снимок недоступен.')
@@ -1297,14 +1294,22 @@ class Labeler(QMainWindow):
         expected_size = cached.get('source_size', (self.img_w, self.img_h))
         self._refinement_dialog_open = True
         try:
-            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self, expected_size=expected_size)
+            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self,
+                expected_size=expected_size, dataset_count=len(self.image_paths))
             try:
                 accepted = dialog.exec_() == QDialog.Accepted
                 replacements = dict(dialog.replacements) if accepted else {}
+                parameters = getattr(dialog, 'dataset_parameters', None) if accepted else None
             finally:
                 dialog.deleteLater()
         finally:
             self._refinement_dialog_open = False
+        if isinstance(parameters, dict):
+            if dataset_session != self.auto_label_controller.session():
+                self.log('Датасет изменился. Повторите уточнение.')
+                return
+            self.auto_label_controller.batch_refine_polygons(parameters)
+            return
         if not replacements:
             return
         if (not self._current_frame_ready() or self._lazy_cache is not cache
