@@ -107,13 +107,13 @@ class SlicedApplication(unittest.TestCase):
 
     def test_global_coordinates_matching_classes_native_result_and_model_options(self):
         model=ColorBoxModel();updates=[];previous=os.environ.get('CUDA_VISIBLE_DEVICES')
-        result=predict_yolo(model,self.image(),sahi=self.options(),device='cpu',conf=.2,iou=.31,imgsz=64,
+        result=predict_yolo(model,self.image(),sahi=self.options(),device='cpu',conf=.2,iou=.31,imgsz=64,max_det=1200,
                             progress=lambda done,total:updates.append((done,total)))[0]
         self.assertEqual(os.environ.get('CUDA_VISIBLE_DEVICES'),previous)
         self.assertEqual(result.orig_shape,(64,64));self.assertEqual(len(result.boxes),2)
         self.assertEqual(set(result.boxes.cls.cpu().tolist()),{0.,1.})
         np.testing.assert_allclose(result.boxes.xyxy.cpu(),[[20,20,50,50],[20,20,50,50]])
-        self.assertTrue(model.calls and all(c['iou']==.31 and c['conf']==.2 and c['imgsz']==64 for c in model.calls))
+        self.assertTrue(model.calls and all(c['iou']==.31 and c['conf']==.2 and c['imgsz']==64 and c['max_det']==1200 for c in model.calls))
         self.assertTrue(updates);self.assertEqual(updates[-1][0],updates[-1][1])
         agnostic=predict_yolo(model,self.image(),sahi=self.options(postprocess_class_agnostic=True),device='cpu')[0]
         self.assertEqual(len(agnostic.boxes),1)
@@ -305,7 +305,7 @@ with patch.object(torch.cuda,'is_available',return_value=True), patch.object(tor
  assert labeler._resolve_auto_device()=='cpu'
  values,kind=labeler._auto_infer_one(image)
 assert kind=='detect' and len(values)==2
-assert all(call['device']==torch.device('cpu') for call in labeler.auto_model.calls)
+assert all(call['device']==torch.device('cpu') and call['max_det']==3000 for call in labeler.auto_model.calls)
 assert not labeler.nav_widget.operations.operations
 baseline=list(labeler.all_annotations);stop=Event();labeler.auto_model=ColorBoxModel(stop)
 try:labeler._auto_infer_one(image,cancel=stop.is_set);raise AssertionError('partial result accepted')
