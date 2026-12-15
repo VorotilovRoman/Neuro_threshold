@@ -64,6 +64,8 @@ class AutoencoderApplication:
         group=QGroupBox(title)
         outer=QVBoxLayout(group)
         content=QWidget();form=QFormLayout(content);form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        outer.setContentsMargins(4, 4, 4, 4);outer.setSpacing(3)
+        form.setContentsMargins(0, 0, 0, 0);form.setSpacing(3)
         outer.addWidget(content);layout.addWidget(group)
         if advanced:
             group.setCheckable(True);group.setChecked(False)
@@ -144,6 +146,16 @@ class AutoencoderApplication:
         self.field(filters,'output_mode','Геометрия',[('Полигоны','segment'),('BBox','detect'),('OBB','obb')],'segment')
         self.field(filters,'image_rule','Решение по снимку',[('Есть кандидат','candidates'),('Средняя ошибка','mean'),('Максимальная ошибка','max'),('Доля кандидатов в ROI','area')],'candidates')
         self.field(filters,'image_threshold','Порог решения по снимку',(0.,1000000.),.1)
+        # Pair consecutive scalar controls only; keep long model/ROI selectors,
+        # file actions, hints and dynamic auto-search forms full width.
+        from ui.workspace_ui import compact_form_pair
+        for form, pairs in ((roi, (('fill_holes','roi_erode'),)),
+                (error, (('absolute_threshold','mad_coefficient'), ('units','min_area'))),
+                (filters, (('min_mean_error','min_peak_error'), ('min_circularity','max_eccentricity'),
+                           ('min_solidity','max_aspect_ratio'), ('min_border_distance','min_contrast'),
+                           ('max_area','connectivity')))):
+            for first, second in pairs:
+                compact_form_pair(form, self.controls[first], self.controls[second])
         self.post_morphology=MorphologySequenceWidget(o,title='Морфология кандидатов');filters.addRow(self.post_morphology)
         self.post_morphology.parameters_changed.connect(self.changed)
         self.candidate_list=QListWidget();self.candidate_list.setMaximumHeight(100);preview.addRow('Ошибка и площадь компонентов:',self.candidate_list)
