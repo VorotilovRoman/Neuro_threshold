@@ -317,11 +317,12 @@ class SliceWorker(BackgroundTask):
 
         # Определяем формат заранее: он влияет и на sliced_coco.json
         ann_format_requested = p.get('ann_format', 'auto')
-        if ann_format_requested not in ('auto', 'bbox'):
-            raise ValueError('Подготовка SAHI для YOLO Detect экспортирует только BBox')
+        if ann_format_requested not in ('auto', 'bbox', 'segmentation'):
+            raise ValueError('Неизвестный формат SAHI')
+        ann_format = 'segmentation' if ann_format_requested == 'segmentation' else 'bbox'
         if p['format'] not in ('coco', 'yolo', 'both'):
             raise ValueError('Неизвестный формат экспорта SAHI')
-        self.log_signal.emit('SAHI: BBox → BBox, YOLO Detect; OBB/Segment/Pose не принимаются.')
+        self.log_signal.emit(f'SAHI: режим {ann_format}; точная обрезка выбранной геометрии.')
 
         self.progress_signal.emit(
             -1, "Нарезка SAHI (может занять время)...")
@@ -334,6 +335,7 @@ class SliceWorker(BackgroundTask):
             min_area_ratio=p['min_area_ratio'],
             exclude_partial=p.get('exclude_partial', True),
             channels=p.get('channels', 3), log=self.log_signal.emit,
+            annotation_format=ann_format,
             cancel=lambda: self.cancelled,
             progress=lambda done, total: self.progress_signal.emit(
                 round(100 * done / total), f'Нарезка SAHI: {100 * done / total:.1f}%'),
@@ -348,7 +350,7 @@ class SliceWorker(BackgroundTask):
         final_dict, final_json = split_and_move(
             coco_dict=coco_dict, output_dir=p['out'],
             train_ratio=p['split'], seed=p['seed'],
-            strip_segmentation=True,
+            strip_segmentation=ann_format == 'bbox',
             log=self.log_signal.emit,
         )
         self._check_cancel()
@@ -385,8 +387,6 @@ class SliceWorker(BackgroundTask):
                           key=lambda c: c['id'])
             class_names = [c.get('name', str(c['id'])) for c in cats]
 
-            ann_format = 'bbox'
-
             n_anns = len(final_dict.get('annotations', []))
             n_seg = sum(1 for a in final_dict.get('annotations', [])
                         if a.get('segmentation'))
@@ -406,7 +406,8 @@ class SliceWorker(BackgroundTask):
                 channels=p.get('channels', 3))
             self.progress_signal.emit(-1, 'Проверка изображений и YOLO TXT...')
             from utils_new.dataset.sahi import validate_yolo_tiles
-            validate_yolo_tiles(final_dict, p['out'], len(class_names), cancel=lambda: self.cancelled)
+            validate_yolo_tiles(final_dict, p['out'], len(class_names), cancel=lambda: self.cancelled,
+                                annotation_format=ann_format)
 
         if p['visualize'] > 0:
             self._check_cancel()
@@ -424,15 +425,16 @@ class SliceWorker(BackgroundTask):
             self.warnings.append(f"Тайлов с объектами исключённых классов без меток: {stats['kept_other_class_tiles']}.")
         from collections import Counter
         split_counts = dict(Counter(Path(i['file_name']).parts[1] for i in final_dict['images']))
-        manifest = dict(schema_version=1, task='detect', grid='sahi',
+        manifest = dict(schema_version=1, task='segment' if ann_format == 'segmentation' else 'detect', grid='sahi',
             parameters={key: value for key, value in p.items() if key not in ('out', 'coco', 'images')},
             statistics=stats, source_selection=p.get('source_selection', {}),
-            inference=dict(factory='utils_new.dataset.sahi.create_sahi_detection_model',
-                           predict='utils_new.dataset.sahi.predict_sahi', channels=p.get('channels',3)),
+            inference=(dict(factory='utils_new.dataset.sahi.create_sahi_detection_model',
+                           predict='utils_new.dataset.sahi.predict_sahi', channels=p.get('channels',3))
+                       if ann_format == 'bbox' else dict(supported=False, reason='SAHI inference is Detect-only')),
             split=final_dict['sahi_split'], split_tile_counts=split_counts,
             categories=final_dict['categories'], tiles=final_dict['images'], warnings=self.warnings)
         write_json_atomic(Path(p['out']) / 'sahi_manifest.json', manifest)
-        self.summary = (f"Тайлов: {len(final_dict['images'])}; BBox: {len(final_dict['annotations'])}; "
+        self.summary = (f"Тайлов: {len(final_dict['images'])}; {ann_format}: {len(final_dict['annotations'])}; "
                         f"выборки: {split_counts}.\n"
                         f"Исключено тайлов с отброшенными фрагментами: {stats['excluded_partial_tiles']}.")
         if p.get('source_selection'):
@@ -676,7 +678,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
         if self._is_running():
             return 'Дождитесь завершения текущей операции или остановите её.'
         if not getattr(self, 'pairs', ()):
-            return 'Загрузите исходные снимки и BBox-разметку.'
+            return 'Загрузите исходные снимки и разметку объектов.'
         if not self._dataset_ready():
             return 'Выполняется загрузка/проверка исходного набора. Дождитесь её завершения.'
         if require_output and not getattr(self, 'output_folder', None):
@@ -697,7 +699,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             preview_reason='Укажите число тайлов для просмотра больше нуля.'
         self.btn_preview.setEnabled(not preview_reason)
         self.btn_preview.setToolTip(preview_reason or
-            f'Показать до {self.visualize_spin.value()} тайлов с текущими параметрами нарезки и BBox. '
+            f'Показать до {self.visualize_spin.value()} тайлов с текущими параметрами нарезки и аннотациями. '
             'Используются до 3 выделенных исходников (или из списка, если ничего не выделено). '
             'Полный датасет не создаётся, папка экспорта не нужна.')
         self.dataset_source.set_data_enabled(not self._is_running())
@@ -816,7 +818,7 @@ class SahiSlicerWindow(DatasetLoaderMixin, QMainWindow):
             self.update_generate_button_state()
         self._source_preparing = True
         dataset_tasks(self).start('sahi-source', CocoPairsJob, list(self.pairs), names, self.input_format,
-            dict(bbox_only=True, include_empty=self.include_empty_annotations.isChecked(),
+            dict(bbox_only=params['ann_format'] != 'segmentation', include_empty=self.include_empty_annotations.isChecked(),
                  unlabelled_as_background=self.unlabelled_as_background.isChecked(),
                  preserve_splits=self.preserve_splits.isChecked(), source_yaml=getattr(self, '_source_yaml_path', None)),
             label='Подготовка COCO для нарезки…', finished=prepared, deliver_errors=True)

@@ -292,11 +292,13 @@ def setup_sahi_slicer_ui(parent):
     parent.annotation_format_combo = QComboBox()
     parent.annotation_format_combo.addItem("auto (по содержимому)", "auto")
     parent.annotation_format_combo.addItem("bbox (HBB)", "bbox")
+    parent.annotation_format_combo.addItem("Segment (полигоны)", "segmentation")
     parent.annotation_format_combo.setCurrentIndex(0)
     parent.annotation_format_combo.setToolTip(
         'SAHI для YOLO Detect: вход и выход BBox, TXT: class cx cy w h. '
         'При BBox-входе Auto и BBox дают одинаковый результат: Auto определяет тип, BBox задаёт его явно. '
-        'OBB/Segment/Pose не преобразуются в BBox молча — загрузите исходник с BBox.'
+        'Для полигонов выберите Segment: все области обрезаются точно; BBox/OBB становятся полигонами. '
+        'Pose и RLE напрямую не поддерживаются.'
     )
     par_form.addRow("Формат YOLO:", parent.annotation_format_combo)
 

@@ -493,6 +493,9 @@ class CocoPairsJob:
             images.append(dict(id=index, file_name=str(path), width=width, height=height,
                                annotation_status='labelled', background_confirmed_without_txt=pair[1] is None,
                                ignored_bboxes=[_coco_record(ann, index, 0)['bbox'] for ann in values if ann.class_id not in self.class_names]))
+            if not self.options.get('bbox_only'):
+                images[-1]['ignored_annotations'] = [_coco_record(ann, index, 0)
+                    for ann in values if ann.class_id not in self.class_names]
             if split_map:
                 if str(path) not in split_map:
                     raise ValueError(f'Нет исходного split YAML для снимка: {path}')

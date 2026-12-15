@@ -1,9 +1,9 @@
 """Read-only SAHI examples using the common image view and navigation."""
 from pathlib import Path
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QPen
-from PyQt5.QtWidgets import QDialog,QVBoxLayout,QLabel,QGraphicsRectItem
+from PyQt5.QtCore import Qt, QPointF
+from PyQt5.QtGui import QPen, QPolygonF
+from PyQt5.QtWidgets import QDialog,QVBoxLayout,QLabel,QGraphicsRectItem,QGraphicsPolygonItem
 
 from ui.data_controls import DataControlsWidget
 from ui.pair_validation_dialog_new import AutoFitReviewView,_to_qpixmap
@@ -21,7 +21,7 @@ class SahiPreviewDialog(QDialog):
         self.finished.connect(lambda _:payload['resource'].cleanup())
         layout=QVBoxLayout(self)
         params=payload['parameters']
-        note=QLabel(f"Тайл {params['slice_size']} px · перекрытие {params['overlap']:.0%} · мин. доля BBox {params['min_area_ratio']:g}. "
+        note=QLabel(f"Тайл {params['slice_size']} px · перекрытие {params['overlap']:.0%} · мин. доля объекта {params['min_area_ratio']:g}. "
             'Это примеры нарезки. Окончательный split и случайный отбор фона выполняются при генерации всего набора.')
         note.setWordWrap(True);layout.addWidget(note)
         self.nav=DataControlsWidget(source_actions=(),navigation=True)
@@ -32,7 +32,7 @@ class SahiPreviewDialog(QDialog):
         self.title=QLabel();self.title.setWordWrap(True);layout.addWidget(self.title)
         self.status=QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
         self.view=AutoFitReviewView(self);self.view.label_mode='all';layout.addWidget(self.view,1)
-        legend=QLabel('Цветные рамки — BBox, прошедшие фильтр. Красный пунктир — отброшенные фрагменты или невыбранные классы. '
+        legend=QLabel('Цветные контуры — аннотации, прошедшие фильтр. Красный пунктир — отброшенные фрагменты или невыбранные классы. '
                      + ' · '.join(f"{c['id']}: {c['name']}" for c in payload['coco']['categories']))
         legend.setWordWrap(True);layout.addWidget(legend)
         self.select(0)
@@ -52,16 +52,26 @@ class SahiPreviewDialog(QDialog):
         for ann in self.payload['coco']['annotations']:
             if ann['image_id']!=entry['id']:continue
             x,y,w,h=ann['bbox']
-            values.append(to_legacy(Annotation('detect',ann['category_id'],[[x,y],[x+w,y],[x+w,y+h],[x,y+h]]),size))
+            if ann.get('segmentation'):
+                for flat in ann['segmentation']:
+                    points = list(zip(flat[::2], flat[1::2]))
+                    values.append(to_legacy(Annotation('segment', ann['category_id'], points), size))
+            else:
+                values.append(to_legacy(Annotation('detect',ann['category_id'],[[x,y],[x+w,y],[x+w,y+h],[x,y+h]]),size))
         self.view.set_annotations(values,size.width,size.height)
         for ann in entry.get('discarded',[]):
-            x,y,w,h=ann['bbox'];item=QGraphicsRectItem(x,y,w,h)
+            x,y,w,h=ann['bbox']
+            if ann.get('segmentation'):
+                flat = ann['segmentation'][0]
+                item = QGraphicsPolygonItem(QPolygonF([QPointF(x,y) for x,y in zip(flat[::2],flat[1::2])]))
+            else:
+                item=QGraphicsRectItem(x,y,w,h)
             pen=QPen(Qt.red,2,Qt.DashLine);pen.setCosmetic(True);item.setPen(pen);item.setZValue(50)
             self.view.scene.addItem(item);self.red_items.append(item)
         descriptions=dict(object='Тайл без потерянных меток.',background='Подтверждённый фон; окончательный отбор фона — при генерации.',
                           excluded='Тайл будет исключён: есть объекты без меток.',unsafe='Внимание: защита отключена, есть объекты без меток.')
         state=entry['preview_status']
-        self.status.setText(descriptions[state]+f" BBox после порога: {len(values)}; отброшенных: {entry['dropped_fragments']}; "
+        self.status.setText(descriptions[state]+f" Объектов после порога: {len(values)}; отброшенных: {entry['dropped_fragments']}; "
                             f"невыбранных объектов: {entry['ignored_objects']}.")
         self.status.setStyleSheet('color: #b91c1c; font-weight: bold;' if state in ('excluded','unsafe') else 'color: #15803d;')
         self.title.setText(f"{Path(entry['source_file']).name} · область {entry['crop_bbox']} · {size.width} × {size.height} px")

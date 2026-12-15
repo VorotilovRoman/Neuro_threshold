@@ -1,4 +1,4 @@
-"""BBox SAHI preparation and matching YOLO inference preprocessing."""
+"""BBox/Segment SAHI dataset preparation and YOLO Detect inference preprocessing."""
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from pathlib import Path
@@ -94,15 +94,91 @@ def _preview_crops(crops, boxes, ignored, areas, ratio, protect, count, seed):
     return [crops[index] for index in chosen]
 
 
+def _segment_geometry(record, width, height):
+    """A source instance as exact continuous pixel-edge geometry."""
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    seg = record.get('segmentation')
+    if seg:
+        if not isinstance(seg, list):
+            raise ValueError('SAHI Segment: RLE/holes require explicit polygon conversion')
+        polygons = []
+        for flat in seg:
+            p = np.asarray(flat, dtype=np.float64)
+            if p.ndim != 1 or len(p) < 6 or len(p) % 2 or not np.isfinite(p).all():
+                raise ValueError('SAHI Segment: invalid polygon coordinates')
+            p = p.reshape(-1, 2)
+            if np.any(p < -1e-7) or np.any(p > [width + 1e-7, height + 1e-7]):
+                raise ValueError('SAHI Segment: polygon outside source image')
+            poly = Polygon(p)
+            if not poly.is_valid or poly.area <= 0:
+                raise ValueError('SAHI Segment: invalid polygon topology')
+            polygons.append(poly)
+        shape = unary_union(polygons)
+    else:
+        x, y, w, h = record['bbox']
+        if w <= 0 or h <= 0 or x < -1e-7 or y < -1e-7 or x+w > width+1e-7 or y+h > height+1e-7:
+            raise ValueError('SAHI Segment: invalid source BBox')
+        shape = box(x, y, x+w, y+h)
+    for component in ([shape] if shape.geom_type == 'Polygon' else shape.geoms):
+        if component.geom_type != 'Polygon' or component.interiors:
+            raise ValueError('SAHI Segment: holes cannot be represented in YOLO TXT')
+    return shape
+
+
+def _segment_parts(shape, crop):
+    from shapely.geometry import box
+    from shapely.affinity import translate
+    result = []
+    cut = shape.intersection(box(*crop))
+    def add(geom):
+        if geom.geom_type == 'Polygon' and geom.area > 1e-9:
+            if geom.interiors:
+                raise ValueError('SAHI Segment: clipping produced a hole')
+            result.append(translate(geom, xoff=-crop[0], yoff=-crop[1]))
+        elif hasattr(geom, 'geoms'):
+            for part in geom.geoms:
+                add(part)
+    add(cut)
+    return result
+
+
+def _segment_tile(shapes, records, ignored_shapes, crop, ratio):
+    kept, discarded = [], []
+    dropped, ignored_count = 0, 0
+    def record(poly, category):
+        x0, y0, x1, y1 = poly.bounds
+        return dict(category_id=category, bbox=[x0,y0,x1-x0,y1-y0],
+                    area=float(poly.area), segmentation=[np.asarray(poly.exterior.coords[:-1]).ravel().tolist()],
+                    annotation_kind='segment')
+    for geom, source in zip(shapes, records):
+        parts = _segment_parts(geom, crop)
+        if not parts:
+            continue
+        visible = sum(p.area for p in parts)
+        target = kept if visible / geom.area >= ratio - 1e-12 else discarded
+        dropped += int(target is discarded)
+        target.extend(record(poly, source['category_id']) for poly in parts)
+    for geom in ignored_shapes:
+        parts = _segment_parts(geom, crop)
+        if parts:
+            ignored_count += 1
+            discarded.extend(record(poly, None) for poly in parts)
+    return kept, discarded, dropped, ignored_count
+
+
 def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap=.2,
                   min_area_ratio=.3, *, cancel=None, progress=None,
-                  exclude_partial=True, channels=3, log=print, preview_limit=0, seed=42):
+                  exclude_partial=True, channels=3, log=print, preview_limit=0, seed=42, annotation_format="bbox"):
     """Slice labelled BBoxes using SAHI's grid and float64 intersections.
 
     A rejected object fragment is still visible in the pixels. By default drop
     the entire affected tile, including otherwise positive tiles, rather than
     publishing false background. Missing labels are never verified negatives.
     """
+    if annotation_format not in ("bbox", "segmentation"):
+        raise ValueError("Unknown SAHI annotation format")
+    segment_mode = annotation_format == "segmentation"
     if isinstance(slice_size, bool) or int(slice_size) != slice_size or slice_size < 1:
         raise ValueError('Размер тайла должен быть положительным целым числом')
     if not all(math.isfinite(v) and 0 <= v <= 1 for v in (overlap, min_area_ratio)) or overlap == 1:
@@ -131,7 +207,7 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
     for ann in source.get('annotations', []):
         if ann['image_id'] not in source_ids or ann['category_id'] not in category_ids:
             raise ValueError('SAHI: аннотация с неизвестным снимком или классом')
-        if ann.get('segmentation') or ann.get('keypoints') or ann.get('iscrowd', 0):
+        if (ann.get('segmentation') and not segment_mode) or ann.get('keypoints') or ann.get('iscrowd', 0):
             raise ValueError('SAHI для YOLO Detect принимает только BBox без segmentation/keypoints/crowd')
         bbox = np.asarray(ann.get('bbox', []), dtype=np.float64)
         if bbox.shape != (4,) or not np.isfinite(bbox).all() or np.any(bbox[2:] <= 0):
@@ -147,7 +223,7 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
                  converted_sources=[])
     used_sources = set()
     last_progress = 0.
-    log(f'Нарезка BBox: {slice_size}×{slice_size}, overlap={overlap:g}, min_area_ratio={min_area_ratio:g}')
+    log(f'Нарезка {annotation_format}: {slice_size}×{slice_size}, overlap={overlap:g}, min_area_ratio={min_area_ratio:g}')
     for index, meta in enumerate(images):
         checkpoint()
         if meta.get('annotation_status') == 'unlabelled':
@@ -185,6 +261,12 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
         areas = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
         if np.any(areas <= 0):
             raise ValueError(f'Вырожденный BBox после ограничения кадром: {path}')
+        if segment_mode:
+            shapes = [_segment_geometry(a, width, height) for a in source_anns]
+            ignored_records = meta.get('ignored_annotations')
+            if ignored_records is None:
+                ignored_records = [dict(bbox=b) for b in meta.get('ignored_bboxes', [])]
+            ignored_shapes = [_segment_geometry(a, width, height) for a in ignored_records]
         crops = slice_bboxes(height, width, int(slice_size), overlap)
         if preview_limit:
             count=math.ceil((preview_limit-len(result['images']))/(len(images)-index))
@@ -201,6 +283,9 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
                 boxes,ignored,areas,crop,min_area_ratio)
             dropped = int(np.count_nonzero(visible & ~retained))
             ignored_visible = int(np.count_nonzero(ignored_mask))
+            if segment_mode:
+                kept_segments, discarded_segments, dropped, ignored_visible = _segment_tile(
+                    shapes, source_anns, ignored_shapes, crop, min_area_ratio)
             stats['dropped_fragments'] += dropped
             if dropped and exclude_partial:
                 stats['excluded_partial_tiles'] += 1
@@ -233,9 +318,17 @@ def slice_dataset(coco_json_path, image_dir, output_dir, slice_size=640, overlap
                                 category_id=source_anns[i]['category_id']) for i in np.flatnonzero(visible & ~retained)]
                 discarded += [dict(bbox=[*(ignored_lower[i]-[x0,y0]).tolist(),*(ignored_upper[i]-ignored_lower[i]).tolist()],
                                    category_id=None) for i in np.flatnonzero(ignored_mask)]
+                if segment_mode:
+                    discarded = discarded_segments
+                has_object = bool(kept_segments) if segment_mode else bool(np.any(retained))
                 result['images'][-1].update(preview_status='excluded' if exclude_partial and (dropped or ignored_visible) else
-                    'unsafe' if dropped or ignored_visible else 'object' if np.any(retained) else 'background',
+                    'unsafe' if dropped or ignored_visible else 'object' if has_object else 'background',
                     discarded=discarded)
+            if segment_mode:
+                for record in kept_segments:
+                    result["annotations"].append(dict(record, id=len(result["annotations"])+1,
+                                                      image_id=tile_id, iscrowd=0))
+                continue
             for i in np.flatnonzero(retained):
                 start = lower[i] - [x0, y0]
                 span = upper[i] - lower[i]
@@ -270,7 +363,8 @@ def preview_dataset(pairs, class_names, input_format, parameters, *, cancel=lamb
     if len(pairs)>min(3,limit):
         import random
         pairs=random.Random(params.get('seed',42)).sample(pairs,min(3,limit))
-    job=CocoPairsJob(pairs,class_names,input_format,dict(bbox_only=True,
+    annotation_format = "segmentation" if params.get("ann_format") == "segmentation" else "bbox"
+    job=CocoPairsJob(pairs,class_names,input_format,dict(bbox_only=annotation_format == "bbox",
         include_empty=params.get('include_empty_annotations',False),
         unlabelled_as_background=params.get('unlabelled_as_background',False)))
     # The job reads only the selected source labels, not the entire dataset.
@@ -281,7 +375,8 @@ def preview_dataset(pairs, class_names, input_format, parameters, *, cancel=lamb
         if cancel():raise CancelledError('Предпросмотр отменён')
         result,_=slice_dataset(source['path'],'',resource.name,params['slice_size'],params['overlap'],
             params['min_area_ratio'],exclude_partial=params.get('exclude_partial',True),channels=params.get('channels',3),
-            preview_limit=limit,seed=params.get('seed',42),cancel=cancel,progress=progress)
+            preview_limit=limit,seed=params.get('seed',42),cancel=cancel,progress=progress,
+            annotation_format=annotation_format)
         if cancel():raise CancelledError('Предпросмотр отменён')
         return dict(coco=result,resource=resource,root=resource.name,parameters=params)
     except BaseException:
@@ -290,7 +385,7 @@ def preview_dataset(pairs, class_names, input_format, parameters, *, cancel=lamb
         source['resource'].cleanup()
 
 
-def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False):
+def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False, annotation_format="bbox"):
     """Refuse publication of a partially labelled or geometrically invalid set."""
     from utils_new.annotations import ImageSize
     from utils_new.annotations.geometry import bounds
@@ -308,7 +403,8 @@ def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False):
         if image_size_from_file(path) != (tile['width'], tile['height']):
             raise ValueError(f'Неверный размер тайла: {path}')
         label = Path(output_dir) / 'labels' / Path(*Path(tile['file_name']).parts[1:]).with_suffix('.txt')
-        values = read_yolo_labels(label, ImageSize(tile['width'], tile['height']), format_hint='detect', strict=True)
+        values = read_yolo_labels(label, ImageSize(tile['width'], tile['height']),
+                                  format_hint='segment' if annotation_format == 'segmentation' else 'detect', strict=True)
         if len(values) != len(annotations[tile['id']]):
             raise ValueError(f'Потеря аннотаций при экспорте тайла: {label}')
         if any(not 0 <= ann.class_id < class_count for ann in values):
@@ -319,6 +415,13 @@ def validate_yolo_tiles(coco, output_dir, class_count, *, cancel=lambda: False):
                     bounds(value.points_px), [x,y,x+w,y+h], rtol=0,
                     atol=2e-6*max(tile['width'],tile['height'])):
                 raise ValueError(f'Класс или геометрия TXT отличаются от COCO: {label}')
+            if annotation_format == 'segmentation':
+                from shapely.geometry import Polygon
+                actual = Polygon(value.points_px)
+                wanted = _segment_geometry(expected, tile['width'], tile['height'])
+                tolerance = 2e-6 * max(tile['width'], tile['height']) * max(1., wanted.length)
+                if not actual.is_valid or actual.symmetric_difference(wanted).area > tolerance:
+                    raise ValueError(f'Контур TXT отличается от COCO: {label}')
 
 
 def create_sahi_detection_model(model_path=None, *, model=None, prediction_options=None, cancel=lambda:False, **kwargs):
