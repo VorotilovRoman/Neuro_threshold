@@ -1290,9 +1290,13 @@ class Labeler(QMainWindow):
         if stamp is None:
             self.log('Исходный снимок недоступен.')
             return
+        cached = cache.get(index)
+        if cached is None:
+            return
+        expected_size = cached.get('source_size', (self.img_w, self.img_h))
         self._refinement_dialog_open = True
         try:
-            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self)
+            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self, expected_size=expected_size)
             try:
                 accepted = dialog.exec_() == QDialog.Accepted
                 replacements = dict(dialog.replacements) if accepted else {}
