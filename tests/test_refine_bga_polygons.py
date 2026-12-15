@@ -219,6 +219,7 @@ with TemporaryDirectory() as tmp:
     stamp = file_stat_signature(path)
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
+        assert d.smooth_contour.isChecked()
         d.start()
         timer = QTimer(d)
         timer.setInterval(20)
@@ -227,6 +228,7 @@ with TemporaryDirectory() as tmp:
                 timer.stop()
                 assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
                 assert d.apply_button.isEnabled()
+                assert d.rows[0]['smooth_contour'] is True
                 d.list.item(0).setCheckState(Qt.Unchecked)
                 assert not d.apply_button.isEnabled()
                 d.list.item(0).setCheckState(Qt.Checked)
@@ -317,6 +319,99 @@ with TemporaryDirectory() as tmp:
             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class SmoothContourTests(unittest.TestCase):
+    def test_local_spikes_removed_without_rounding_ellipse(self):
+        from utils_new.annotations.bga_refinement import smooth_radial_profile
+        angle = np.linspace(0, 2*np.pi, 120, endpoint=False)
+        ellipse = 1 / np.sqrt((np.cos(angle)/90)**2 + (np.sin(angle)/55)**2)
+        rough = ellipse + 2.5*np.sin(19*angle)
+        rough[15] += 4
+        rough[67] -= 4
+        smooth = smooth_radial_profile(rough, np.zeros(120, bool))
+        def curvature_noise(r):
+            return np.sqrt(np.mean((np.roll(r,1)-2*r+np.roll(r,-1))**2))
+        self.assertLess(curvature_noise(smooth), .35*curvature_noise(rough))
+        self.assertAlmostEqual(smooth.max()/smooth.min(), ellipse.max()/ellipse.min(), delta=.08)
+        self.assertLess(np.max(np.abs(smooth-rough)), 5.)
+
+    def test_frame_rays_are_not_image_measurements(self):
+        from utils_new.annotations.bga_refinement import smooth_radial_profile
+        frame = np.zeros(120, bool)
+        frame[30:70] = True
+        radii = np.full(120, 40.)
+        radii[frame] = 7.
+        smooth = smooth_radial_profile(radii, frame)
+        np.testing.assert_array_equal(smooth[frame], radii[frame])
+        np.testing.assert_allclose(smooth[~frame], 40., atol=1e-9)
+
+    def test_rounded_objects_with_both_polarities_and_oversized_prior(self):
+        for axes,angle,polarity in [((29,29),0,1),((39,18),32,1),((37,19),-25,-1),((45,14),17,1)]:
+            with self.subTest(axes=axes,angle=angle,polarity=polarity):
+                im,truth,old=example(axes,angle,polarity)
+                new,info,_=refine(im,old,smooth_contour=True)
+                self.assertEqual(info['status'],'refined',info)
+                self.assertTrue(info['smooth_contour'])
+                self.assertGreater(iou(new,truth),.90)
+                legacy,legacy_info,_=refine(im,old)
+                explicit,explicit_info,_=refine(im,old,smooth_contour=False)
+                np.testing.assert_array_equal(legacy,explicit)
+                self.assertEqual(legacy_info,explicit_info)
+        truth=np.zeros((300,360),np.uint8)
+        cv2.ellipse(truth,(180,150),(90,65),15,0,360,1,-1)
+        image=np.rint(cv2.GaussianBlur(36000-truth.astype(np.float32)*18000,(0,0),1.8)).astype(np.uint16)
+        a=np.linspace(0,2*np.pi,120,endpoint=False)
+        t=np.deg2rad(15)
+        base=np.column_stack([90*np.cos(a),65*np.sin(a)])@np.array([[np.cos(t),np.sin(t)],[-np.sin(t),np.cos(t)]])
+        old=(base*(1.23+.035*np.sin(19*a))[:,None]+[181,151]).astype(np.float32)
+        new,info,_=refine(image,old,smooth_contour=True)
+        self.assertEqual(info['status'],'refined',info)
+        self.assertLess(info['area_ratio'],1)
+        self.assertGreater(iou(new,truth.astype(bool)),.95)
+
+    def test_visible_arc_has_one_exact_straight_segment_per_frame_side(self):
+        from shapely.geometry import Polygon, box
+        for x0,y0,x1,y1 in [(85,0,180,160),(0,0,95,160),(0,78,180,160),(0,0,180,83),
+                             (80,74,180,160),(103,0,180,160)]:
+            with self.subTest(crop=(x0,y0,x1,y1)):
+                im,truth,old=example((39,25),22)
+                im=im[y0:y1,x0:x1];truth=truth[y0:y1,x0:x1]
+                h,w=im.shape
+                old=np.asarray(Polygon(old-[x0,y0]).intersection(box(0,0,w,h)).exterior.coords[:-1],np.float32)
+                new,info,_=refine(im,old,smooth_contour=True)
+                self.assertEqual(info['status'],'refined',info)
+                self.assertTrue(info['frame_clipped'])
+                self.assertTrue(Polygon(new).is_valid)
+                self.assertGreater(iou(new,truth),.90)
+                self.assertTrue(np.all(new>=0) and np.all(new<=[w,h]))
+                touched=0
+                for axis,edge in ((0,0),(0,w),(1,0),(1,h)):
+                    on_edge = new[:,axis] == edge
+                    if on_edge.any():
+                        self.assertEqual(np.count_nonzero(on_edge),2)
+                        self.assertTrue(np.any(on_edge & np.roll(on_edge,1)))
+                        touched += 1
+                self.assertGreaterEqual(touched,1)
+
+    def test_no_false_frame_closure_and_no_unsupported_smoothing(self):
+        im,truth,old=example()
+        new,info,_=refine(im[:,57:],old-[57,0],smooth_contour=True)
+        self.assertEqual(info['status'],'refined',info)
+        self.assertFalse(info['frame_clipped'])
+        self.assertGreater(new[:,0].min(),0)
+        self.assertGreater(iou(new,truth[:,57:]),.90)
+        for case in ('opaque','flat'):
+            im,_,old=example((35,22),20,1,case)
+            new,info,_=refine(im,old,smooth_contour=True)
+            self.assertIsNone(new)
+            self.assertEqual(info['status'],'review')
+
+    def test_reject_fragmented_contact_instead_of_inventing_frame_bridge(self):
+        from utils_new.annotations.bga_refinement import clip_visible_contour
+        shape=np.array([[10,-4],[25,-4],[30,8],[35,-4],[50,-4],
+                        [50,30],[10,30]],dtype=np.float32)
+        self.assertIsNone(clip_visible_contour(shape,(0,0,60,40)))
 
 
 if __name__=='__main__':
