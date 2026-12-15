@@ -117,7 +117,19 @@ def clip_visible_contour(contour, frame_bounds):
         return None
     result = np.asarray(geometry.exterior.coords[:-1], dtype=np.float32)
     result = np.clip(result, frame_bounds[:2], frame_bounds[2:]).astype(np.float32)
-    return result if len(result) >= 3 and Polygon(result).is_valid else None
+    if len(result) < 3 or not Polygon(result).is_valid:
+        return None
+    # A rounded object may meet each image side in one connected interval.
+    # Do not invent bridges across multiple disjoint contacts or leave a
+    # jagged frame closure. Ambiguous proposals remain for manual review.
+    for axis, edge in ((0, frame_bounds[0]), (0, frame_bounds[2]),
+                       (1, frame_bounds[1]), (1, frame_bounds[3])):
+        on_edge = result[:, axis] == edge
+        if np.count_nonzero(on_edge) > 2:
+            return None
+        if np.count_nonzero(on_edge) == 2 and not np.any(on_edge & np.roll(on_edge, 1)):
+            return None
+    return result
 
 
 def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=.50, smooth_contour=False):
@@ -236,8 +248,12 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
                     valid_sample = ((sx >= 2) & (sy >= 2) &
                                     (sx <= raw.shape[1]-3) & (sy <= raw.shape[0]-3) &
                                     (adjusted < frame))
-                    if not valid_sample[visible].all():
-                        continue
+                    # Near the frame, a measured boundary point may not
+                    # have room for a full smoothing step. Keep that valid
+                    # measurement rather than falsely closing the ray or
+                    # rejecting the entire visible arc.
+                    adjusted[visible & ~valid_sample] = rr[visible & ~valid_sample]
+                    sx, sy = cx+dx*adjusted, cy+dy*adjusted
                     distances = step[:, 0]
                     measured = polarity*(sample(sm, (sx+dx*distances)[:,None],
                         (sy+dy*distances)[:,None]) - sample(sm, (sx-dx*distances)[:,None],
@@ -286,7 +302,9 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     q, contour, mask, support, iou, ratio, run, gain, frame_count = candidates[0]
     info.update(support=round(support, 4), iou=round(float(iou), 4), area_ratio=round(ratio, 4),
                 contrast_gain=round(gain, 5), frame_clipped=bool(frame_count),
-                smooth_contour=bool(smooth_contour), visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
+                visible_rays=len(angles)-frame_count, unsupported_arc_deg=round(min(run, len(angles))*360/len(angles), 1))
+    if smooth_contour:
+        info['smooth_contour'] = True
     # Preserve the best suggestion for manual review, even when not committed.
     info['candidate_px'] = (contour+offset+.5).tolist()
     if support < min_support or run > 30:
