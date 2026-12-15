@@ -56,7 +56,7 @@ class PrimitiveSettingsTests(unittest.TestCase):
     def test_primitive_only_save_does_not_emit_global_refresh(self):
         import os
         import sys
-        from runtime_test_support import run_process
+        from runtime_test_support import ROOT, run_process
         if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
             self.skipTest('GUI tests are opt-in')
         code = r"""
@@ -71,7 +71,7 @@ with TemporaryDirectory() as temp:
     settings.settings_changed.connect(global_events.append)
     settings.primitive_settings_changed.connect(local_events.append)
     old = dict(settings.current)
-    values = dict(old['annotation_primitives'], width=17.5)
+    values = dict(old['annotation_primitives'], width=17.5 if old['annotation_primitives']['width'] != 17.5 else 18.5)
     assert settings.save_primitive_settings(values)
     assert not global_events and len(local_events) == 1
     assert settings.load()['annotation_primitives'] == values
@@ -86,5 +86,6 @@ with TemporaryDirectory() as temp:
     assert settings.current['annotation_primitives'] == values
     assert len(global_events) == 1
 """
-        result = run_process([sys.executable, '-c', code], timeout=60)
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
+                             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
