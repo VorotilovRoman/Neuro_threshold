@@ -292,3 +292,17 @@ CUDA-устройств, SAHI выбирает устройство после �
 ```powershell
 .\.venv\Scripts\python.exe tests\run_tests.py full --target test_sahi_workflow.SahiWorkflowGUI.test_deep_backend_demo_worker_and_annotation_inference_use_native_merged_boxes --target test_segformer.SegFormerGUI.test_native_process_from_form_then_load_and_segment_in_application
 ```
+
+## Уточнение полигонов БГА в редакторе
+
+```powershell
+python tests/run_tests.py common --target test_refine_bga_polygons --target test_primitive_drawing_ui --target test_auto_label_integration
+```
+
+Модуль test_refine_bga_polygons включен в quick/common/full. Проверки CLI,
+синтетических контуров, общей защиты от совместного перекрытия, неизменности
+смешанных аннотаций и отмены работают без моделей. Две opt-in GUI-проверки
+покрывают окно предпросмотра, отметку предложений, отмену, применение в память
+редактора, dirty state и защиту от устаревших результатов.
+Новый пакет ожидает запуска Windows; прошлые 42/42 относятся к master до
+интеграции инструмента в редактор.
