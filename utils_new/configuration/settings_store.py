@@ -94,7 +94,16 @@ def normalize_settings(data, defaults):
 
 
 def load_settings(path, defaults):
-    return normalize_settings(read_json_object(path), defaults)
+    data = read_json_object(path)
+    # A damaged optional tool section must not invalidate unrelated settings.
+    # Keep save_settings strict: recovery is only for reading existing files.
+    if isinstance(data, dict) and 'annotation_primitives' in defaults and 'annotation_primitives' in data:
+        try:
+            validate_primitive_settings(data['annotation_primitives'])
+        except (ValueError, TypeError, OverflowError) as exc:
+            print(f'Invalid annotation_primitives settings; using tool defaults: {exc}')
+            data = {**data, 'annotation_primitives': deepcopy(defaults['annotation_primitives'])}
+    return normalize_settings(data, defaults)
 
 
 def save_settings(path, data, defaults):
