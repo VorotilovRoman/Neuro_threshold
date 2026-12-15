@@ -561,8 +561,49 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
         if self._image_scene_rect != bounds:
             self._image_scene_rect = bounds
             self.setSceneRect(bounds)
-        # Repainting the same frame must not discard the temporary scroll
-        # margins needed for cursor-anchored zoom.
+        # Repainting the same frame must not discard the scroll margins
+        # or change the current camera position.
+
+    def _update_pan_bounds(self, center=None):
+        """Allow every image edge/corner to reach the viewport center.
+
+        Keep the image rectangle in pixel coordinates; only the view's
+        scrollable rectangle is padded in scene units at the current zoom.
+        The extra two screen pixels compensate for integer scrollbars.
+        """
+        bounds = self._image_scene_rect
+        if bounds is None or self.pixmap_item.pixmap().isNull():
+            return
+        inverse, invertible = self.viewportTransform().inverted()
+        if not invertible:
+            return
+        viewport = self.viewport()
+        width, height = viewport.width(), viewport.height()
+        if width <= 0 or height <= 0:
+            return
+        visible = inverse.mapRect(QRectF(0, 0, width, height))
+        if center is None:
+            center = visible.center()
+        pad_x = visible.width() * (.5 + 2.0 / width)
+        pad_y = visible.height() * (.5 + 2.0 / height)
+        target = QRectF(visible)
+        target.moveCenter(center)
+        scroll_bounds = bounds.adjusted(-pad_x, -pad_y, pad_x, pad_y)
+        # A wheel event may be over the empty margin. Preserve that anchor
+        # too, without accumulating margins from previous zoom operations.
+        extra_x = 2.0 * visible.width() / width
+        extra_y = 2.0 * visible.height() / height
+        scroll_bounds = scroll_bounds.united(
+            target.adjusted(-extra_x, -extra_y, extra_x, extra_y))
+        self.setSceneRect(scroll_bounds)
+        self.centerOn(center)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Qt may resize the viewport while changing the window or splitter.
+        # Recompute the padding in scene units, preserving its current center.
+        if getattr(self, '_image_scene_rect', None) is not None:
+            self._update_pan_bounds()
 
     def set_pixmap(self, pixmap, preserve_view=True):
         if pixmap is None or pixmap.isNull():
@@ -597,7 +638,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
             if self._image_scene_rect is not None:
                 self.setSceneRect(self._image_scene_rect)
             self.fitInView(self.pixmap_item, Qt.KeepAspectRatio)
-            self.centerOn(self.pixmap_item.sceneBoundingRect().center())
+            self._update_pan_bounds(self.pixmap_item.sceneBoundingRect().center())
         finally:
             self.setTransformationAnchor(old_anchor)
         self.viewport().update()
@@ -1073,18 +1114,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
                 viewport = self.viewport()
                 target = inverse.mapRect(QRectF(0, 0, viewport.width(), viewport.height()))
                 target.translate(anchor - inverse.map(pos))
-                # Qt otherwise centers axes smaller than the viewport and
-                # clamps scrollbars at image edges. Extend only the VIEW's
-                # scroll rectangle enough to allow the requested camera.
-                # The pixmap and annotation coordinate system stay unchanged.
-                image_bounds = self._image_scene_rect
-                if image_bounds is None:
-                    image_bounds = self.pixmap_item.sceneBoundingRect()
-                pad_x = 2.0 * target.width() / max(1, viewport.width())
-                pad_y = 2.0 * target.height() / max(1, viewport.height())
-                self.setSceneRect(image_bounds.united(
-                    target.adjusted(-pad_x, -pad_y, pad_x, pad_y)))
-                self.centerOn(target.center())
+                self._update_pan_bounds(target.center())
         finally:
             self.setTransformationAnchor(old_anchor)
         self.viewport().update()
