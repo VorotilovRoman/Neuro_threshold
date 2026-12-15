@@ -8,7 +8,9 @@ from shapely.geometry import LineString, Polygon
 from .geometry import GeometryError, clip_annotation
 from .model import Annotation, ImageSize
 
-TOOLS = ("circle", "ellipse", "triangle", "regular_polygon", "line", "polyline")
+TOOLS = ("circle", "ellipse", "triangle", "regular_polygon", "line", "polyline", "freehand_line")
+FREEHAND_MAX_POINTS = 16384
+FREEHAND_MAX_VERTICES = 16384
 
 
 def _points(points, minimum):
@@ -116,11 +118,14 @@ def primitive_to_annotations(tool, points, size: ImageSize, *, class_id=0,
 
     Circle/regular polygon: centre and radius point. Ellipse: bounding corners.
     Triangle/polyline: clicked vertices. Line: two endpoints.
+    Freehand line: sampled open mouse trajectory, with the same width/cap/join.
     """
     if tool not in TOOLS:
         raise ValueError("Unknown primitive tool")
     p = _points(points, 3 if tool == "triangle" else 2)
-    if tool not in ("triangle", "polyline") and len(p) != 2:
+    if tool == "freehand_line" and len(p) > FREEHAND_MAX_POINTS:
+        raise GeometryError("Freehand stroke exceeds point budget; use shorter strokes")
+    if tool not in ("triangle", "polyline", "freehand_line") and len(p) != 2:
         raise ValueError("Expected exactly two control points")
     delta = p[-1] - p[0]
     if tool == "circle":
@@ -133,7 +138,8 @@ def primitive_to_annotations(tool, points, size: ImageSize, *, class_id=0,
         vertices = regular_polygon(p[0], np.linalg.norm(delta), sides,
                                    angle=math.atan2(delta[1], delta[0]))
     else:
-        vertices = polyline_to_polygon(p, width, cap=cap, join=join, error=error)
+        vertices = polyline_to_polygon(p, width, cap=cap, join=join, error=error,
+                                       max_vertices=FREEHAND_MAX_VERTICES if tool == "freehand_line" else 1024)
     annotation = Annotation("segment", class_id, vertices)
     # Avoid silently dropping a small disconnected fragment when the rest
     # of the figure is large. Apply the minimum to the total visible area.

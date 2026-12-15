@@ -220,3 +220,29 @@ class PrimitiveTests(unittest.TestCase):
         b = from_legacy(decode_yolo_row(text, size), size)
         self.assertTrue(Polygon(b.points_px).is_valid)
         np.testing.assert_allclose(b.points_px, a.points_px, rtol=0, atol=1e-6)
+
+
+    def test_freehand_line_follows_open_trajectory(self):
+        from shapely.geometry import Point, Polygon
+        size = ImageSize(120, 100)
+        points = [(20, 20), (20, 70), (80, 70)]
+        a, = primitive_to_annotations('freehand_line', points, size, width=6, cap='flat')
+        b, = primitive_to_annotations('polyline', points, size, width=6, cap='flat')
+        poly = Polygon(a.points_px)
+        self.assertTrue(poly.is_valid)
+        self.assertTrue(poly.contains(Point(20, 45)))
+        self.assertTrue(poly.contains(Point(50, 70)))
+        self.assertFalse(poly.covers(Point(50, 45)))
+        self.assertLess(poly.symmetric_difference(Polygon(b.points_px)).area, 1e-9)
+        self.assertEqual(a.kind, 'segment')
+
+    def test_freehand_line_clips_and_rejects_holes(self):
+        from shapely.geometry import Polygon
+        size = ImageSize(100, 100)
+        a, = primitive_to_annotations('freehand_line', [(10, 10), (30, 10), (120, 40)],
+                                      size, width=5)
+        self.assertTrue(Polygon(a.points_px).is_valid)
+        self.assertTrue((a.points_px >= 0).all())
+        self.assertTrue((a.points_px <= [100, 100]).all())
+        with self.assertRaises(GeometryError):
+            primitive_to_annotations('freehand_line', [(20,20),(70,20),(70,70),(20,70),(20,20)], size)

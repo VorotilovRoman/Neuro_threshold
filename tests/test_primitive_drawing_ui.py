@@ -83,6 +83,29 @@ view.set_primitive_source_size(800, 400)
 assert not view._primitive_points
 QTest.keyClick(view, Qt.Key_Escape)
 assert view.current_tool is None
+
+from PyQt5.QtCore import QEvent
+from PyQt5.QtGui import QMouseEvent
+from shapely.geometry import Polygon, Point
+view.set_primitive_source_size(1000, 500)
+view.set_drawing_tool("freehand_line")
+view.set_primitive_options(width=12, cap="flat", join="round")
+QTest.mousePress(target, Qt.LeftButton, Qt.NoModifier, pos(20, 15))
+for x, y in ((20, 25), (20, 35), (40, 35), (60, 35)):
+    event = QMouseEvent(QEvent.MouseMove, QPointF(pos(x, y)), Qt.NoButton,
+                        Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(target, event)
+    app.processEvents()
+QTest.mouseRelease(target, Qt.LeftButton, Qt.NoModifier, pos(70, 35))
+assert len(out) == 9, out
+p = np.asarray(out[-1]).reshape(-1, 2) * [1000, 500]
+shape = Polygon(p)
+assert shape.is_valid and shape.covers(Point(200,250))
+assert shape.covers(Point(500,350)) and not shape.covers(Point(450,250))
+assert not view._primitive_points
+QTest.mousePress(target, Qt.LeftButton, Qt.NoModifier, pos(20, 15))
+view.set_drawing_tool("circle")
+assert not view._primitive_points and len(out) == 9
 view.close()
 '''
         result = run_process([sys.executable, "-c", code], cwd=ROOT,

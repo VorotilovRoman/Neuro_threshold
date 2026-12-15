@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import math
 import numpy as np
-from PyQt5.QtCore import QPointF, Qt
-from PyQt5.QtGui import QColor, QPolygonF
+from PyQt5.QtCore import QPointF, QRectF, Qt
+from PyQt5.QtGui import QColor, QPainterPath, QPen, QPolygonF
 
 from utils_new.annotations.model import ImageSize
-from utils_new.annotations.primitives import TOOLS, primitive_to_annotations
+from utils_new.annotations.primitives import FREEHAND_MAX_POINTS, TOOLS, primitive_to_annotations
 
 
 class PrimitiveDrawingMixin:
@@ -116,16 +116,35 @@ class PrimitiveDrawingMixin:
         else:
             self.cursor_scene_pos = None
         if self._primitive_points:
+            if self.current_tool == "freehand_line":
+                if not self._append_freehand_point(point):
+                    return
             self._primitive_cursor = point
         self.viewport().update()
+
+    def _append_freehand_point(self, point, *, final=False):
+        if point == self._primitive_points[-1]:
+            return True
+        if not final and math.dist(point, self._primitive_points[-1]) < min(0.5, self._primitive_options["error"]):
+            return True
+        if len(self._primitive_points) >= FREEHAND_MAX_POINTS:
+            if self.on_log_callback:
+                self.on_log_callback("Слишком длинная свободная линия; рисуйте более короткими штрихами.")
+            self.cancel_primitive()
+            return False
+        self._primitive_points.append(point)
+        return True
 
     def _primitive_release(self, event):
         if self._primitive_points and self.current_tool not in ("triangle", "polyline"):
             p = self._primitive_point(event, constrain=True)
-            if p is not None:
-                self._primitive_finish([self._primitive_points[0], p])
-            else:
+            if p is None:
                 self.cancel_primitive()
+            elif self.current_tool == "freehand_line":
+                if self._append_freehand_point(p, final=True):
+                    self._primitive_finish(self._primitive_points)
+            else:
+                self._primitive_finish([self._primitive_points[0], p])
 
     def _primitive_double_click(self, event):
         # Qt delivers the double-click event instead of the second press.
@@ -192,6 +211,9 @@ class PrimitiveDrawingMixin:
         if self._primitive_cursor is not None and self._primitive_cursor != points[-1]:
             points.append(self._primitive_cursor)
         scale = np.array([self.img_width / size.width, self.img_height / size.height])
+        if self.current_tool == "freehand_line":
+            self._paint_freehand_preview(painter, points, size, scale)
+            return
         # Repaints from other overlays must not repeatedly invoke GEOS.
         key = (self.current_tool, tuple(points), size, tuple(sorted(self._primitive_options.items())))
         if key != self._primitive_preview_key:
@@ -215,6 +237,31 @@ class PrimitiveDrawingMixin:
                 pen.setStyle(Qt.DashLine)
                 painter.setPen(pen)
             self._paint_primitive_geometry(painter, annotations, points, scale)
+        finally:
+            painter.restore()
+
+    def _paint_freehand_preview(self, painter, points, size, scale):
+        # Native vector stroke for responsive preview; GEOS validates on release.
+        painter.save()
+        try:
+            painter.scale(float(scale[0]), float(scale[1]))
+            painter.setClipRect(QRectF(0, 0, size.width, size.height), Qt.IntersectClip)
+            color = QColor(painter.pen().color())
+            color.setAlpha(180)
+            cap = {"round": Qt.RoundCap, "flat": Qt.FlatCap, "square": Qt.SquareCap}
+            join = {"round": Qt.RoundJoin, "mitre": Qt.SvgMiterJoin, "bevel": Qt.BevelJoin}
+            pen = QPen(color)
+            pen.setWidthF(self._primitive_options["width"])
+            pen.setCosmetic(False)
+            pen.setCapStyle(cap[self._primitive_options["cap"]])
+            pen.setJoinStyle(join[self._primitive_options["join"]])
+            pen.setMiterLimit(2.5)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            path = QPainterPath(QPointF(*points[0]))
+            for point in points[1:]:
+                path.lineTo(QPointF(*point))
+            painter.drawPath(path)
         finally:
             painter.restore()
 

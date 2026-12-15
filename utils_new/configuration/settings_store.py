@@ -17,7 +17,7 @@ def validate_primitive_settings(values):
     if not isinstance(values, dict):
         raise ValueError('Invalid annotation_primitives settings')
     result = {**PRIMITIVE_DEFAULTS, **values}
-    if result['tool'] not in ('circle', 'ellipse', 'triangle', 'regular_polygon', 'line', 'polyline'):
+    if result['tool'] not in ('circle', 'ellipse', 'triangle', 'regular_polygon', 'line', 'polyline', 'freehand_line'):
         raise ValueError('Invalid primitive tool')
     if type(result['sides']) is not int or not 3 <= result['sides'] <= 128:
         raise ValueError('Invalid polygon sides')

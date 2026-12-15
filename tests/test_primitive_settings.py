@@ -18,7 +18,7 @@ class PrimitiveSettingsTests(unittest.TestCase):
         self.assertEqual(normalize_settings(old, defaults)['annotation_primitives'], PRIMITIVE_DEFAULTS)
         with TemporaryDirectory() as temp:
             path = Path(temp) / 'settings.json'
-            values = dict(tool='polyline', width=12.5, cap='flat', sides=7,
+            values = dict(tool='freehand_line', width=12.5, cap='flat', sides=7,
                           join='bevel', error=.1)
             save_settings(path, {**old, 'annotation_primitives': values}, defaults)
             self.assertEqual(load_settings(path, defaults)['annotation_primitives'], values)
