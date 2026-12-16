@@ -23,10 +23,11 @@ class OperationProgress(QObject):
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._refresh)
 
-    def begin(self, label, cancel=None, *, bar=None, worker=None, priority=10):
+    def begin(self, label, cancel=None, *, bar=None, worker=None, priority=10, force=None):
         token = next(self._serial)
         self.operations[token] = dict(label=str(label), cancel=cancel, bar=bar,
-            worker=worker, priority=priority, done=0, total=0, detail='', stopping=False)
+            worker=worker, priority=priority, done=0, total=0, detail='', stopping=False,
+            force=force, forcing=False, force_requested=False)
         current = self.operations.get(self.current)
         if current is None or priority >= current['priority']:
             self.current = token
@@ -60,7 +61,8 @@ class OperationProgress(QObject):
     def stop(self):
         token = self.current
         state = self.operations.get(token)
-        if state is None or state['stopping'] or state['cancel'] is None:
+        if (state is None or state['stopping'] or state['forcing']
+                or state['force_requested'] or state['cancel'] is None):
             return
         state['stopping'] = True
         self.changed.emit()
@@ -70,6 +72,32 @@ class OperationProgress(QObject):
             # A failed stop must remain retryable, rather than hiding running work.
             if token in self.operations:
                 state.update(stopping=False, detail='Не удалось остановить: ' + str(error))
+                self.changed.emit()
+
+    def force_stop(self):
+        """Explicit escalation for the selected operation only.
+
+        The domain callback owns confirmation and returns True only when
+        termination was requested. A declined confirmation remains retryable.
+        Keep the original token even if a nested Qt dialog changes selection.
+        """
+        token = self.current
+        state = self.operations.get(token)
+        if (state is None or state['force'] is None or state['forcing']
+                or state['force_requested']):
+            return
+        state['forcing'] = True
+        self.changed.emit()
+        try:
+            requested = state['force']() is True
+            if self.operations.get(token) is state and requested:
+                state.update(stopping=True, force_requested=True)
+        except Exception as error:
+            if self.operations.get(token) is state:
+                state['detail'] = 'Не удалось принудительно остановить: ' + str(error)
+        finally:
+            if self.operations.get(token) is state:
+                state['forcing'] = False
                 self.changed.emit()
 
     def _refresh(self):
@@ -117,9 +145,16 @@ class OperationProgressView(QWidget):
         self.stop_button.setObjectName('stopActiveOperation')
         self.stop_button.setStyleSheet('QPushButton { color: #b91c1c; border: 1px solid #b91c1c; border-radius: 3px; padding: 3px 6px; } QPushButton:disabled { color: palette(mid); border-color: palette(mid); }')
         self.stop_button.clicked.connect(lambda: self.hub.stop())
+        self.force_button = QPushButton('Принудительно остановить', self)
+        self.force_button.setObjectName('forceStopActiveOperation')
+        self.force_button.setStyleSheet(self.stop_button.styleSheet())
+        self.force_button.setToolTip('Немедленно завершить выбранный процесс после подтверждения. Незавершённое сохранение может быть потеряно.')
+        self.force_button.clicked.connect(lambda: self.hub.force_stop())
+        self.force_button.hide()
         layout.addWidget(self.bar, 1)
         layout.addWidget(self.chooser)
         layout.addWidget(self.stop_button)
+        layout.addWidget(self.force_button)
         self.hub = None
         self.hide()
 
@@ -142,14 +177,20 @@ class OperationProgressView(QWidget):
         if total:
             self.bar.setValue(min(1000, round(1000 * done / total)))
         text = state['label'] + (f' · {min(100, round(100 * done / total))}%' if total else '…')
-        if state['stopping']:
+        if state['force_requested']:
+            text = 'Принудительная остановка: ' + state['label']
+        elif state['stopping']:
             text = 'Остановка: ' + state['label']
         self.caption.setText(self.caption.fontMetrics().elidedText(text, Qt.ElideMiddle, max(20, self.bar.width() - 8)))
         self.caption.setGeometry(self.bar.rect())
         detail = state['detail'].replace('%p%', f'{min(100, round(100 * done / total))}%' if total else '…')
         self.setToolTip(text + (f'\n{done}/{total}' if total else '\nВыполняется — точный процент неизвестен.') + ('\n' + detail if detail else ''))
-        self.stop_button.setEnabled(state['cancel'] is not None and not state['stopping'])
+        self.stop_button.setEnabled(state['cancel'] is not None and not state['stopping']
+                                    and not state['forcing'] and not state['force_requested'])
         self.stop_button.setText('Остановка…' if state['stopping'] else 'Остановить')
+        self.force_button.setVisible(state['force'] is not None)
+        self.force_button.setEnabled(state['force'] is not None and not state['forcing']
+                                     and not state['force_requested'])
         self.chooser.setText(f'{len(self.hub.operations)} ▾')
         self.chooser.setVisible(len(self.hub.operations) > 1)
         toolbar = self.parentWidget()
@@ -208,7 +249,7 @@ class _WorkerBinding(QObject):
             self.finished()
 
 
-def track_task(owner, worker, label, *, bar=None, cancel=None, progress=None, priority=10):
+def track_task(owner, worker, label, *, bar=None, cancel=None, progress=None, priority=10, force=None):
     """Attach before start, after domain result handlers, without replacing them."""
     try:
         hub = progress_hub(owner)
@@ -217,7 +258,7 @@ def track_task(owner, worker, label, *, bar=None, cancel=None, progress=None, pr
     if bar is not None:
         conceal_source(bar, owner)
     callback = cancel or getattr(worker, 'cancel', None) or getattr(worker, 'request_stop', None)
-    token = hub.begin(label, callback, bar=bar, worker=worker, priority=priority)
+    token = hub.begin(label, callback, bar=bar, worker=worker, priority=priority, force=force)
     binding = _WorkerBinding(hub, worker, token)
     signal = progress if progress is not None else getattr(worker, 'progress', None)
     if signal is not None and bar is None:
