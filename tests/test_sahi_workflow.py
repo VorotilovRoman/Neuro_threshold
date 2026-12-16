@@ -156,6 +156,172 @@ class SlicedApplication(unittest.TestCase):
             predict_yolo(model,self.image(),sahi=self.options())
 
 
+class SlicedSegmentGeometry(unittest.TestCase):
+    def options(self, **kwargs):
+        from utils_new.dataset.sahi import validate_sahi_options
+        return validate_sahi_options(dict(slice_width=60,slice_height=40,
+            overlap_width_ratio=.25,overlap_height_ratio=.25,**kwargs))
+
+    def test_rectangular_grid_matches_reference_and_covers_edges(self):
+        from utils_new.dataset.sahi_segments import tile_windows
+        options=self.options()
+        tiles=tile_windows(83,129,options)
+        cover=np.zeros((83,129),bool)
+        for x0,y0,x1,y1 in tiles:
+            self.assertLessEqual(x1-x0,60)
+            self.assertLessEqual(y1-y0,40)
+            cover[y0:y1,x0:x1]=True
+        self.assertTrue(cover.all())
+        self.assertEqual(len(tiles),len(set(tiles)))
+        if find_spec('sahi'):
+            from sahi.slicing import get_slice_bboxes
+            self.assertEqual(tiles,[tuple(t) for t in get_slice_bboxes(83,129,
+                slice_height=40,slice_width=60,overlap_height_ratio=.25,overlap_width_ratio=.25)])
+        self.assertEqual(tile_windows(15,20,options),[(0,0,20,15)])
+
+    def test_matching_uses_polygon_not_box_and_respects_classes(self):
+        from shapely.geometry import Polygon,box
+        from utils_new.dataset.sahi_segments import PolygonPrediction,merge_polygons
+        a=Polygon([(10,10),(40,10),(10,40)])
+        b=Polygon([(40,40),(40,20),(20,40)])
+        first=PolygonPrediction(a,0,.8,(0,0,60,60),False)
+        second=PolygonPrediction(b,0,.9,(5,5,65,65),False)
+        result=merge_polygons([first,second],self.options(postprocess_match_threshold=.1))
+        self.assertEqual(len(result),2)
+        duplicate=PolygonPrediction(a,1,.99,(5,5,65,65),False)
+        self.assertEqual(len(merge_polygons([first,duplicate],self.options())),2)
+        self.assertEqual(len(merge_polygons([first,duplicate],self.options(postprocess_class_agnostic=True))),1)
+        touching=PolygonPrediction(box(40,10,55,40),0,.9,(5,5,65,65),False)
+        self.assertEqual(len(merge_polygons([first,touching],self.options(postprocess_match_threshold=0.))),2)
+
+    def test_full_tile_preferred_and_partial_seam_union(self):
+        from shapely.geometry import box
+        from utils_new.dataset.sahi_segments import PolygonPrediction,merge_polygons
+        a=PolygonPrediction(box(20,10,60,30),0,.95,(0,0,60,40),True)
+        b=PolygonPrediction(box(45,10,85,30),0,.85,(45,0,105,40),True)
+        for method in ('GREEDYNMM','NMM'):
+            result=merge_polygons([a,b],self.options(postprocess_type=method))
+            self.assertEqual(len(result),1)
+            self.assertEqual(result[0].geometry.bounds,(20.,10.,85.,30.))
+        full=PolygonPrediction(box(20,10,85,30),0,.5,(0,0,105,40),False)
+        result=merge_polygons([a,b,full],self.options())
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0],full)
+        result=merge_polygons([a,b],self.options(postprocess_type='NMS'))
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0],a)
+
+    def test_native_tile_coordinates_and_real_frame_are_distinct(self):
+        from utils_new.dataset.sahi_segments import tile_predictions
+        result=SimpleNamespace(boxes=SimpleNamespace())  # use list-like native stub below
+        class BoxesStub:
+            cls=np.array([7,8])
+            conf=np.array([.8,.9])
+            def __len__(self):return 2
+        result.boxes=BoxesStub()
+        result.masks=SimpleNamespace(xy=[np.array([[0,0],[20,0],[20,20],[0,20]]),
+                                        np.array([[30,10],[40,10],[40,30],[30,30]])])
+        rows=tile_predictions(result,(60,0,100,40),(40,100))
+        self.assertEqual([r.class_id for r in rows],[7,8])
+        self.assertEqual(rows[0].geometry.bounds,(60.,0.,80.,20.))
+        self.assertTrue(rows[0].clipped)
+        self.assertEqual(rows[1].geometry.bounds,(90.,10.,100.,30.))
+        self.assertFalse(rows[1].clipped)
+        result.masks=None
+        with self.assertRaisesRegex(ValueError,'без полигонов'):
+            tile_predictions(result,(60,0,100,40),(40,100))
+
+    def test_same_crop_instances_are_never_collapsed_by_bridge(self):
+        from shapely.geometry import box
+        from utils_new.dataset.sahi_segments import PolygonPrediction,merge_polygons
+        a=PolygonPrediction(box(10,5,30,25),0,.95,(0,0,60,40),False)
+        b=PolygonPrediction(box(35,5,55,25),0,.90,(0,0,60,40),False)
+        bridge=PolygonPrediction(box(10,5,55,25),0,.8,(5,0,65,40),False)
+        result=merge_polygons([a,b,bridge],self.options(postprocess_type='NMM'))
+        self.assertEqual(len(result),2)
+        self.assertEqual({p.geometry.bounds for p in result},{a.geometry.bounds,b.geometry.bounds})
+
+    def test_cancel_during_merge(self):
+        from shapely.geometry import box
+        from utils_new.dataset.sahi_segments import PolygonPrediction,merge_polygons
+        item=PolygonPrediction(box(0,0,10,10),0,.9,(0,0,60,40),False)
+        with self.assertRaises(CancelledError):
+            merge_polygons([item],self.options(),lambda:True)
+
+
+class PolygonModel:
+    """Fake model returning YOLO-style local masks.xy, with real native boxes."""
+    task='segment'
+    names={0:'ball',1:'other'}
+    def __init__(self,stop=None,channels=3):
+        self.calls=[]
+        self.model=SimpleNamespace(yaml={'channels':channels})
+        self.stop=stop
+    def __call__(self,images,**kwargs):
+        from ultralytics.engine.results import Results
+        import torch
+        self.calls.append((len(images),kwargs,tuple(im.shape for im in images)))
+        output=[]
+        for im in images:
+            channel=im if im.ndim==2 else im[...,0]
+            ys,xs=np.where(channel>200)
+            rows=[];polygons=[]
+            if len(xs) and xs.max()>xs.min() and ys.max()>ys.min():
+                x0,y0,x1,y1=xs.min(),ys.min(),xs.max(),ys.max()
+                polygons.append(np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]],np.float32))
+                rows.append([x0,y0,x1,y1,.8,0])
+            result=Results(orig_img=im,path='fake.png',names=self.names,
+                boxes=torch.tensor(rows,dtype=torch.float32).reshape(-1,6))
+            result.masks=SimpleNamespace(xy=polygons)
+            output.append(result)
+        if self.stop:self.stop.set()
+        return output
+
+
+class SlicedSegmentIntegration(unittest.TestCase):
+    def test_polygon_inference_batch_coordinates_scores_and_optional_standard(self):
+        from ui.yolo_labeler import decode_results
+        image=np.zeros((80,120,3),np.uint8)
+        image[23:37,47:62,:]=255
+        options=dict(slice_width=64,slice_height=48,overlap_width_ratio=.4,
+                     overlap_height_ratio=.4,batch_size=2,perform_standard_pred=True)
+        model=PolygonModel();updates=[]
+        result=predict_yolo(model,image,sahi=options,conf=.3,iou=.4,imgsz=96,max_det=1234,
+                            device='cpu',progress=lambda n,total:updates.append((n,total)))[0]
+        self.assertTrue(result.sparse_segment)
+        self.assertFalse(hasattr(result.masks,'data'))
+        self.assertEqual(len(result.boxes),1)
+        self.assertEqual(len(result.masks.xy),1)
+        np.testing.assert_allclose(result.boxes.xyxy.cpu(),[[47,23,61,36]])
+        scores=[]
+        anns,kind=decode_results([result],image.shape[:2],False,False,scores=scores)
+        self.assertEqual(kind,'segment');self.assertEqual(len(anns),1)
+        self.assertEqual(anns[0][1],0);self.assertAlmostEqual(scores[0],.8,places=5)
+        self.assertEqual(updates[-1][0],updates[-1][1])
+        self.assertTrue(all(n<=2 and kw['max_det']==1234 and kw['imgsz']==96
+                            and kw['conf']==.3 and kw['iou']==.4 for n,kw,_ in model.calls))
+        self.assertTrue(all(kw['retina_masks'] for _,kw,_ in model.calls[:-1]))
+        self.assertFalse(model.calls[-1][1]['retina_masks'])
+        self.assertEqual(model.calls[-1][2],((80,120,3),))
+        converted,kind=decode_results([result],image.shape[:2],True,False)
+        self.assertEqual(kind,'detect');self.assertEqual(len(converted),1)
+        self.assertEqual(result.plot().shape,image.shape)
+
+    def test_grayscale_empty_and_cancelled_segment(self):
+        image=np.zeros((32,40),np.uint16)
+        options=dict(slice_width=64,slice_height=48,batch_size=3)
+        model=PolygonModel(channels=1)
+        result=predict_yolo(model,image,sahi=options,device='cpu')[0]
+        self.assertEqual(len(result.boxes),0)
+        self.assertEqual(result.masks.xy,[])
+        self.assertEqual(len(model.calls),1)  # no redundant whole-image pass
+        self.assertEqual(model.calls[0][2],((32,40),))
+        stop=Event()
+        with self.assertRaises(CancelledError):
+            predict_yolo(PolygonModel(stop=stop,channels=1),image,sahi=options,
+                         device='cpu',cancel=stop.is_set)
+
+
 @unittest.skipUnless(os.environ.get('NEURO_RUN_GUI_TESTS')=='1','opt-in Qt')
 class SahiWorkflowGUI(unittest.TestCase):
     def gui(self,body):
@@ -264,6 +430,8 @@ with TemporaryDirectory() as temporary:
   assert isinstance(settings,SahiInferenceSettings) and settings.get_params() is None
   settings.apply_manifest(path)
   assert settings.get_params()['slice_width']==96 and settings.get_params()['overlap_height_ratio']==.35
+  path.write_text(json.dumps(dict(task='segment',parameters=dict(slice_size=96,overlap=.35))))
+  settings.apply_manifest(path)
   before=settings.settings()
   try:settings.set_settings(dict(enabled=True,slice_height=-1));raise AssertionError()
   except ValueError:pass
