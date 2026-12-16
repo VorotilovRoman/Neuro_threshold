@@ -1,4 +1,4 @@
-"""BBox/Segment SAHI dataset preparation and YOLO Detect inference preprocessing."""
+"""BBox/Segment SAHI dataset preparation and task-aware sliced YOLO inference."""
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from pathlib import Path
@@ -524,7 +524,7 @@ def _preserve_cuda_visibility():
 
 
 def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None, **kwargs):
-    """Return native Ultralytics Results for both standard and sliced Detect.
+    """Return native Results for standard/Detect, sparse polygon results for sliced Segment.
 
     Conf/IoU/imgsz apply to every tile; postprocess settings apply to matching
     predictions in original-image coordinates. Different classes stay separate
@@ -540,9 +540,13 @@ def predict_yolo(model, image, *, sahi=None, cancel=lambda:False, progress=None,
 
 
 def _predict_yolo_sliced(model, image, *, sahi, cancel, progress, **kwargs):
-    if getattr(model,'task',None) != 'detect':
-        raise ValueError('Этот режим SAHI предназначен для YOLO Detect (BBox). Для Segment/OBB/Pose/CLS выключите SAHI.')
+    task = getattr(model, 'task', None)
+    if task not in ('detect', 'segment'):
+        raise ValueError('SAHI поддерживает YOLO Detect и Segment. Для OBB/Pose/CLS выключите SAHI.')
     options = validate_sahi_options(sahi)
+    if task == 'segment':
+        from utils_new.dataset.sahi_segments import predict_segment_sliced
+        return predict_segment_sliced(model, image, options, cancel=cancel, progress=progress, **kwargs)
     if cancel():
         raise CancelledError('Инференс SAHI отменён')
     from sahi.predict import get_sliced_prediction
