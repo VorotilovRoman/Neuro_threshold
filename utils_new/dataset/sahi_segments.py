@@ -322,7 +322,12 @@ def predict_segment_sliced(model, image, options, *, cancel=lambda:False, progre
             checkpoint(cancel)
             group = source_jobs[start:start+batch_size]
             tiles = [crop(window) for window,_ in group]
-            results = model(tiles,**native)
+            # Full-frame masks at native resolution would allocate N*H*W.
+            # Ultralytics' masks.xy maps model-resolution masks back to the
+            # original coordinates, so the optional whole-frame pass never
+            # requests retina masks.
+            call_options = dict(native, retina_masks=not group[0][1])
+            results = model(tiles,**call_options)
             checkpoint(cancel)
             if len(results) != len(group):
                 raise ValueError('SAHI Segment: число результатов не совпадает с числом тайлов')
@@ -332,7 +337,7 @@ def predict_segment_sliced(model, image, options, *, cancel=lambda:False, progre
                 done += 1
                 if progress:
                     progress(done,len(jobs))
-            del results,tiles
+            del results,tiles,result
     predictions = merge_polygons(all_predictions,options,cancel)
     checkpoint(cancel)
     result = SlicedSegmentResult(prepared,model.names,predictions)
