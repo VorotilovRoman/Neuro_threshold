@@ -259,6 +259,8 @@ class YoloTrainWindow(QMainWindow):
 
         if self._yolo_stop_requested or exit_code == 130:
             self.log("=== Обучение YOLO остановлено пользователем ===")
+            if 'yolo' in self._training_force_stopped:
+                self.log('Процесс YOLO был завершён принудительно; проверьте целостность последнего checkpoint.')
         elif exit_code == 0 and exit_status == QProcess.NormalExit:
             self.log("=== Обучение YOLO успешно завершено ===")
             if not self._closing_training:
@@ -286,6 +288,8 @@ class YoloTrainWindow(QMainWindow):
                     self, "Ошибка", "Обучение YOLO завершилось ошибкой. Смотрите лог."
                 )
         self._cleanup_worker("yolo")
+        self._training_force_stopped.discard('yolo')
+        self._training_close_timers.discard('yolo')
         self.train_process = None
         # Сброс прогресс-бара (выполняется также в set_running, но дополнительно)
         self.yolo_train_widget.progress_bar.setValue(0)
@@ -817,7 +821,8 @@ class YoloTrainWindow(QMainWindow):
         bar = getattr(self, widget_name).progress_bar
         bar.setRange(0, 0)
         track_task(self, process, 'Обучение ' + label, bar=bar,
-                   cancel=lambda: self._request_training_stop(kind) if getattr(self, process_attr, None) is process else None)
+                   cancel=lambda: self._request_training_stop(kind) if getattr(self, process_attr, None) is process else None,
+                   force=lambda: self._confirm_training_force_stop(kind, process))
         process.start(
             sys.executable, worker_arguments(kind, params_file=config, stop_file=stop)
         )
@@ -891,7 +896,8 @@ class YoloTrainWindow(QMainWindow):
             if not weights_checked: detail = f'Состояние файлов весов проверить не удалось; папка: {folder}.'
             self.log(f'Обучение {label} остановлено пользователем. ' + detail)
             if forced:
-                self.log('Процесс был завершён принудительно; незаписанные результаты текущего шага потеряны.')
+                self.log('Процесс был завершён принудительно; незаписанные результаты текущего шага потеряны. '
+                         'Проверьте целостность последнего checkpoint.')
             widget.open_folder_btn.setEnabled(bool(folder and Path(folder).is_dir()))
         elif exit_code == 0 and exit_status == QProcess.NormalExit:
             self.log(f"Обучение {label} успешно завершено.")
@@ -922,13 +928,8 @@ class YoloTrainWindow(QMainWindow):
             if self._closing_training and kind not in self._training_close_timers:
                 self._training_close_timers.add(kind)
                 QTimer.singleShot(30000, lambda:self._force_training_stop(kind, process))
-            if not self._closing_training and QMessageBox.question(
-                self, 'Принудительная остановка',
-                f'{label} ещё выполняет текущую операцию или сохраняет веса.\n'
-                'Завершить процесс немедленно? Незаписанные результаты будут потеряны.',
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            ) == QMessageBox.Yes:
-                self._force_training_stop(kind, process)
+            if not self._closing_training:
+                self._confirm_training_force_stop(kind, process)
             return
         self._training_stop_requested.add(kind)
         if self._closing_training: self._training_close_timers.add(kind)
@@ -937,7 +938,14 @@ class YoloTrainWindow(QMainWindow):
         self.log(f"Останавливаем обучение {label} после безопасной границы шага...")
         entry = self._worker_artifacts.get(kind)
         if entry:
-            entry[1].touch()
+            try:
+                entry[1].touch()
+            except OSError:
+                self._training_stop_requested.discard(kind)
+                self._training_close_timers.discard(kind)
+                if kind == 'yolo':
+                    self._yolo_stop_requested = False
+                raise
 
             def check_stop():
                 if (
@@ -948,20 +956,44 @@ class YoloTrainWindow(QMainWindow):
                         self._force_training_stop(kind, process)
                     else:
                         self.log(f'{label}: остановка ещё ожидает текущую операцию или сохранение. '
-                                 'Процесс не убит автоматически. Для принудительной остановки нажмите «Остановить» повторно.')
+                                 'Процесс не убит автоматически. Доступна отдельная кнопка «Принудительно остановить».')
 
             QTimer.singleShot(30000, check_stop)
         else:
+            # No cooperative channel: do not silently escalate to kill.
             process.terminate()
-            if not process.waitForFinished(3000):
-                self._force_training_stop(kind, process)
+            if self._closing_training:
+                QTimer.singleShot(30000, lambda: self._force_training_stop(kind, process))
+
+    def _confirm_training_force_stop(self, kind, process):
+        """Confirm for this exact worker, even when the active tab changes."""
+        attr, _, label = self._training_parts(kind)
+        if (getattr(self, attr, None) is not process or process.state() == QProcess.NotRunning
+                or kind in self._training_force_stopped):
+            return False
+        if QMessageBox.question(
+            self, 'Принудительная остановка',
+            f'Принудительно завершить обучение {label}?\n'
+            'Незаписанные результаты будут потеряны. Если сейчас записывается checkpoint, '
+            'он может оказаться повреждённым. Другие операции не останавливаются.',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return False
+        return self._force_training_stop(kind, process)
 
     def _force_training_stop(self, kind, process):
         attr, _, label = self._training_parts(kind)
-        if getattr(self, attr, None) is process and process.state()!=QProcess.NotRunning:
-            self._training_force_stopped.add(kind)
-            self.log(f'{label}: принудительное завершение; сохранятся только уже записанные checkpoints.')
-            process.kill()
+        if (getattr(self, attr, None) is not process or process.state() == QProcess.NotRunning
+                or kind in self._training_force_stopped):
+            return False
+        self._training_stop_requested.add(kind)
+        self._training_force_stopped.add(kind)
+        if kind == 'yolo':
+            self._yolo_stop_requested = True
+        self.log(f'{label}: принудительное завершение; незаписанные результаты будут потеряны, '
+                 'записываемый checkpoint может быть повреждён.')
+        process.kill()
+        return True
 
     def can_close(self):
         if getattr(self, '_shutdown_approved', False):
@@ -977,7 +1009,7 @@ class YoloTrainWindow(QMainWindow):
         return QMessageBox.question(
             self, 'Обучение ещё выполняется',
             'Запущено обучение: ' + ', '.join(active) + '.\n'
-            'Остановить обучение и закрыть приложение? Уже записанные чекпоинты сохранятся.\n'
+            'Остановить обучение и закрыть приложение? Уже полностью записанные чекпоинты сохранятся.\n'
             'Ожидание — до 30 секунд; затем процесс будет завершён принудительно.\n'
             'Незаписанные результаты текущего шага могут быть потеряны.',
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
