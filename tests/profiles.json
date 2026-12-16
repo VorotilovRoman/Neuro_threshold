@@ -35,6 +35,7 @@
       "test_cluster_audit",
       "test_annotation_primitives",
       "test_sahi_segments",
+      "test_sahi_workflow.SlicedSegmentGeometry",
       "test_primitive_settings",
       "test_refine_bga_polygons"
     ]
@@ -97,6 +98,8 @@
       "test_annotation_primitives",
       "test_primitive_drawing_ui",
       "test_sahi_segments",
+      "test_sahi_workflow.SlicedSegmentGeometry",
+      "test_sahi_workflow.SlicedSegmentIntegration",
       "test_primitive_settings",
       "test_refine_bga_polygons"
     ]
