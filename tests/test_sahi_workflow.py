@@ -151,7 +151,7 @@ class SlicedApplication(unittest.TestCase):
         stop=Event();model=ColorBoxModel(stop)
         with self.assertRaises(CancelledError):
             predict_yolo(model,self.image(),sahi=self.options(),device='cpu',cancel=stop.is_set)
-        model.task='segment'
+        model.task='obb'
         with self.assertRaisesRegex(ValueError,'Detect'):
             predict_yolo(model,self.image(),sahi=self.options())
 
