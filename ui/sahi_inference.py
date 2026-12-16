@@ -14,7 +14,7 @@ class SahiInferenceSettings(QGroupBox):
     changed=pyqtSignal()
 
     def __init__(self,parent=None):
-        super().__init__('YOLO + SAHI: инференс по тайлам (Detect)',parent)
+        super().__init__('YOLO + SAHI: инференс по тайлам (Detect / Segment)',parent)
         self.setCheckable(True);self.setChecked(False)
         layout=QVBoxLayout(self);self.body=QWidget();form=QFormLayout(self.body)
         layout.setContentsMargins(4, 4, 4, 4);form.setContentsMargins(0, 0, 0, 0);form.setSpacing(3)
@@ -26,7 +26,7 @@ class SahiInferenceSettings(QGroupBox):
             postprocess_match_threshold='Порог:',batch_size='Пакет:')
         tips=dict(slice_width='Ширина тайла, px',slice_height='Высота тайла, px',
             overlap_width_ratio='Доля перекрытия по X',overlap_height_ratio='Доля перекрытия по Y',
-            postprocess_type='Метод объединения между тайлами',postprocess_match_metric='Метрика совпадения',
+            postprocess_type='Метод объединения между тайлами',postprocess_match_metric='Метрика совпадения (BBox для Detect, площадь полигонов для Segment)',
             postprocess_match_threshold='Порог объединения',batch_size='Число тайлов в пакете')
         for key in ('slice_width','slice_height','overlap_width_ratio','overlap_height_ratio',
                     'postprocess_type','postprocess_match_metric','postprocess_match_threshold','batch_size'):
@@ -49,7 +49,7 @@ class SahiInferenceSettings(QGroupBox):
             widget=QCheckBox(caption);widget.setChecked(SAHI_DEFAULTS[key]);widget.toggled.connect(self.changed)
             self.controls[key]=widget;form.addRow(widget)
         self.controls['postprocess_class_agnostic'].setToolTip('По умолчанию выключено: объекты разных классов не подавляют и не объединяют друг друга.')
-        self.setToolTip('YOLO обучается обычно. SAHI применяет модель к тайлам и объединяет BBox в координатах исходника. '
+        self.setToolTip('YOLO обучается обычно. SAHI применяет модель к тайлам и объединяет BBox (Detect) или контуры (Segment) в координатах исходника. '
             'Conf/IoU/imgsz выше действуют внутри каждого тайла; здесь задаётся объединение между тайлами. Нужен extra sahi.')
         button=source_dialogs.make_source_button('sahi_manifest',self)
         button.clicked.connect(self.browse_manifest);form.addRow(button)
@@ -83,8 +83,8 @@ class SahiInferenceSettings(QGroupBox):
 
     def apply_manifest(self,path):
         data=json.loads(Path(path).read_text(encoding='utf-8-sig'))
-        if data.get('task')!='detect' or not isinstance(data.get('parameters'),dict):
-            raise ValueError('Выберите sahi_manifest.json подготовки BBox-датасета')
+        if data.get('task') not in ('detect','segment') or not isinstance(data.get('parameters'),dict):
+            raise ValueError('Выберите sahi_manifest.json подготовки Detect или Segment датасета')
         params=data['parameters'];settings=self.settings()
         settings.update(enabled=True,slice_width=params['slice_size'],slice_height=params['slice_size'],
                         overlap_width_ratio=params['overlap'],overlap_height_ratio=params['overlap'])
