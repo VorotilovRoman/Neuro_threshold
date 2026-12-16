@@ -307,6 +307,27 @@ class SlicedSegmentIntegration(unittest.TestCase):
         self.assertEqual(kind,'detect');self.assertEqual(len(converted),1)
         self.assertEqual(result.plot().shape,image.shape)
 
+    def test_shared_deep_backend_preserves_native_segment_and_mask(self):
+        from utils_new.segmentation.backends.deep_learning import YOLOSegmentor
+        from utils_new.annotations.processing import yolo_result_to_detections
+        image=np.zeros((64,100,3),np.uint8);image[20:34,30:44]=255
+        options=dict(slice_width=64,slice_height=48,overlap_width_ratio=.4,
+                     perform_standard_pred=False)
+        segmentor=YOLOSegmentor(device='cpu')
+        segmentor.model=PolygonModel();segmentor.metadata=dict(task='segment')
+        prediction=segmentor.predict_result(image,sahi=options,allow_box_otsu=True)
+        self.assertEqual(len(prediction.objects),1)
+        item=prediction.objects[0]
+        self.assertEqual(item.native.kind,'segment')
+        self.assertEqual(item.class_id,0)
+        self.assertEqual(item.mask.shape,image.shape[:2])
+        self.assertGreater(np.count_nonzero(item.mask),0)
+        result=predict_yolo(PolygonModel(),image,sahi=options,device='cpu')[0]
+        detections=yolo_result_to_detections(result)
+        self.assertEqual(len(detections),1)
+        self.assertEqual(detections[0]['kind'],'seg')
+        self.assertEqual(detections[0]['cls_id'],0)
+
     def test_grayscale_empty_and_cancelled_segment(self):
         image=np.zeros((32,40),np.uint16)
         options=dict(slice_width=64,slice_height=48,batch_size=3)
