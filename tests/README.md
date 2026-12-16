@@ -425,3 +425,20 @@ python tests/run_tests.py common --target test_operation_progress --target test_
 При изменении панели прогресса или контроллера обучения эти проверки
 обязательны. Новые GUI-тесты добавлены, выполнение на Windows ещё не
 подтверждено.
+
+### SAHI-SEG-INFER — полигональный инференс
+
+`test_sahi_workflow.py`: SlicedSegmentGeometry проверяет прямоугольную
+сетку, истинные границы снимка, точную геометрическую IOU/IOS, раздельные
+классы, выбор полного тайла, объединение частичных масок, запрет склейки
+двух объектов одного тайла и отмену. SlicedSegmentIntegration использует
+синтетическую YOLO-модель с native Boxes для проверки координат, confidence,
+batch/max_det/imgsz, grayscale/empty, стандартного прохода и результата
+редактора; GUI проверяет загрузку Segment-манифеста.
+
+```powershell
+python tests/run_tests.py common --target test_sahi_workflow --target test_sahi_segments --target test_auto_label_batch --target test_auto_label_integration
+```
+
+Синтетические проверки не заменяют оценку настоящей модели на больших
+BGA-снимках. Windows/CUDA и новый интеграционный прогон ожидаются.
