@@ -736,7 +736,8 @@ class YOLOSegmentor(BaseSegmentor):
         size = ImageSize(image.shape[1], image.shape[0])
         annotations = from_ultralytics_result(result, size)
         masks = getattr(result, 'masks', None)
-        if masks is not None and len(masks):
+        sparse_segment = bool(getattr(result, 'sparse_segment', False))
+        if masks is not None and len(masks) and not sparse_segment:
             values = masks.data.cpu().numpy() if hasattr(masks.data, 'cpu') else np.asarray(masks.data)
             if values.shape[1:] != image.shape[:2]:
                 import torch
@@ -750,6 +751,11 @@ class YOLOSegmentor(BaseSegmentor):
             entries = tuple(InferenceObject(int(class_id), (mask > .5).astype(np.uint8) * 255)
                             for class_id, mask in zip(classes, values))
             return ModelPrediction(image.shape[:2], entries)
+        # Sparse SAHI polygons have no dense masks.data; rasterize their
+        # native contours through the shared canonical adapter. As for native
+        # segmentation, the optional BBox/Otsu hybrid must not alter them.
+        if sparse_segment:
+            allow_box_otsu = False
         entries = []
         for annotation in annotations:
             mask = annotation_binary_mask(annotation, size) * 255
