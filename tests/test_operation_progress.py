@@ -251,6 +251,91 @@ with patch('tabs.deep_learning_training.worker_arguments',side_effect=args):
 window.train_process=None;close(window)
 ''')
 
+    def test_training_force_button_remains_available_and_targets_only_selected_process(self):
+        self.gui('''
+import sys
+from tabs.deep_learning_training import YoloTrainWindow
+window=YoloTrainWindow();window.resize(1280,900);window.show()
+hub=window._operation_hub
+def args(kind,params_file,stop_file):
+ return ['-u','-c','import time;print("STAGE:blocked",flush=True);time.sleep(120)']
+def launch(kind):
+ attr,name,label=window._training_parts(kind)
+ process=QProcess(window);setattr(window,attr,process)
+ if kind=='yolo':
+  process.readyReadStandardOutput.connect(window._on_yolo_output)
+  process.finished.connect(window._on_yolo_finished)
+ else:
+  process.readyReadStandardOutput.connect(lambda:window._read_training_output(kind))
+  process.finished.connect(lambda code,status:window._semantic_finished(kind,code,status))
+ with patch('tabs.deep_learning_training.worker_arguments',side_effect=args):
+  window._start_worker(kind,process,{})
+ wait(lambda:process.state()==QProcess.Running)
+ return process,hub.current
+try:
+ # Independent operation is never stopped by training escalation.
+ other=hub.begin('Независимая операция',lambda:None)
+ for kind in ('yolo','unet','deeplab','segformer','sam','autoencoder'):
+  process,token=launch(kind)
+  window.tab_widget.setCurrentIndex(4);QTest.qWait(30)
+  view=window.file_controls.currentWidget().progress_view
+  assert view.force_button.isVisible() and view.force_button.isEnabled()
+  assert view.stop_button.isEnabled()
+  if kind=='yolo':
+   view.stop_button.click()
+   assert window._worker_artifacts[kind][1].is_file()
+   assert not view.stop_button.isEnabled()
+   assert view.force_button.isEnabled() and process.state()==QProcess.Running
+  with patch.object(QMessageBox,'question',return_value=QMessageBox.No):
+   view.force_button.click()
+  assert process.state()==QProcess.Running and view.force_button.isEnabled()
+  # Switching between shared training headers does not lose the action.
+  window.tab_widget.setCurrentIndex(0);QTest.qWait(30)
+  view=window.file_controls.currentWidget().progress_view
+  assert view.force_button.isVisible() and view.force_button.isEnabled()
+  with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+   view.force_button.click()
+  wait(lambda:process.state()==QProcess.NotRunning)
+  wait(lambda:token not in hub.operations)
+  assert other in hub.operations and hub.current==other
+  assert not view.force_button.isVisible()
+  assert getattr(window,window._training_parts(kind)[0]) is None
+  assert kind not in window._worker_artifacts
+  assert 'принудительно' in window.log_text.toPlainText().lower()
+ hub.finish(other)
+ assert not hub.operations
+finally:
+ for kind in ('yolo','unet','deeplab','segformer','sam','autoencoder'):
+  attr,_,_=window._training_parts(kind)
+  process=getattr(window,attr,None)
+  if process is not None and process.state()!=QProcess.NotRunning:
+   window._force_training_stop(kind,process)
+   process.waitForFinished(3000)
+ close(window)
+''')
+
+    def test_force_confirmation_cannot_stop_a_newly_selected_operation(self):
+        self.gui('''
+root=QWidget();layout=QVBoxLayout(root);controls=DataControlsWidget();layout.addWidget(controls)
+root.resize(900,180);root.show();hub=controls.operations
+calls=[]
+second=hub.begin('Вторая задача',lambda:None,force=lambda:calls.append('second') or True)
+def first_force():
+ calls.append('first')
+ hub.select(second)
+ return True
+first=hub.begin('Первая задача',lambda:None,force=first_force)
+view=controls.progress_view
+view.force_button.click()
+assert calls==['first'] and hub.current==second
+assert hub.operations[first]['force_requested']
+assert not hub.operations[second]['force_requested']
+assert view.force_button.isEnabled()
+hub.select(first)
+assert not view.force_button.isEnabled() and not view.stop_button.isEnabled()
+hub.finish(first);hub.finish(second);close(root)
+''')
+
     def test_native_loading_keeps_heartbeat_and_discards_cancelled_result(self):
         self.gui('''
 from concurrent.futures import CancelledError
