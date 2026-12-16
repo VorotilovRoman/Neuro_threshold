@@ -241,7 +241,11 @@ class DataControlsWidget(DatasetSourceWidget):
             self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
             self._refresh_progress_geometry()
             return
-        width = min(360, max(1, self.width() - 8))
+        state = self.operations.operations.get(self.operations.current, {})
+        # Training has an additional action; preserve both buttons and the
+        # progress caption by widening the centered panel when needed.
+        preferred = max(500, view.minimumSizeHint().width()) if state.get('force') is not None else 360
+        width = min(preferred, max(1, self.width() - 8))
         anchor = getattr(self, 'progress_anchor', self)
         center = self.mapFromGlobal(anchor.mapToGlobal(anchor.rect().center())).x()
         left = max(0, min(self.width() - width, center - (width - 1) // 2))
