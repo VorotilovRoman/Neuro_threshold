@@ -410,7 +410,8 @@ class AutoLabelController(QObject):
                     if self.provider == 'BGA':
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
-                            f"Полигонов уточнено: {stats['refined']}; на проверку: {stats['review']}; "
+                            f"Полигонов уточнено: {stats['refined']}; сглажено: {stats['smoothed']}; "
+                            f"на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
                             f"без изменений: {stats['unchanged']}; снимков без Segment: {stats['no_segments']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
                     else:
@@ -529,10 +530,13 @@ class AutoLabelController(QObject):
         mode_label = {'raw': 'Без обработки', 'processed': 'С учётом постпроцессинга',
                       'combined': 'Обобщение результатов'}.get(mode, mode)
         active = ', '.join(k for k,v in tone.items() if v)
+        action = ('Сгладить исходные полигоны без поиска границ.' if params.get('smooth_only') else
+                  'Если граница не подтверждена, автоматически сгладить исходный полигон.' if params.get('smooth_fallback')
+                  else 'Применить только подтверждённые границы.')
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,
-                         note=f'Режим: {mode_label}. ' +
+                         note=action if params.get('smooth_only') else action + f' Режим: {mode_label}. ' +
                               (f'Операции: {active}.' if mode != 'raw' and active else
                                'Исходная разрядность, без активной обработки гистограммы.'))
 
@@ -551,7 +555,7 @@ class AutoLabelController(QObject):
             return
         session = self.session()
         prompt = (f'Уточнить все Segment загруженного датасета ({len(o.image_paths)} снимков)?\n'
-                  'Только достоверные изменения. Остальные метки сохраняются. '
+                  'Метки других типов сохраняются. '
                   'При остановке уже обработанные снимки останутся в памяти.\n'
                   'TXT записываются отдельно через Save All.\n' + note if native else
                   f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
@@ -571,7 +575,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(refined=0, review=0, unchanged=0, no_segments=0)
+            self.stats.update(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_segments=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
@@ -634,7 +638,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('refined', 'review', 'unchanged', 'no_segments'):
+                for key in ('refined', 'smoothed', 'invalid', 'review', 'unchanged', 'no_segments'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):
                     self.stats['skip'] += 1

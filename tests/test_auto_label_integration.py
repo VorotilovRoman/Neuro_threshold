@@ -379,3 +379,33 @@ with TemporaryDirectory() as directory:
     assert owner.dirty_annotation_indices()==[0]
     close()
 ''')
+
+    def test_bga_batch_smoothing_and_save_all(self):
+        for option in ('smooth_only', 'smooth_fallback'):
+            with self.subTest(option=option):
+                self.run_case(f'option={option!r}\n' + r'''
+from ui.polygon_refinement import PolygonRefinementDialog
+with TemporaryDirectory() as directory:
+    paths = setup(directory, 2)
+    labels = [Path(p).with_suffix('.txt') for p in paths]
+    original = '7 .20 .20 .40 .20 .45 .30 .40 .40 .20 .40 .15 .30\n'
+    for label in labels:
+        label.write_text(original)
+    load(paths)
+    dialog = PolygonRefinementDialog(paths[0], owner.current_annotations, 0, None, dataset_count=2)
+    getattr(dialog, option).setChecked(True)
+    dialog.scope.setCurrentIndex(dialog.scope.findData('dataset'))
+    dialog.start()
+    assert dialog.dataset_parameters[option]
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+        shared.batch_refine_polygons(dialog.dataset_parameters)
+    wait(lambda: not shared.busy)
+    assert shared.stats['smoothed'] == 2 and shared.stats['refined'] == 0, shared.stats
+    assert owner.dirty_annotation_indices() == [0, 1]
+    assert all(label.read_text() == original for label in labels)
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), patch.object(QMessageBox, 'information'):
+        owner.save_all_annotations()
+    assert all(len(label.read_text().split()) > len(original.split()) for label in labels)
+    assert not owner.dirty_annotation_indices()
+    close()
+''')

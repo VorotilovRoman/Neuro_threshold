@@ -95,13 +95,13 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
 
 
 def refine_dataset_frame(image, annotations, parameters, cancel):
-    """Return a full frame with only evidence-approved Segment rows replaced."""
+    """Return a full frame with only validated Segment proposals applied."""
     from ui.auto_label import BatchProposal
 
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if ann and ann[0] == 'segment']
-    counts = dict(refined=0, review=0, unchanged=0, no_segments=int(not indices))
+    counts = dict(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_segments=int(not indices))
     updated = list(annotations)
     if not indices:
         return BatchProposal(updated, refinement_counts=counts)
@@ -118,7 +118,9 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
                     or replacement[1] != annotations[index][1]):
                 raise ValueError('Некорректный результат уточнения')
             updated[index] = replacement
-            counts['refined'] += 1
+            counts['smoothed' if record.get('reason') == 'geometry_only' else 'refined'] += 1
+        elif record.get('reason') in ('invalid_source_polygon', 'self_intersecting_prior', 'unsafe_smoothing', 'out_of_bounds'):
+            counts['invalid'] += 1
         else:
             counts['review' if record['status'] == 'review' else 'unchanged'] += 1
     return BatchProposal(updated, refinement_counts=counts)
@@ -223,11 +225,11 @@ class PolygonRefinementDialog(QDialog):
         self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
         form.addRow(self.smooth_contour)
         self.smooth_fallback = QCheckBox('Если граница не найдена, сгладить исходный полигон')
-        self.smooth_fallback.setToolTip('Для текущего снимка. Сглаженные без подтверждения границы объекты нужно отметить вручную.')
+        self.smooth_fallback.setToolTip('В предпросмотре отметьте сглаженные объекты вручную. Для всего датасета они применяются автоматически.')
         form.addRow(self.smooth_fallback)
         self.smooth_fallback.toggled.connect(self.clear_preview)
         self.smooth_only = QCheckBox('Только сгладить исходные полигоны')
-        self.smooth_only.setToolTip('Без поиска границ по снимку. Проверьте результат и отметьте нужные объекты. Доступно для текущего снимка.')
+        self.smooth_only.setToolTip('Без поиска границ по снимку. Для всего датасета проверьте результат перед Save All.')
         form.addRow(self.smooth_only)
         self.smooth_only.toggled.connect(self.clear_preview)
         self.smooth_contour.toggled.connect(self.clear_preview)
@@ -290,11 +292,8 @@ class PolygonRefinementDialog(QDialog):
 
     def update_scope(self):
         dataset = self.scope.currentData() == 'dataset'
-        self.smooth_only.setEnabled(not dataset)
-        if dataset and self.smooth_only.isChecked():
-            self.smooth_only.setChecked(False)
-        only = self.smooth_only.isChecked() and not dataset
-        self.smooth_fallback.setEnabled(not dataset and not only and self.smooth_contour.isChecked())
+        only = self.smooth_only.isChecked()
+        self.smooth_fallback.setEnabled(not only and self.smooth_contour.isChecked())
         if not self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
             self.smooth_fallback.setChecked(False)
         for control in (self.margin, self.support, self.smooth_contour, self.histogram_mode, self.histogram_hint):
@@ -303,9 +302,10 @@ class PolygonRefinementDialog(QDialog):
         self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
         self.force_button.setVisible(not dataset)
         if dataset:
-            self.summary.setText('Обрабатываются все существующие Segment загруженного датасета. '
-                'Достоверные результаты будут применены в память редактора; '
-                'сомнительные останутся без изменений. TXT сохраняются отдельно.')
+            action = ('Сглаживание исходных полигонов без поиска границ.' if only else
+                      'Если поиск не подтвердит границу, исходный полигон будет сглажен.' if self.smooth_fallback.isChecked()
+                      else 'Применяются только подтверждённые границы.')
+            self.summary.setText(action + ' Изменения вносятся в память редактора. Проверьте их перед Save All.')
             self.preview.setText('Пакетная обработка без индивидуального предпросмотра.')
         elif not self.indices:
             self.summary.setText('На текущем снимке нет Segment. Выберите весь датасет.')
@@ -341,7 +341,7 @@ class PolygonRefinementDialog(QDialog):
         self.clear_preview()
         params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
                       smooth_contour=self.smooth_contour.isChecked())
-        only = self.smooth_only.isChecked() and self.scope.currentData() != 'dataset'
+        only = self.smooth_only.isChecked()
         if only:
             params = dict(smooth_only=True, min_iou=self.iou.value())
         elif self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
