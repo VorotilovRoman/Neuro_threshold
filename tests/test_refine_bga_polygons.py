@@ -357,6 +357,31 @@ class SmoothContourTests(unittest.TestCase):
                    return_value=(None, dict(status='unchanged', reason='no_clear_improvement'), None)):
             self.assertIsNone(refine_annotations(wide, ann, [0], smooth_fallback=True)[0]['replacement'])
 
+    def test_round_two_bumps_even_without_contrast_gain(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        from shapely.geometry import Polygon
+        points = np.array([(24, 9), (31, 10), (43, 17), (50, 18), (66, 11),
+                           (76, 12), (82, 17), (86, 32), (92, 48), (92, 64),
+                           (84, 78), (69, 90), (53, 94), (38, 92), (20, 80),
+                           (14, 68), (15, 50), (18, 34), (14, 24), (16, 14)])
+        rows = [('segment', 7, (points / 100).ravel().tolist())]
+        image = np.zeros((100, 100), np.uint8)
+        def unchanged(*args, **kwargs):
+            return None, dict(status='unchanged', reason='no_clear_improvement',
+                              support=.908, iou=.960), (0, 0, 100, 100)
+        with patch('utils_new.annotations.bga_refinement.refine', side_effect=unchanged):
+            def run(**kwargs):
+                return refine_annotations(image, rows, [0], smooth_contour=True, margin=.2, **kwargs)[0]
+            self.assertIsNone(run()['replacement'])
+            result = run(round_oval=True)
+            self.assertTrue(result['oval_applied'])
+            self.assertEqual(result['reason'], 'geometry_only')
+            self.assertGreaterEqual(result['iou'], .90)
+            self.assertIsNone(run(round_oval=True, min_iou=1)['replacement'])
+            before, after = Polygon(points), Polygon(result['candidate'])
+            self.assertLess(after.convex_hull.area - after.area,
+                            .5 * (before.convex_hull.area - before.area))
+
     def test_optional_oval_and_batch_parity(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame

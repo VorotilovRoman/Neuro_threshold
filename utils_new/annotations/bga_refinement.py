@@ -460,26 +460,29 @@ def _round_toward_ellipse(points, original, neighbors, size, min_iou):
     radius = np.linalg.norm((delta @ rotation) * 2 / axes, axis=1)
     if radius.min() < .60 or radius.max() > 1.40:
         return None
-    rounded = center + delta * (.4 + .6 / radius[:, None])
-    if np.any(rounded < 0) or np.any(rounded > size):
-        return None
-    candidate = Polygon(rounded)
     prior, base = Polygon(original), Polygon(points)
-    if not candidate.is_valid or candidate.area <= 0:
-        return None
-    if candidate.intersection(base).area / candidate.union(base).area < .90:
-        return None
-    iou = candidate.intersection(prior).area / candidate.union(prior).area
-    if iou < min_iou:
-        return None
-    lo, hi = rounded.min(axis=0), rounded.max(axis=0)
-    for neighbor in neighbors:
-        if np.any(neighbor.max(axis=0) < lo) or np.any(neighbor.min(axis=0) > hi):
+    for strength in (1., .8, .6, .4):
+        rounded = center + delta * (1 - strength + strength / radius[:, None])
+        if np.any(rounded < 0) or np.any(rounded > size):
             continue
-        other = Polygon(neighbor)
-        if candidate.intersection(other).area > base.intersection(other).area + 1e-7:
-            return None
-    return rounded, iou
+        candidate = Polygon(rounded)
+        if not candidate.is_valid or candidate.area <= 0:
+            continue
+        if candidate.intersection(base).area / candidate.union(base).area < .90:
+            continue
+        iou = candidate.intersection(prior).area / candidate.union(prior).area
+        if iou < min_iou:
+            continue
+        lo, hi = rounded.min(axis=0), rounded.max(axis=0)
+        for neighbor in neighbors:
+            if np.any(neighbor.max(axis=0) < lo) or np.any(neighbor.min(axis=0) > hi):
+                continue
+            other = Polygon(neighbor)
+            if candidate.intersection(other).area > base.intersection(other).area + 1e-7:
+                break
+        else:
+            return rounded, iou, strength
+    return None
 
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
@@ -546,13 +549,18 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 if rounded is not None:
                     diagnostic['search_reason'] = info['reason']
                     new, info, bounds = rounded, diagnostic, region
-            if round_oval and new is not None:
+            # No contrast gain still leaves a valid source for geometric rounding.
+            use_original = new is None and info['reason'] == 'no_clear_improvement'
+            if round_oval and (new is not None or use_original):
                 checkpoint()
                 threshold = max(.85, min_iou) if info['reason'] == 'geometry_only' else min_iou
-                rounded = _round_toward_ellipse(new, p, neighbors, (w, h), threshold)
+                rounded = _round_toward_ellipse(p if use_original else new, p, neighbors, (w, h), threshold)
                 info['oval_applied'] = rounded is not None
                 if rounded is not None:
-                    new, info['iou'] = rounded
+                    if use_original:
+                        info = dict(status='refined', reason='geometry_only', oval_applied=True,
+                                    search_reason='no_clear_improvement')
+                    new, info['iou'], info['oval_strength'] = rounded
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()

@@ -455,7 +455,7 @@ class PolygonRefinementDialog(QDialog):
             for record in self.rows:
                 status = {'refined':'Уточнён', 'review':'Проверить', 'unchanged':'Без изменений'}.get(record['status'], record['status'])
                 if record['reason'] == 'geometry_only':
-                    status = 'Сглажен'
+                    status = 'Округлён' if record.get('oval_applied') else 'Сглажен'
                 item = QListWidgetItem(f"#{record['index']+1} — {status}")
                 if record['replacement'] is not None:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -504,7 +504,8 @@ class PolygonRefinementDialog(QDialog):
         if record['bounds'] is None:
             detail += ' · Показан весь снимок'
         if 'oval_applied' in record:
-            detail += ' · Приближен к эллипсу' if record['oval_applied'] else ' · Округление пропущено'
+            detail += (f" · Округление: {record['oval_strength']:.0%}" if record['oval_applied']
+                       else ' · Округление пропущено из-за ограничений геометрии')
         if 'search_reason' in record:
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
         if record.get('support') is not None:
