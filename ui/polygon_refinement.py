@@ -5,7 +5,7 @@ from collections import Counter
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
-    QPushButton, QComboBox, QScrollArea, QSizePolicy, QWidget, QMessageBox)
+    QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget, QMessageBox)
 from ui.segmentation.jobs import BackgroundTask
 
 
@@ -17,7 +17,7 @@ REASONS = {
     'supported_visible_boundary': 'Видимая граница подтверждена',
     'invalid_source_polygon': 'Некорректный исходный полигон',
     'small_polygon': 'Слишком малый полигон',
-    'roi_too_large': 'Слишком большая область',
+    'roi_too_large': 'Область больше 4 млн пикселей. Поиск пропущен',
     'flat_roi': 'Недостаточный контраст',
     'self_intersecting_prior': 'Самопересечение',
     'empty_mask': 'Пустая маска',
@@ -216,7 +216,9 @@ class PolygonRefinementDialog(QDialog):
         self.forced_indices = set()
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение полигонов БГА')
-        self.resize(980, 620)
+        available = (parent or self).screen().availableGeometry()
+        self.resize(min(1120, int(available.width() * .94)), min(740, int(available.height() * .90)))
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         body = QHBoxLayout()
         layout.addLayout(body, 1)
@@ -254,6 +256,10 @@ class PolygonRefinementDialog(QDialog):
         self.method_hint = QLabel()
         self.method_hint.setWordWrap(True)
         form.addRow(self.method_hint)
+        self.round_oval = QCheckBox('Дополнительно округлять')
+        self.round_oval.setToolTip('Приблизить итоговый полигон к эллипсу. Контуры на краю кадра и небезопасные изменения пропускаются.')
+        self.round_oval.toggled.connect(self.clear_preview)
+        form.addRow(self.round_oval)
         form.addRow('Запас области:', self.margin)
         form.addRow('Подтверждение:', self.support)
         form.addRow('Минимальный IoU:', self.iou)
@@ -395,6 +401,8 @@ class PolygonRefinementDialog(QDialog):
             params = dict(smooth_only=True, min_iou=self.iou.value())
         elif self.method.currentData() == 'smooth_fallback':
             params['smooth_fallback'] = True
+        if self.round_oval.isChecked():
+            params['round_oval'] = True
         mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
         if mode != 'raw' and self.histogram_options:
@@ -488,11 +496,15 @@ class PolygonRefinementDialog(QDialog):
         source = self.processed_image if (self.processed_image is not None and record.get('input_source') == 'processed') else self.image
         image = refinement_preview(source, record)
         if image is None:
-            self.preview.setText('Предпросмотр недоступен')
+            self.preview.setText('Область полигона находится вне снимка')
         else:
             pixmap = numpy_to_qpixmap(image)
             self.preview.display(pixmap)
         detail = REASONS.get(record['reason'], record['reason'])
+        if record['bounds'] is None:
+            detail += ' · Показан весь снимок'
+        if 'oval_applied' in record:
+            detail += ' · Приближен к эллипсу' if record['oval_applied'] else ' · Округление пропущено'
         if 'search_reason' in record:
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
         if record.get('support') is not None:

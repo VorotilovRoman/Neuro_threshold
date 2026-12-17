@@ -438,8 +438,52 @@ def smooth_original(points, size, neighbors, min_iou):
     return contour, dict(status='refined', reason='geometry_only', iou=iou), bounds
 
 
+def _round_toward_ellipse(points, original, neighbors, size, min_iou):
+    """Fit uniform arc samples so dense vertices do not bias the ellipse."""
+    from shapely.geometry import Polygon
+
+    if np.any(points <= 0) or np.any(points >= size):
+        return None  # Do not invent the hidden arc of a clipped object.
+    closed = np.vstack((points, points[0])).astype(float)
+    distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))]
+    t = np.linspace(0, distance[-1], 128, endpoint=False)
+    samples = np.column_stack([np.interp(t, distance, axis) for axis in closed.T])
+    try:
+        center, axes, angle = cv2.fitEllipse(samples.astype(np.float32))
+    except cv2.error:
+        return None
+    if not np.isfinite([*center, *axes, angle]).all() or min(axes) < 2:
+        return None
+    theta = np.deg2rad(angle)
+    rotation = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+    delta = samples - center
+    radius = np.linalg.norm((delta @ rotation) * 2 / axes, axis=1)
+    if radius.min() < .60 or radius.max() > 1.40:
+        return None
+    rounded = center + delta * (.4 + .6 / radius[:, None])
+    if np.any(rounded < 0) or np.any(rounded > size):
+        return None
+    candidate = Polygon(rounded)
+    prior, base = Polygon(original), Polygon(points)
+    if not candidate.is_valid or candidate.area <= 0:
+        return None
+    if candidate.intersection(base).area / candidate.union(base).area < .90:
+        return None
+    iou = candidate.intersection(prior).area / candidate.union(prior).area
+    if iou < min_iou:
+        return None
+    lo, hi = rounded.min(axis=0), rounded.max(axis=0)
+    for neighbor in neighbors:
+        if np.any(neighbor.max(axis=0) < lo) or np.any(neighbor.min(axis=0) > hi):
+            continue
+        other = Polygon(neighbor)
+        if candidate.intersection(other).area > base.intersection(other).area + 1e-7:
+            return None
+    return rounded, iou
+
+
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False,
+                       min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False,
                        alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
@@ -502,6 +546,13 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 if rounded is not None:
                     diagnostic['search_reason'] = info['reason']
                     new, info, bounds = rounded, diagnostic, region
+            if round_oval and new is not None:
+                checkpoint()
+                threshold = max(.85, min_iou) if info['reason'] == 'geometry_only' else min_iou
+                rounded = _round_toward_ellipse(new, p, neighbors, (w, h), threshold)
+                info['oval_applied'] = rounded is not None
+                if rounded is not None:
+                    new, info['iou'] = rounded
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()
@@ -524,22 +575,27 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
 
 def refinement_preview(image, record):
     """Bounded BGR preview: orange original, green accepted, magenta review."""
-    if record['bounds'] is None:
+    h, w = image.shape[:2]
+    x0, y0, x1, y1 = record['bounds'] or (0, 0, w, h)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(w, x1), min(h, y1)
+    if x1 <= x0 or y1 <= y0:
         return None
-    x0,y0,x1,y1 = record['bounds']
-    if x1 <= x0 or y1 <= y0 or (x1-x0)*(y1-y0) > 4_000_000:
-        return None
-    norm = normalize(gray(image[y0:y1,x0:x1]))
+    width, height = x1-x0, y1-y0
+    # Bound memory before float conversion, independently of the search ROI limit.
+    stride = max(1, (max(width, height) + 1399) // 1400)
+    norm = normalize(gray(image[y0:y1:stride, x0:x1:stride]))
     if norm is None:
-        norm = np.zeros((y1-y0,x1-x0),np.float32)
+        norm = np.zeros(((height+stride-1)//stride, (width+stride-1)//stride), np.float32)
     vis = cv2.cvtColor(np.rint(norm*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
-    scale = min(4., 700/max(vis.shape[:2]))
-    if scale != 1:
-        vis = cv2.resize(vis, (max(1,round(vis.shape[1]*scale)), max(1,round(vis.shape[0]*scale))),
-                         interpolation=cv2.INTER_NEAREST if scale>1 else cv2.INTER_AREA)
+    factor = min(4., 700/max(width, height))
+    target = (max(1, round(width*factor)), max(1, round(height*factor)))
+    if target != (vis.shape[1], vis.shape[0]):
+        vis = cv2.resize(vis, target, interpolation=cv2.INTER_NEAREST if factor>1 else cv2.INTER_AREA)
+    scale = np.array(target) / [width, height]
     color = (0,255,0) if record['replacement'] is not None else (255,0,255)
     for points, tint in ((record['original'],(0,140,255)), (record['candidate'],color)):
         if points is not None:
-            cv2.polylines(vis,[np.rint((np.asarray(points)-[x0+.5,y0+.5])*scale).astype(np.int32)],
+            cv2.polylines(vis,[np.rint((np.asarray(points)-[x0,y0])*scale - .5).astype(np.int32)],
                           True,tint,1,cv2.LINE_AA)
     return vis

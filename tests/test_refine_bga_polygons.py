@@ -357,6 +357,31 @@ class SmoothContourTests(unittest.TestCase):
                    return_value=(None, dict(status='unchanged', reason='no_clear_improvement'), None)):
             self.assertIsNone(refine_annotations(wide, ann, [0], smooth_fallback=True)[0]['replacement'])
 
+    def test_optional_oval_and_batch_parity(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, _, old = example(axes=(34, 25), angle=30)
+        rows = [('segment', 7, (old / [180, 160]).ravel().tolist())]
+        params = dict(smooth_only=True, round_oval=True)
+        base = refine_annotations(image, rows, [0], smooth_only=True)[0]
+        result = refine_annotations(image, rows, [0], **params)[0]
+        self.assertTrue(result['oval_applied'])
+        self.assertNotEqual(base['replacement'], result['replacement'])
+        self.assertEqual(result['replacement'], refine_dataset_frame(image, rows, params, Event()).annotations[0])
+        edge = [('segment', 7, [0., .1, .8, .1, .8, .8, 0., .8])]
+        kept = refine_annotations(image, edge, [0], **params)[0]
+        self.assertFalse(kept['oval_applied'])
+        self.assertEqual(kept['replacement'], refine_annotations(image, edge, [0], smooth_only=True)[0]['replacement'])
+
+    def test_preview_limit_independent_of_solver(self):
+        from utils_new.annotations.bga_refinement import refinement_preview
+        # A virtual constant image exercises large dimensions without allocating a large source.
+        image = np.broadcast_to(np.uint8(1), (2001, 2000))
+        for bounds in (None, (0, 0, 2000, 2001)):
+            vis = refinement_preview(image, dict(bounds=bounds, original=None, candidate=None, replacement=None))
+            self.assertEqual(max(vis.shape), 700)
+
     def test_smooth_original_without_boundary(self):
         from utils_new.annotations.bga_refinement import refine_annotations
         image = np.zeros((100, 100), np.uint16)
@@ -655,6 +680,8 @@ options=dict(logarithm=True,auto_minmax=True,invert=False)
 d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
 assert d.histogram_mode.currentData()=='raw'
 assert d.histogram_mode.count()==3
+assert not d.round_oval.isChecked()
+d.round_oval.setChecked(True)
 options['logarithm']=False
 assert d.histogram_options['logarithm']
 d.manual_replacements[0]=rows[0]
@@ -664,6 +691,7 @@ d.scope.setCurrentIndex(d.scope.findData('dataset'))
 d.start()
 assert d.result()==QDialog.Accepted
 assert d.dataset_parameters['histogram_mode']=='combined'
+assert d.dataset_parameters['round_oval']
 assert d.dataset_parameters['histogram_preprocessing']==dict(logarithm=True,auto_minmax=True,invert=False)
 d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
 d.scope.setCurrentIndex(d.scope.findData('dataset'))

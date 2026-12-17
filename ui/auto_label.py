@@ -533,6 +533,8 @@ class AutoLabelController(QObject):
         action = ('Сгладить исходные полигоны без поиска границ.' if params.get('smooth_only') else
                   'Если граница не подтверждена, автоматически сгладить исходный полигон.' if params.get('smooth_fallback')
                   else 'Применить только подтверждённые границы.')
+        if params.get('round_oval'):
+            action += ' Дополнительно приблизить контуры к эллипсу.'
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,
