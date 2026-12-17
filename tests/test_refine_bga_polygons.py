@@ -168,6 +168,29 @@ class EditorRefinementTests(unittest.TestCase):
         self.assertEqual(vis.ndim, 3)
         self.assertLessEqual(max(vis.shape[:2]), 700)
 
+    def test_retraced_segment_at_ring_seam_or_inside(self):
+        from shapely.geometry import Polygon
+        from utils_new.annotations.bga_refinement import _remove_retraced_edges, refine_annotations
+        points = np.array([[.489063,.437500], [.489063,.439063], [.487500,.440625],
+                           [.45,.49], [.47,.56], [.55,.57], [.59,.52], [.55,.44],
+                           [.490625,.440625], [.489063,.439063]])
+        image = np.full((640, 640), 90, np.uint8)
+        for offset in (0, 4, 9):
+            ring = np.roll(points, offset, axis=0)
+            cleaned = Polygon(_remove_retraced_edges(ring))
+            self.assertTrue(cleaned.is_valid)
+            self.assertAlmostEqual(cleaned.area, Polygon(ring).area)
+            ann = [('segment', 7, ring.flatten().tolist())]
+            for options in ({}, {'smooth_only':True}, {'smooth_fallback':True}, {'round_oval':True}):
+                row = refine_annotations(image, ann, [0], **options)[0]
+                self.assertTrue(row['retraced_edges_removed'])
+                self.assertIsNotNone(row['bounds'])
+                np.testing.assert_allclose(row['original'], ring*640)
+                if options:
+                    self.assertEqual(row['replacement'][:2], ('segment',7))
+                else:
+                    self.assertEqual(row['reason'], 'flat_roi')
+
     def test_cancel_and_invalid_polygons_do_not_produce_replacements(self):
         from threading import Event
         from concurrent.futures import CancelledError

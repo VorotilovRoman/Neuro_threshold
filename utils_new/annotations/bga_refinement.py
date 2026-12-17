@@ -462,6 +462,32 @@ def _force_ellipse(points, size):
     return clip_visible_contour(ellipse, (0, 0, *size))
 
 
+def _remove_retraced_edges(points):
+    """Cancel exact A-B-A excursions, including across the closing edge."""
+    from collections import deque
+
+    ring = deque()
+    for point in map(tuple, points):
+        if ring and ring[-1] == point:
+            continue
+        if len(ring) >= 2 and ring[-2] == point:
+            ring.pop()
+        else:
+            ring.append(point)
+    if len(ring) > 1 and ring[-1] == ring[0]:
+        ring.pop()
+    while len(ring) >= 3:
+        if ring[-1] == ring[1]:
+            ring.popleft()
+            ring.popleft()
+        elif ring[-2] == ring[0]:
+            ring.pop()
+            ring.pop()
+        else:
+            break
+    return np.array(list(ring), dtype=np.float64)
+
+
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
                        min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False,
                        alternate_image=None, cancel=None, progress=lambda done, total: None):
@@ -482,13 +508,20 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         raise ValueError('Alternate image must preserve the source geometry')
     size = ImageSize(w, h)
     rows = {}
+    retraced_sources = {}
     for index, ann in enumerate(annotations):
         if ann and ann[0] == 'segment':
             try:
                 canonical = from_legacy(ann, size)
                 p = canonical.points_px
-                if np.any(p < 0) or np.any(p > [w, h]) or not Polygon(p).is_valid:
+                if np.any(p < 0) or np.any(p > [w, h]):
                     raise ValueError('Invalid source polygon')
+                if not Polygon(p).is_valid:
+                    cleaned = _remove_retraced_edges(p)
+                    if len(cleaned) < 3 or not Polygon(cleaned).is_valid:
+                        raise ValueError('Invalid source polygon')
+                    retraced_sources[index] = p
+                    p = cleaned
                 rows[index] = (canonical.class_id, p)
             except (ValueError, TypeError, IndexError, OverflowError):
                 pass
@@ -563,7 +596,9 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             if not Polygon(canonical.points_px).is_valid or np.any(new < 0) or np.any(new > [w,h]):
                 raise ValueError('Invalid refined contour')
             replacement = ('segment', cid, (canonical.points_px / [w,h]).reshape(-1).tolist())
-        result.append(dict(diagnostic, index=index, original=old, candidate=candidate,
+        if index in retraced_sources:
+            diagnostic['retraced_edges_removed'] = True
+        result.append(dict(diagnostic, index=index, original=retraced_sources.get(index, old), candidate=candidate,
                            replacement=replacement, bounds=bounds))
     return sorted(result, key=lambda row: row['index'])
 

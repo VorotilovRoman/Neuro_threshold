@@ -510,6 +510,8 @@ class PolygonRefinementDialog(QDialog):
                       'refined': 'Эллипс по уточнённой границе'}[record['oval_source']]
         if record.get('search_reason') and record['search_reason'] != 'geometry_only':
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
+        if record.get('retraced_edges_removed'):
+            detail += ' · Убран обратный проход по ребру исходного контура'
         if record.get('smoothing_reason'):
             reason = record['smoothing_reason']
             detail += ' · Сглаживание: ' + REASONS.get(reason, reason)
