@@ -417,11 +417,13 @@ class SmoothContourTests(unittest.TestCase):
             # A forced ellipse can legitimately fall below the old IoU gate.
             self.assertLess(result['iou'], .90)
             ellipse = result['candidate']
-            self.assertAlmostEqual(Polygon(ellipse).area / Polygon(points).area, 1., delta=.001)
-            centered = ellipse - ellipse.mean(axis=0)
-            covariance = centered.T @ centered / len(ellipse)
-            radii = np.sum((centered @ np.linalg.inv(covariance)) * centered, axis=1)
-            np.testing.assert_allclose(radii, 2., atol=1e-5)
+            self.assertEqual(ellipse.shape, points.shape)
+            # Nonuniform vertices now lie on the equal-area ellipse. The polygon
+            # joining them is inscribed and has a smaller area than the ellipse.
+            fitted = cv2.fitEllipse(ellipse.astype(np.float32))
+            self.assertAlmostEqual(np.pi * np.prod(fitted[1]) / 4 / Polygon(points).area, 1., delta=.001)
+            projected = cv2.getClosestEllipsePoints(fitted, ellipse.astype(np.float32))
+            np.testing.assert_allclose(ellipse, projected.reshape(-1, 2), atol=1e-4)
             self.assertIsNotNone(run(round_oval=True, min_iou=1)['replacement'])
             before, after = Polygon(points), Polygon(result['candidate'])
             self.assertLess(after.convex_hull.area - after.area,
@@ -439,6 +441,29 @@ class SmoothContourTests(unittest.TestCase):
         self.assertGreater(partial['iou'], complete['iou'])
         self.assertLess(partial['iou'], 1.)
 
+        source = np.array(rows[0][2]).reshape(-1, 2) * 120
+        self.assertEqual(complete['candidate'].shape, source.shape)
+        for strength in (.1, .35, .5, .9):
+            result = run(strength)
+            expected = source + strength * (complete['candidate'] - source)
+            np.testing.assert_allclose(result['candidate'], expected, atol=1e-6)
+            np.testing.assert_allclose(result['replacement'][2], expected.ravel()/120, atol=1e-7)
+
+    def test_rounding_preserves_vertex_identity_at_border_and_on_reversed_contours(self):
+        from utils_new.annotations.bga_refinement import _force_ellipse
+        from shapely.geometry import Polygon
+        for points in (
+            np.array([(0, 10), (1, 9), (8, 10), (25, 10), (35, 20), (25, 30), (0, 30), (0, 20)], float),
+            np.array([(10, 10), (50, 10), (50, 50), (35, 50), (30, 27), (25, 50), (10, 50)], float),
+        ):
+            target = _force_ellipse(points, (60, 60))
+            self.assertTrue(Polygon(target).is_valid)
+            self.assertTrue(np.all((target >= 0) & (target <= 60)))
+            np.testing.assert_array_equal(_force_ellipse(points, (60, 60), 0.), points)
+            for order in (np.arange(len(points)), np.roll(np.arange(len(points))[::-1], 2)):
+                half = _force_ellipse(points[order], (60, 60), .5)
+                np.testing.assert_allclose(half, (points[order] + target[order]) / 2, atol=1e-5)
+
     def test_optional_oval_and_batch_parity(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame
@@ -450,6 +475,10 @@ class SmoothContourTests(unittest.TestCase):
         result = refine_annotations(image, rows, [0], **params)[0]
         self.assertTrue(result['oval_applied'])
         self.assertNotEqual(base['replacement'], result['replacement'])
+        params_half = dict(params, oval_strength=.5)
+        half = refine_annotations(image, rows, [0], **params_half)[0]
+        np.testing.assert_allclose(half['candidate'], (base['candidate'] + result['candidate']) / 2)
+        self.assertEqual(half['replacement'], refine_dataset_frame(image, rows, params_half, Event()).annotations[0])
         self.assertEqual(result['replacement'], refine_dataset_frame(image, rows, params, Event()).annotations[0])
         edge = [('segment', 7, [0., .1, .8, .1, .8, .8, 0., .8])]
         kept = refine_annotations(image, edge, [0], **params)[0]

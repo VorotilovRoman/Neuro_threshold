@@ -259,10 +259,10 @@ class PolygonRefinementDialog(QDialog):
         self.method_hint.setWordWrap(True)
         form.addRow(self.method_hint)
         self.round_oval = QCheckBox('Принудительно округлять')
-        self.round_oval.setToolTip('Заменить каждый корректный полигон эллипсом даже при отказе поиска. Возможны пересечения с соседями.')
+        self.round_oval.setToolTip('Сдвинуть вершины к эллипсу даже при отказе поиска. Возможны пересечения с соседями.')
         self.round_oval.toggled.connect(self.clear_preview)
         form.addRow(self.round_oval)
-        self.oval_strength = self._spin(0., 1., 1., .05, '0 — результат выбранного метода, 1 — правильный овал.')
+        self.oval_strength = self._spin(0., 1., 1., .05, '0 — без сдвига, 0,5 — половина пути каждой вершины до овала, 1 — до границы овала. Число вершин сохраняется.')
         form.addRow('Степень округления:', self.oval_strength)
         self.oval_strength.valueChanged.connect(self.clear_preview)
         form.addRow('Запас области:', self.margin)
@@ -478,10 +478,11 @@ class PolygonRefinementDialog(QDialog):
             self.processed_image = None
         counts = Counter(record['status'] for record in self.rows)
         rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
-        operation = 'Округлено' if self.round_oval.isChecked() else 'Сглажено'
+        oval_applied = any(row.get('oval_applied') for row in self.rows)
+        operation = 'Округлено' if oval_applied else 'Сглажено'
         self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
                              f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}"
-                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not self.round_oval.isChecked() else ""))
+                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
         self.select_all.show()
         self.list.show()
         self.list.blockSignals(True)

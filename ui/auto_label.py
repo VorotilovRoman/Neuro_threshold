@@ -534,7 +534,9 @@ class AutoLabelController(QObject):
                   'Если поиск не предложил новую границу, сгладить исходный полигон.' if params.get('smooth_fallback')
                   else 'Применить только подтверждённые границы.')
         if params.get('round_oval'):
-            action += ' Принудительно заменить все корректные полигоны эллипсами даже при отказе поиска. Возможны пересечения с соседями.'
+            strength = params.get('oval_strength', 1.)
+            action += (f' Сдвинуть вершины на {strength:.0%} пути к эллипсу даже при отказе поиска.'
+                       ' Возможны пересечения с соседями.')
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,

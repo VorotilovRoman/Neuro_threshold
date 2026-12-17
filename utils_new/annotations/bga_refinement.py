@@ -447,7 +447,11 @@ def smooth_original(points, size, neighbors, min_iou):
 
 
 def _force_ellipse(points, size, strength=1.):
-    """Match centroid, principal axes and area independently of vertex density."""
+    """Move each existing vertex a fraction of the way to its ellipse target."""
+    from shapely.geometry import Polygon
+
+    if strength == 0:
+        return points.copy()
     lo, hi = points.min(axis=0), points.max(axis=0)
     span = hi - lo
     if np.any(span <= 0):
@@ -465,21 +469,28 @@ def _force_ellipse(points, size, strength=1.):
         return None
     radii = np.sqrt(values)
     radii *= np.sqrt(area_px / (np.pi * radii.prod()))
-    angles = np.linspace(0, 2*np.pi, 128, endpoint=False)
-    ellipse = center + (np.column_stack((np.cos(angles), np.sin(angles))) * radii) @ axes.T
-    if strength < 1.:
-        # Match perimeter positions in the same winding, anchored at the first vertex.
-        perimeter = np.vstack((points, points[0]))
-        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(perimeter, axis=0), axis=1))]
-        phase = arc / arc[-1]
-        samples = np.unique(np.r_[phase[:-1], np.arange(128)/128])
-        source = np.column_stack([np.interp(samples, phase, col) for col in perimeter.T])
-        initial = ((points[0]-center) @ axes) / radii
+    # Project in the ellipse's local frame. The same target is used at every
+    # strength, including 1. No resampling, winding reversal or new start point.
+    local = (points - center) @ axes
+    nearest = cv2.getClosestEllipsePoints(
+        ((0., 0.), tuple(2 * radii), 0.), local.astype(np.float32)
+    ).reshape(-1, 2)
+    target = center + nearest @ axes.T
+    if not np.isfinite(target).all() or not Polygon(target).is_valid:
+        # At a deep indentation the closest points can reverse the traversal.
+        # Preserve cyclic order by matching the existing perimeter fractions.
+        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+        perimeter = arc[-1] + np.linalg.norm(points[-1] - points[0])
         orientation = np.sign(cv2.contourArea(((points-lo)/span).astype(np.float32), oriented=True))
-        angle = np.arctan2(initial[1], initial[0]) + samples * 2*np.pi * orientation * np.linalg.det(axes)
-        target = center + (np.column_stack((np.cos(angle), np.sin(angle))) * radii) @ axes.T
-        ellipse = source + strength * (target-source)
-    return clip_visible_contour(ellipse, (0, 0, *size))
+        phase = 2 * np.pi * orientation * np.linalg.det(axes) * arc / perimeter
+        directions = np.arctan2(local[:, 1] / radii[1], local[:, 0] / radii[0])
+        angles = phase + np.angle(np.exp(1j * (directions - phase)).sum())
+        target = center + (np.column_stack((np.cos(angles), np.sin(angles))) * radii) @ axes.T
+    # Clip destinations before interpolating so even border vertices move linearly.
+    target = np.clip(target, 0., size)
+    moved = points + strength * (target - points)
+    shape = Polygon(moved)
+    return moved if shape.is_valid and shape.area > 0 else None
 
 
 def _remove_retraced_edges(points):
