@@ -269,56 +269,107 @@ def _cuda_device_count():
     return torch.cuda.device_count() if torch.cuda.is_available() else 0
 
 
-def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print, *, check=lambda:None):
-    """Probe a real forward/backward without changing weights, BN buffers or RNG."""
+def _probe_step(model, criterion, image, mask, batch, device, use_amp):
+    # Keep trial tensors and the autograd graph local, including on failed probes.
+    with singleton_batchnorm(model, batch):
+        inputs = image[None].repeat(batch, 1, 1, 1).to(device)
+        targets = mask[None].repeat(batch, 1, 1).to(device)
+        output = _forward_safe(model, inputs, use_amp, device)
+        loss = criterion(output, targets)
+    loss.backward()
+    torch.cuda.synchronize(device)
+
+
+def _cuda_oom(error):
+    # PyTorch 2.11 can also report cudaErrorMemoryAllocation as AcceleratorError.
+    message = str(error).lower()
+    return (isinstance(error, torch.OutOfMemoryError)
+            or "cuda error: out of memory" in message
+            or "cuda out of memory" in message)
+
+
+def probe_batch_size(model, criterion, dataset, device, maximum=64, log=print, *,
+                     check=lambda:None, use_amp=False, use_ema=False):
+    """Probe forward/backward with room for optimizer state, EMA and workspace."""
     check()
     if device.type != "cuda":
         return min(2, len(dataset))
-    original = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     cpu_rng = torch.get_rng_state()
-    cuda_rng = torch.cuda.get_rng_state_all()
-    was_training = model.training
+    cuda_rng = torch.cuda.get_rng_state(device)
     numpy_rng = np.random.get_state()
     python_rng = random.getstate()
-    selected = 1
+    modes = [(layer, layer.training) for layer in model.modules()]
+    # No optimizer step is taken. Disable BN running updates instead of copying
+    # the whole state_dict back to a potentially exhausted GPU after the probe.
+    tracked = [layer for layer, _ in modes
+               if isinstance(layer, nn.modules.batchnorm._BatchNorm) and layer.track_running_stats]
+    selected = 0
     try:
+        model.train()
+        for layer in tracked:
+            layer.track_running_stats = False
         image, mask = dataset[0]
+        model.zero_grad(set_to_none=True)
+        baseline = torch.cuda.memory_allocated(device)
+        free, _ = torch.cuda.mem_get_info(device)
+        available = free + torch.cuda.memory_reserved(device) - baseline
+        weights = sum(p.numel() * p.element_size() for p in model.parameters())
+        # Adam's two moments and the optional EMA are created after AutoBatch.
+        budget = max(0, int(.75 * available) - (2 + int(use_ema)) * weights)
+        peak = 0
         for batch in (1, 2, 4, 8, 16, 32, 64):
             check()
             if batch > min(maximum, len(dataset)):
                 break
-            log(f'[AUTOBATCH] Проверка batch={batch} (FP32, forward/backward)')
-            try:
-                model.train()
-                model.zero_grad(set_to_none=True)
-                with singleton_batchnorm(model, batch):
-                    output = _forward_safe(
-                        model,
-                        image[None].repeat(batch, 1, 1, 1).to(device),
-                        False,
-                        device,
-                    )
-                    loss = criterion(output, mask[None].repeat(batch, 1, 1).to(device))
-                loss.backward()
-                check()
-                selected = batch
-                del output, loss
-            except torch.OutOfMemoryError:
-                if batch == 1:
-                    raise ValueError(
-                        "Даже один снимок не помещается в GPU: уменьшите input_size."
-                    )
+            if selected and peak * 2 > budget:
+                log(f'[AUTOBATCH] Не проверяем batch={batch}: прогноз {2*peak/2**20:.0f} МиБ '
+                    f'превышает бюджет {budget/2**20:.0f} МиБ с учётом резерва.')
                 break
+            log(f'[AUTOBATCH] Проверка batch={batch} ({"AMP" if use_amp else "FP32"}, forward/backward)')
+            torch.cuda.reset_peak_memory_stats(device)
+            oom = False
+            try:
+                _probe_step(model, criterion, image, mask, batch, device, use_amp)
+            except RuntimeError as error:
+                if not _cuda_oom(error):
+                    raise
+                oom = True
             finally:
                 model.zero_grad(set_to_none=True)
-                torch.cuda.empty_cache()
+            check()
+            if oom:
+                # Leave the exception handler before freeing memory: its traceback
+                # still owns the failed forward graph inside the handler.
+                if not selected:
+                    raise ValueError("Не хватает видеопамяти даже для batch=1. Уменьшите input_size.")
+                log(f'[AUTOBATCH] Недостаточно видеопамяти для batch={batch}. Возврат к batch={selected}.')
+                try:
+                    torch.cuda.empty_cache()
+                    torch.cuda.synchronize(device)
+                except RuntimeError as error:
+                    if not _cuda_oom(error):
+                        raise
+                    raise RuntimeError(
+                        f"CUDA не восстановилась после нехватки памяти. Перезапустите обучение "
+                        f"с ручным batch={max(1, selected // 2)} или уменьшите input_size."
+                    ) from None
+                break
+            peak = torch.cuda.max_memory_allocated(device) - baseline
+            if selected and peak > budget:
+                log(f'[AUTOBATCH] batch={batch} не оставляет резерва видеопамяти.')
+                break
+            selected = batch
+        if not selected:
+            raise ValueError("Нет снимков для подбора batch.")
         log(f"Auto batch: {selected}")
         return selected
     finally:
-        model.load_state_dict(original)
-        model.train(was_training)
+        for layer in tracked:
+            layer.track_running_stats = True
+        for layer, training in modes:
+            layer.training = training
         torch.set_rng_state(cpu_rng)
-        torch.cuda.set_rng_state_all(cuda_rng)
+        torch.cuda.set_rng_state(cuda_rng, device)
         np.random.set_state(numpy_rng)
         random.setstate(python_rng)
 

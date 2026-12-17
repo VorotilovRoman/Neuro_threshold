@@ -391,17 +391,21 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
         cfg["loss_weights"],
         device,
     )
-    status.stage(f'Создание {cfg["architecture"]}, encoder={cfg["encoder"]}; pretrained={cfg["pretrained"]} (при необходимости загрузка весов)')
+    encoder = cfg["backbone"] if kind == "deeplab" else cfg["encoder"]
+    status.stage(f'Создание {cfg["architecture"]}, encoder={encoder}; pretrained={cfg["pretrained"]} (при необходимости загрузка весов)')
     model = build_model(cfg)
     stop_check(stop)
     status.stage(f'Размещение модели на {device}')
     model = model.to(device)
-    status.stage('Подбор batch (FP32)' if cfg['auto_batch'] or cfg['batch_size']==-1 else 'Подготовка DataLoader')
-    batch = (
-        probe_batch_size(model, criterion, train, device, log=log, check=lambda:stop_check(stop))
-        if cfg["auto_batch"] or cfg["batch_size"] == -1
-        else cfg["batch_size"]
-    )
+    batch = cfg["batch_size"]
+    if cfg["auto_batch"] or batch == -1:
+        precision = "AMP" if cfg["use_amp"] and device.type == "cuda" else "FP32"
+        status.stage(f"Подбор batch ({precision})")
+        batch = probe_batch_size(
+            model, criterion, train, device, log=log, check=lambda:stop_check(stop),
+            use_amp=cfg["use_amp"], use_ema=cfg["use_ema"],
+        )
+    status.stage('Подготовка DataLoader')
     cfg["batch_size"] = batch
     stop_check(stop)
     from utils_new.training.optimization import seed_worker

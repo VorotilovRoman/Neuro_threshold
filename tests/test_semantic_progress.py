@@ -80,6 +80,73 @@ class SemanticProgressTests(unittest.TestCase):
             with self.assertRaises(CancelledError):
                 probe_batch_size(model, Mock(), [], torch.device('cuda'), check=check)
 
+    def _simulate_autobatch(self, step, *, peak=100, cleanup=None):
+        model = nn.Sequential(nn.BatchNorm2d(3), nn.Dropout()).eval()
+        model[1].train()
+        self.addCleanup(self.assertFalse, model.training)
+        self.addCleanup(self.assertTrue, model[0].track_running_stats)
+        self.addCleanup(self.assertTrue, model[1].training)
+        lines = []
+        state = torch.get_rng_state()
+        def probe(net, criterion, image, mask, batch, device, use_amp):
+            self.assertTrue(use_amp)
+            self.assertFalse(net[0].track_running_stats)
+            torch.rand(1)
+            step(batch)
+        with patch('utils_new.training.optimization._probe_step', side_effect=probe), \
+             patch.object(model, 'load_state_dict', side_effect=AssertionError('unexpected weight reload')), \
+             patch('utils_new.training.optimization.torch.cuda') as cuda:
+            cuda.memory_allocated.return_value = cuda.memory_reserved.return_value = 500
+            cuda.mem_get_info.return_value = (1000, 1500)
+            cuda.max_memory_allocated.return_value = 500 + peak
+            cuda.empty_cache.side_effect = cleanup
+            try:
+                batch = probe_batch_size(model, Mock(), [(None, None)] * 32, torch.device("cuda:0"),
+                                         use_amp=True, use_ema=True, log=lines.append)
+            finally:
+                cuda.set_rng_state.assert_called_once()
+                torch.testing.assert_close(torch.get_rng_state(), state)
+        return batch, lines
+
+    def test_autobatch_checks_memory_before_doubling(self):
+        step = Mock()
+        batch, lines = self._simulate_autobatch(step, peak=400)
+        step.assert_called_once_with(1)
+        self.assertEqual(batch, 1)
+        self.assertTrue(any('бюджет' in line for line in lines))
+
+    def test_autobatch_recovers_cuda_oom_without_reloading_weights(self):
+        for error in (RuntimeError("CUDA error: out of memory"), torch.OutOfMemoryError()):
+            def step(batch):
+                if batch == 16:
+                    raise error
+            batch, lines = self._simulate_autobatch(step)
+            self.assertEqual(batch, 8)
+            self.assertTrue(any("Возврат к batch=8" in line for line in lines))
+
+    def test_autobatch_first_oom_unrecoverable_cuda_and_unrelated_errors(self):
+        oom = RuntimeError("CUDA error: out of memory")
+        with self.assertRaisesRegex(ValueError, "batch=1"):
+            self._simulate_autobatch(Mock(side_effect=oom))
+        with self.assertRaisesRegex(RuntimeError, "ручным batch=1"):
+            self._simulate_autobatch(Mock(side_effect=[None, oom]), cleanup=oom)
+        with self.assertRaisesRegex(RuntimeError, "wrong shape"):
+            self._simulate_autobatch(Mock(side_effect=RuntimeError("wrong shape")))
+
+    def test_deeplab_creation_logs_selected_backbone(self):
+        lines = []
+        source = Path(self.enterContext(TemporaryDirectory())) / "data.yaml"
+        source.write_text("{}", encoding="utf-8")
+        cfg = dict(deeplab_yaml=str(source), backbone="resnet101", device="cpu")
+        data = dict(num_classes=2, splits=dict(train=[1], val=[], test=[]))
+        with patch("utils_new.training.semantic.load_training_sources", return_value=data), \
+             patch("utils_new.training.semantic.ImageMaskDataset"), \
+             patch("utils_new.training.semantic.get_loss_function"), \
+             patch("utils_new.training.semantic.build_model", side_effect=CancelledError):
+            with self.assertRaises(CancelledError):
+                run_training(cfg, "deeplab", log=lines.append)
+        self.assertTrue(any("deeplabv3plus, encoder=resnet101" in line for line in lines))
+
     def test_interrupted_checkpoint_requires_a_completed_step_and_has_honest_metadata(self):
         class Model(nn.Module):
             def __init__(self):
