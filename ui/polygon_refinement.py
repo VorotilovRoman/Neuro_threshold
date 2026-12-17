@@ -10,6 +10,9 @@ from ui.segmentation.jobs import BackgroundTask
 
 
 REASONS = {
+    'geometry_only': 'Сглажена исходная разметка без проверки по снимку',
+    'unsafe_smoothing': 'Сглаживание слишком сильно меняет форму или нарушает геометрию',
+    'already_smooth': 'Нет углов для сглаживания вне границы кадра',
     'supported_boundary': 'Граница подтверждена',
     'supported_visible_boundary': 'Видимая граница подтверждена',
     'invalid_source_polygon': 'Некорректный исходный полигон',
@@ -219,6 +222,10 @@ class PolygonRefinementDialog(QDialog):
         self.smooth_contour.setChecked(True)
         self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
         form.addRow(self.smooth_contour)
+        self.smooth_only = QCheckBox('Только сгладить исходные полигоны')
+        self.smooth_only.setToolTip('Без поиска границ по снимку. Проверьте результат и отметьте нужные объекты. Доступно для текущего снимка.')
+        form.addRow(self.smooth_only)
+        self.smooth_only.toggled.connect(self.clear_preview)
         self.smooth_contour.toggled.connect(self.clear_preview)
         self.histogram_mode = QComboBox()
         self.histogram_mode.addItem('Без обработки', 'raw')
@@ -279,6 +286,12 @@ class PolygonRefinementDialog(QDialog):
 
     def update_scope(self):
         dataset = self.scope.currentData() == 'dataset'
+        self.smooth_only.setEnabled(not dataset)
+        if dataset and self.smooth_only.isChecked():
+            self.smooth_only.setChecked(False)
+        only = self.smooth_only.isChecked() and not dataset
+        for control in (self.margin, self.support, self.smooth_contour, self.histogram_mode, self.histogram_hint):
+            control.setEnabled(not only)
         self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
         self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
         self.force_button.setVisible(not dataset)
@@ -321,7 +334,10 @@ class PolygonRefinementDialog(QDialog):
         self.clear_preview()
         params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
                       smooth_contour=self.smooth_contour.isChecked())
-        mode = self.histogram_mode.currentData()
+        only = self.smooth_only.isChecked() and self.scope.currentData() != 'dataset'
+        if only:
+            params = dict(smooth_only=True, min_iou=self.iou.value())
+        mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
         if mode != 'raw' and self.histogram_options:
             params['histogram_preprocessing'] = dict(self.histogram_options)
@@ -337,7 +353,7 @@ class PolygonRefinementDialog(QDialog):
         self.progress.setRange(0, len(indices))
         self.summary.setText(('Два варианта поиска: исходный и обработанный…' if mode == 'combined'
                               else 'Поиск границ с обработкой гистограммы…') if params.get('histogram_preprocessing')
-                             else 'Поиск границ на исходном снимке…')
+                             else 'Сглаживание полигонов…' if only else 'Поиск границ на исходном снимке…')
         job = RefinementTask(self.path, self.annotations, indices, params, self.stamp, self.expected_size)
         self.job = job
         job.result_ready.connect(self.finished, Qt.QueuedConnection)
@@ -365,14 +381,18 @@ class PolygonRefinementDialog(QDialog):
         self.summary.setText(f"Уточнено: {counts['refined']} · На проверку: {counts['review']} · "
             f"Без изменений: {counts['unchanged']}. Оранжевый — исходный; зелёный — предложенный; "
             "пурпурный — неподтверждённый.")
+        if self.smooth_only.isChecked():
+            self.summary.setText(f"Сглажено без поиска границ: {counts['refined']}. Отметьте нужные объекты. Оранжевый — исходный, зелёный — сглаженный.")
         self.list.blockSignals(True)
         try:
             for record in self.rows:
                 status = {'refined':'Уточнён', 'review':'Проверить', 'unchanged':'Без изменений'}.get(record['status'], record['status'])
+                if record['reason'] == 'geometry_only':
+                    status = 'Сглажен'
                 item = QListWidgetItem(f"#{record['index']+1} — {status}")
                 if record['replacement'] is not None:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                    item.setCheckState(Qt.Checked)
+                    item.setCheckState(Qt.Unchecked if record['reason'] == 'geometry_only' else Qt.Checked)
                 else:
                     item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                 self.list.addItem(item)
@@ -426,7 +446,7 @@ class PolygonRefinementDialog(QDialog):
                     detail += f" · {label}: {record[key]:.1%}"
             if record.get('input_agreement') is not None:
                 detail += f" · IoU двух контуров: {record['input_agreement']:.3f}"
-        elif self.histogram_mode.currentData() != 'raw' and self.histogram_options:
+        elif not self.smooth_only.isChecked() and self.histogram_mode.currentData() != 'raw' and self.histogram_options:
             detail += ' · Обработка гистограммы'
         self.detail.setText(detail)
         self.update_force()

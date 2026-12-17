@@ -400,8 +400,46 @@ def combine_refinement_candidates(raw, processed):
     return new, info, bounds
 
 
+def smooth_original(points, size, neighbors, min_iou):
+    """Two bounded Chaikin passes, pinning vertices on the image frame."""
+    from shapely.geometry import Polygon
+
+    lo = np.maximum(0, np.floor(points.min(axis=0) - 12)).astype(int)
+    hi = np.minimum(size, np.ceil(points.max(axis=0) + 12)).astype(int)
+    bounds = (*lo, *hi)
+    old = Polygon(points)
+    contour = points
+    for _ in range(2):
+        prev = np.roll(contour, 1, axis=0)
+        nxt = np.roll(contour, -1, axis=0)
+        # Limit rounding of long edges and avoid splitting straight edges.
+        a, b = prev - contour, nxt - contour
+        movable = (np.all((contour > 0) & (contour < size), axis=1)
+                   & (np.abs(a[:, 0]*b[:, 1] - a[:, 1]*b[:, 0]) > 1e-9))
+        offsets = np.stack((a, b), axis=1)
+        lengths = np.linalg.norm(offsets, axis=2, keepdims=True)
+        rounded = contour[:, None] + offsets * np.minimum(.25, 2 / np.maximum(lengths, 1e-12))
+        rounded[~movable, 0] = contour[~movable]
+        contour = rounded[np.column_stack((np.ones_like(movable), movable))]
+    candidate = Polygon(contour)
+    if not candidate.is_valid or candidate.area <= 0:
+        return None, dict(status='unchanged', reason='unsafe_smoothing'), bounds
+    if candidate.equals(old):
+        return None, dict(status='unchanged', reason='already_smooth'), bounds
+    iou = old.intersection(candidate).area / old.union(candidate).area
+    if iou < max(.85, min_iou):
+        return None, dict(status='unchanged', reason='unsafe_smoothing', iou=iou), bounds
+    for neighbor in neighbors:
+        if np.any(neighbor.max(axis=0) < lo) or np.any(neighbor.min(axis=0) > hi):
+            continue
+        other = Polygon(neighbor)
+        if candidate.intersection(other).area > old.intersection(other).area + 1e-7:
+            return None, dict(status='unchanged', reason='new_neighbor_overlap'), bounds
+    return contour, dict(status='refined', reason='geometry_only', iou=iou), bounds
+
+
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, smooth_contour=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
+                       min_iou=.50, smooth_contour=False, smooth_only=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -445,9 +483,12 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         else:
             cid, p = rows[index]
             neighbors = [q for j, (_, q) in rows.items() if j != index]
-            new, info, bounds = refine(image, p, neighbors, margin=margin,
+            if smooth_only:
+                new, info, bounds = smooth_original(p, (w, h), neighbors, min_iou)
+            else:
+                new, info, bounds = refine(image, p, neighbors, margin=margin,
                                        min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
-            if alternate_image is not None:
+            if not smooth_only and alternate_image is not None:
                 checkpoint()
                 alternate = refine(alternate_image, p, neighbors, margin=margin,
                                    min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)

@@ -220,6 +220,9 @@ with TemporaryDirectory() as tmp:
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
         assert d.smooth_contour.isChecked()
+        if mode == 'smooth':
+            d.smooth_only.setChecked(True)
+            assert not d.histogram_mode.isEnabled()
         if mode == 'accept':
             d.smooth_contour.setChecked(False)
         d.start()
@@ -229,7 +232,7 @@ with TemporaryDirectory() as tmp:
             if d.job is None:
                 timer.stop()
                 assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
-                assert d.apply_button.isEnabled()
+                assert d.apply_button.isEnabled() == (mode != 'smooth')
                 assert d.rows[0].get('smooth_contour', False) == (mode == 'cancel')
                 d.list.item(0).setCheckState(Qt.Unchecked)
                 assert not d.apply_button.isEnabled()
@@ -251,6 +254,9 @@ with TemporaryDirectory() as tmp:
     mode = 'accept'
     d = dialog()
     assert d.exec_() == QDialog.Accepted and d.replacements[0][:2] == ('segment',7)
+    mode = 'smooth'
+    d = dialog()
+    assert d.exec_() == QDialog.Accepted and d.rows[0]['reason'] == 'geometry_only'
     assert ann[0][2] == (old/[180,160]).ravel().tolist()
     assert file_stat_signature(path) == stamp
 """
@@ -326,6 +332,21 @@ with TemporaryDirectory() as tmp:
 
 
 class SmoothContourTests(unittest.TestCase):
+    def test_smooth_original_without_boundary(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.zeros((100, 100), np.uint16)
+        ann = [('segment', 3, [0., .1, .8, .1, .8, .8, 0., .8])]
+        self.assertIsNone(refine_annotations(image, ann, [0])[0]['replacement'])
+        row = refine_annotations(image, ann, [0], smooth_only=True)[0]
+        self.assertEqual(row['reason'], 'geometry_only')
+        self.assertEqual(row['replacement'][:2], ('segment', 3))
+        points = row['candidate']
+        np.testing.assert_allclose(points[points[:, 0] == 0], [[0, 10], [0, 80]])
+        self.assertGreater(len(points), 4)
+        self.assertEqual(len(ann[0][2]), 8)
+        self.assertIsNone(refine_annotations(image, ann, [0], smooth_only=True, min_iou=1)[0]['replacement'])
+
+
     def test_local_spikes_removed_without_rounding_ellipse(self):
         from utils_new.annotations.bga_refinement import smooth_radial_profile
         angle = np.linspace(0, 2*np.pi, 120, endpoint=False)
