@@ -175,6 +175,26 @@ assert isinstance(gallery.views['pose'],PoseGraphicsView)
 assert isinstance(gallery.views['sam_mask'],PromptInputView)
 assert not editor.data_controls._bindings  # Example images are not real export sources.
 assert not any('старых OpenCV' in label.text() for label in editor.findChildren(QLabel))
+# One distinct local photo per tab, shared by all the examples on that tab.
+photos=[]
+for i, count in enumerate((3,4,4,3,2,4,1)):
+ page=gallery.examples.widget(i)
+ views=page.findChildren(SmartGraphicsViewNew)
+ assert len(views)==count
+ pixmaps=[v.pixmap_item.pixmap() for v in views]
+ assert len({image.cacheKey() for image in pixmaps})==1
+ photo=pixmaps[0].toImage()
+ assert not photo.isNull() and photo.width()>=500
+ assert all((v.img_width,v.img_height)==(photo.width(),photo.height()) for v in views)
+ colors={photo.pixelColor(x,y).rgb() for x in range(0,photo.width(),20) for y in range(0,photo.height(),20)}
+ assert len(colors)>50 and photo not in photos
+ photos.append(photo)
+assert not gallery.views['classification'].annotations and 'BGA' in gallery.classification_label.text()
+assert gallery.views['pose_active'].pose_data[0].keypoints[1].tolist()==[195,170,2]
+assert gallery.views['sam_mask'].prompt_preview[0][0]=='segment'
+assert gallery.views['sam_mask'].effective_box()==(68,38,514,307)
+assert gallery.views['draw_bbox'].start_point==[158,33]
+assert gallery.views['draw_bbox'].current_point==[418,320]
 editor._draft_palette[0]=[31,63,95]
 editor._draft_colors['selected']=[20,40,60]
 editor._draft_colors['edit_points']=[40,80,120]
@@ -184,9 +204,9 @@ editor.thickness_spin.setValue(3);editor.font_spin.setValue(19)
 editor.display_spins['annotation_display','marker_radius_px'].setValue(10)
 editor._refresh_preview();app.processEvents()
 def rendered(view):
- image=QImage(240,150,QImage.Format_RGB32);image.fill(0)
+ image=QImage(view.img_width,view.img_height,QImage.Format_RGB32);image.fill(0)
  painter=QPainter(image)
- try:view.drawForeground(painter,QRectF(0,0,240,150))
+ try:view.drawForeground(painter,QRectF(0,0,view.img_width,view.img_height))
  finally:painter.end()
  return image
 output=StringIO()
@@ -197,12 +217,17 @@ with redirect_stdout(output):
  for view in gallery.views.values():
   rendered(view)
 assert not output.getvalue(),output.getvalue()
-assert rendered(gallery.views['bbox']).pixelColor(43,85).name()=='#5f3f1f'
-assert rendered(gallery.views['selected_bbox']).pixelColor(43,85).name()=='#3c2814'
-assert rendered(gallery.views['selected_obb']).pixelColor(48,38).name()=='#785028'
-assert rendered(gallery.views['selected_polygon']).pixelColor(36,108).name()=='#785028'
-assert rendered(gallery.views['pose_active']).pixelColor(120,65).name()=='#e6b45a'
-assert rendered(gallery.views['sam_points']).pixelColor(70,85).name()=='#123456'
+assert rendered(gallery.views['bbox']).pixelColor(125,166).name()=='#5f3f1f'
+assert rendered(gallery.views['selected_bbox']).pixelColor(79,186).name()=='#3c2814'
+obb=gallery.views['selected_obb']
+corner=obb._get_points_pixel(obb.annotations[0])[0]
+assert rendered(obb).pixelColor(*map(round,corner)).name()=='#785028'
+assert rendered(gallery.views['selected_polygon']).pixelColor(79,143).name()=='#785028'
+assert rendered(gallery.views['pose_active']).pixelColor(195,170).name()=='#e6b45a'
+assert rendered(gallery.views['sam_points']).pixelColor(201,150).name()=='#123456'
+for i,photo in enumerate(photos):
+ for view in gallery.examples.widget(i).findChildren(SmartGraphicsViewNew):
+  assert view.pixmap_item.pixmap().toImage()==photo
 assert gallery.views['obb'].display_style.font_size_px==19
 assert gallery.views['selected_obb'].DRAW_OBB_CORNER_PX==10
 assert live.display_style==initial_style and settings.current==saved

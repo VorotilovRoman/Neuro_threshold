@@ -72,11 +72,6 @@ class DraftDisplaySettings:
 
 class AppearancePreview(QWidget):
     """Examples use the production vector views with a private settings draft."""
-    FIGURES = {
-        'bbox': ('detect', 0, .5, .57, .64, .48),
-        'obb': ('obb', 1, [.20,.25, .80,.40, .70,.80, .10,.65]),
-        'polygon': ('segment', 2, [.15,.72, .25,.22, .55,.33, .75,.20, .88,.70, .50,.85]),
-    }
 
     def __init__(self, owner):
         super().__init__(owner)
@@ -84,7 +79,8 @@ class AppearancePreview(QWidget):
         from ui.task_annotations import PoseGraphicsView
         from ui.segmentation.prompt_view import PromptInputView
         from utils_new.annotations.model import PoseAnnotation, PoseSchema, ImageSize
-        from utils_new.annotations.adapters import from_legacy
+        from ui.preview_samples import CHIP, BOLT, FUSE, LEAF, PLIERS, PEAR, BGA
+        from utils_new.annotations.adapters import to_legacy
         import numpy as np
 
         self.owner = owner
@@ -101,28 +97,39 @@ class AppearancePreview(QWidget):
         self._fit_timer = QTimer(self)
         self._fit_timer.setSingleShot(True)
         self._fit_timer.timeout.connect(self._fit_visible)
+        owner.installEventFilter(self)
         self.examples.currentChanged.connect(lambda _: self._fit_timer.start(0))
-        self.background = QPixmap(240, 150)
-        self.background.fill(QColor('#303840'))
+        backgrounds = {}
 
-        def view(key, kind=SmartGraphicsViewNew):
+        def view(key, sample, kind=SmartGraphicsViewNew):
             canvas = kind(display_settings=self.provider)
             canvas.setObjectName('preview_' + key)
-            canvas.setAccessibleName(key)
+            canvas.setAccessibleName(sample.label)
             canvas.setMinimumSize(70, 112)
             canvas.setFocusPolicy(Qt.NoFocus)
             canvas.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            canvas.set_image_data(240, 150)
-            canvas.set_pixmap(self.background)
+            if sample.filename not in backgrounds:
+                backgrounds[sample.filename] = sample.load()
+            image = backgrounds[sample.filename]
+            if image.isNull():
+                # A missing resource must not prevent opening the settings.
+                image = QPixmap(556, 344)
+                image.fill(QColor('#303840'))
+                canvas.setToolTip('Не удалось открыть пример ' + sample.filename)
+            canvas.set_image_data(image.width(), image.height())
+            canvas.set_pixmap(image)
             canvas.set_display_style(label_mode='all')
             canvas.installEventFilter(self)
             self.views[key] = canvas
             return canvas
 
-        def figure(key, shape, *, selected=False, **style):
-            canvas = view(key)
-            canvas.set_annotations([self.FIGURES[shape]], 240, 150)
-            canvas.set_annotation_labels(['Класс ' + str(self.FIGURES[shape][1])])
+        def figure(key, sample, shape, *, selected=False, **style):
+            canvas = view(key, sample)
+            kind, class_id = {'bbox': ('detect', 0), 'obb': ('obb', 1), 'polygon': ('segment', 2)}[shape]
+            ann = sample.annotation(kind, class_id)
+            size = ImageSize(canvas.img_width, canvas.img_height)
+            canvas.set_annotations([to_legacy(ann, size)], size.width, size.height)
+            canvas.set_annotation_labels([sample.label])
             if selected:
                 canvas.selected_index = 0
                 canvas.set_edit_mode(True)
@@ -130,13 +137,13 @@ class AppearancePreview(QWidget):
                 canvas.set_display_style(**style)
             return canvas
 
-        self._page('Фигуры', [(title, figure(shape, shape)) for shape, title in
+        self._page('Фигуры', [(title, figure(shape, CHIP, shape)) for shape, title in
                               (('bbox', 'BBox'), ('obb', 'OBB'), ('polygon', 'Полигон'))])
-        selected_object = figure('selected_object', 'bbox')
+        selected_object = figure('selected_object', BOLT, 'bbox')
         selected_object.selected_index = 0
         self._page('Выделение', [('Выделение без правки', selected_object)] +
-                   [(title, figure('selected_' + shape, shape, selected=True)) for shape, title in
-                    (('bbox', 'Правка BBox'), ('obb', 'Правка OBB: углы, стороны, вращение'),
+                   [(title, figure('selected_' + shape, BOLT, shape, selected=True)) for shape, title in
+                    (('bbox', 'Правка BBox'), ('obb', 'Правка OBB и вращение'),
                      ('polygon', 'Правка вершин полигона'))])
 
         drawings = []
@@ -144,63 +151,69 @@ class AppearancePreview(QWidget):
                                  ('draw_obb', 'Построение OBB', 'obb'),
                                  ('draw_polygon', 'Полигон кликами', 'segment'),
                                  ('draw_freehand', 'Полигон свободной линией', 'segment_line')):
-            canvas = view(key)
+            canvas = view(key, FUSE)
             canvas.set_drawing_tool(tool)
             if tool == 'rect':
+                box = FUSE.annotation('detect').points_px.tolist()
                 canvas.drawing = True
-                canvas.start_point, canvas.current_point = (40, 55), (195, 120)
-                canvas.cursor_scene_pos = (195, 120)
+                canvas.start_point, canvas.current_point = box[0], box[2]
+                canvas.cursor_scene_pos = canvas.current_point
             elif tool == 'obb':
+                corners = FUSE.annotation('obb').points_px.tolist()
                 canvas.obb_draw_stage = 2
-                canvas.obb_draw_p1, canvas.obb_draw_p2, canvas.obb_draw_cursor = (35, 45), (185, 70), (170, 120)
+                canvas.obb_draw_p1, canvas.obb_draw_p2, canvas.obb_draw_cursor = corners[:3]
             elif tool == 'segment':
-                canvas.temp_polygon_points = [(40, 110), (65, 40), (125, 55)]
-                canvas.temp_polygon_cursor = (195, 105)
+                canvas.temp_polygon_points = list(FUSE.outline[:10])
+                canvas.temp_polygon_cursor = FUSE.outline[10]
             else:
-                canvas.freehand_points = [(40, 110), (55, 65), (90, 40), (135, 55), (195, 105)]
+                canvas.freehand_points = list(FUSE.outline)
             drawings.append((title, canvas))
         self._page('Рисование', drawings)
         self._page('Заливка', [
-            ('Полупрозрачная заливка класса', figure('class_fill', 'polygon', fill_annotations=True)),
-            ('Непрозрачная заливка объекта', figure('solid_fill', 'obb', fill_white=True)),
-            ('Подпись при скрытом контуре', figure('label_only', 'bbox', show_frames=False)),
+            ('Полупрозрачная заливка класса', figure('class_fill', LEAF, 'polygon', fill_annotations=True)),
+            ('Непрозрачная заливка объекта', figure('solid_fill', LEAF, 'polygon', fill_white=True)),
+            ('Подпись при скрытом контуре', figure('label_only', LEAF, 'bbox', show_frames=False)),
         ])
 
         pose_examples = []
         for key, title, selected in (('pose', 'Видимые (v=2) и скрытая (v=1) точки', False),
                                       ('pose_active', 'Активная точка, подписи и связи', True)):
-            canvas = view(key, PoseGraphicsView)
-            canvas.schema = PoseSchema(('A', 'B', 'C', 'D'), ((0, 1), (1, 2)))
-            canvas.set_annotations([self.FIGURES['bbox']], 240, 150)
-            canvas.set_annotation_labels(['Изделие'])
-            canvas.pose_data = [PoseAnnotation(from_legacy(self.FIGURES['bbox'], ImageSize(240, 150)),
-                                              np.array([[60,100,2], [120,65,2], [185,100,1], [0,0,0]]))]
+            canvas = view(key, PLIERS, PoseGraphicsView)
+            canvas.schema = PoseSchema(('Губки', 'Ось', 'A', 'B', 'C'), ((0, 1), (1, 2), (1, 3)))
+            canvas.show_names = selected
+            bbox = PLIERS.annotation('detect')
+            size = ImageSize(canvas.img_width, canvas.img_height)
+            canvas.set_annotations([to_legacy(bbox, size)], size.width, size.height)
+            canvas.set_annotation_labels([PLIERS.label])
+            canvas.pose_data = [PoseAnnotation(bbox, np.array([
+                [53, 172, 1], [195, 170, 2], [507, 73, 2], [507, 260, 2], [0, 0, 0],
+            ]))]
             if selected:
                 canvas.selected_index, canvas.active_point = 0, 1
             pose_examples.append((title, canvas))
-        self._page('Поза', pose_examples, 'Точка v=0 пропущена и не рисуется; v=1 показана без заливки.')
+        self._page('Поза', pose_examples, 'Точка v=0 пропущена и не рисуется. Точка v=1 показана без заливки.')
 
-        points = view('sam_points', PromptInputView)
+        points = view('sam_points', PEAR, PromptInputView)
         points.region_percent = None
         points.prompt_strokes = [{'label': label, 'radius': 0, 'points': [point]}
-                                 for label, point in ((1, (70, 85)), (0, (170, 85)))]
-        strokes = view('sam_strokes', PromptInputView)
+                                 for label, point in ((1, (201, 150)), (0, (455, 88)))]
+        strokes = view('sam_strokes', PEAR, PromptInputView)
         strokes.region_percent = None
         strokes.prompt_strokes = [
-            {'label': 1, 'radius': 0, 'points': [(35,95), (65,65), (95,90)]},
-            {'label': 0, 'radius': 0, 'points': [(140,95), (170,65), (200,90)]},
+            {'label': 1, 'radius': 0, 'points': [(154, 133), (180, 155), (219, 172), (305, 189)]},
+            {'label': 0, 'radius': 0, 'points': [(338, 54), (385, 82), (428, 104), (473, 144)]},
         ]
-        brush = view('sam_brush', PromptInputView)
+        brush = view('sam_brush', PEAR, PromptInputView)
         brush.region_percent = None
-        brush.prompt_strokes = [dict(stroke, radius=6) for stroke in strokes.prompt_strokes]
-        mask = view('sam_mask', PromptInputView)
-        mask.region_percent = 80
-        mask.prompt_preview = [self.FIGURES['polygon']]
+        brush.prompt_strokes = [dict(stroke, radius=15) for stroke in strokes.prompt_strokes]
+        mask = view('sam_mask', PEAR, PromptInputView)
+        mask.set_prompt_box(PEAR.annotation('detect').points_px[[0, 2]].ravel().tolist())
+        mask.prompt_preview = [to_legacy(PEAR.annotation('segment'), ImageSize(mask.img_width, mask.img_height))]
         self._page('SAM', [('Точки объекта и фона', points), ('Штрихи объекта и фона', strokes), ('Широкая кисть', brush),
                            ('Область и предварительная маска', mask)])
-        self.classification_label = QLabel('Класс снимка: дефект')
+        self.classification_label = QLabel('Класс снимка — ' + BGA.label)
         self.classification_label.setAlignment(Qt.AlignCenter)
-        self._page('Класс снимка', [('Classification: без рамок и точек', view('classification'))],
+        self._page('Класс снимка', [('Классификация всего снимка', view('classification', BGA))],
                    footer=self.classification_label)
 
     def _page(self, title, examples, note=None, footer=None):
@@ -228,6 +241,8 @@ class AppearancePreview(QWidget):
         self.examples.addTab(page, title)
 
     def eventFilter(self, watched, event):
+        if watched is self.owner and event.type() == QEvent.Resize:
+            self.setMaximumHeight(max(self.minimumHeight(), min(340, event.size().height() // 3)))
         if event.type() in (QEvent.Resize, QEvent.Show):
             self._fit_timer.start(0)
         return super().eventFilter(watched, event)
