@@ -14,7 +14,7 @@ setup_project_path()
 from ui.data_controls import DataControlsWidget
 
 from PyQt5.QtCore import Qt, QEvent, QTimer
-from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPixmap
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPixmap, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -24,7 +24,7 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
+    QLineEdit, QKeySequenceEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -452,7 +452,7 @@ class SettingsWidget(QWidget):
 
         # --- Навигация ---
         layout = self._add_page('Навигация')
-        navigation = QGroupBox('Горячие клавиши навигации')
+        navigation = QGroupBox('Горячие клавиши')
         navigation_layout = QGridLayout(navigation)
         navigation_layout.addWidget(QLabel('Предыдущий снимок:'), 0, 0)
         self.nav_prev_edit = QLineEdit()
@@ -462,9 +462,12 @@ class SettingsWidget(QWidget):
         self.nav_next_edit = QLineEdit()
         self.nav_next_edit.setPlaceholderText('Num+6')
         navigation_layout.addWidget(self.nav_next_edit, 1, 1)
-        navigation_help = QLabel('Примеры: Num+4, Num+6, Left, Right. Горячие клавиши не изменены.')
+        self.delete_key_edit = QKeySequenceEdit()
+        navigation_layout.addWidget(QLabel('Удалить выбранную аннотацию:'), 2, 0)
+        navigation_layout.addWidget(self.delete_key_edit, 2, 1)
+        navigation_help = QLabel('Примеры: Num+4, Num+6, Left, Right.')
         navigation_help.setWordWrap(True)
-        navigation_layout.addWidget(navigation_help, 2, 0, 1, 2)
+        navigation_layout.addWidget(navigation_help, 3, 0, 1, 2)
         layout.addWidget(navigation)
         layout.addStretch()
         self.theme_combo.currentIndexChanged.connect(self._refresh_preview)
@@ -706,6 +709,7 @@ class SettingsWidget(QWidget):
         self.thickness_spin.setValue(curr['line_thickness_px'])
         nav = curr.get('navigation_shortcuts', {}) or {}
         self.nav_prev_edit.setText(str(nav.get('prev', 'Num+4')))
+        self.delete_key_edit.setKeySequence(QKeySequence(nav.get("delete_annotation", "Del")))
         self.nav_next_edit.setText(str(nav.get('next', 'Num+6')))
         self._rebuild_palette_grid()
         self._refresh_preview()
@@ -749,6 +753,7 @@ class SettingsWidget(QWidget):
         new_settings.update(deepcopy(self._draft_display))
         nav = dict(new_settings.get('navigation_shortcuts', {}) or {})
         nav.update({
+            'delete_annotation': self.delete_key_edit.keySequence().toString(QKeySequence.PortableText),
             'prev': self.nav_prev_edit.text().strip() or 'Num+4',
             'next': self.nav_next_edit.text().strip() or 'Num+6',
         })

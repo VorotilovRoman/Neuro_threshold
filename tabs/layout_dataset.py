@@ -39,7 +39,7 @@ from utils_new.images.session import load_one_image_item
 from utils_new.images.processing import normalize_to_uint8
 from utils_new.import_export.yolo_labels import build_label_save_plan, format_label_save_confirmation, load_annotations_for_image, save_annotations_for_image
 from utils_new.annotations.geometry import order_normalized_obb_corners as canonicalize_obb_corners
-from ui.annotation_review import update_annotation_list
+from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
 
 
 # ============================================================
@@ -220,6 +220,7 @@ class Labeler(QMainWindow):
         # --- Список объектов ---
         self.btn_refine_polygons.clicked.connect(lambda: self.refine_polygons())
         self.delete_button.clicked.connect(self.delete_selected_object)
+        self.delete_shortcut = DeleteAnnotationAction(self.delete_button, self.object_list, self.image_view)
         self.delete_all_button.clicked.connect(self.delete_all_annotations)
         self.object_list.currentItemChanged.connect(self.on_object_selection_changed)
         self.object_list.itemDoubleClicked.connect(self.on_object_double_clicked)
@@ -550,9 +551,10 @@ class Labeler(QMainWindow):
         shared = getattr(self, 'auto_label_controller', None)
         if shared is not None:
             shared.refresh_protected_session()
-        if shared is not None and any(shared.source_conflicts(self.image_paths[i]) for i in indices):
+        conflicts = [self.image_paths[i] for i in indices if shared is not None and shared.source_conflicts(self.image_paths[i])]
+        if conflicts:
             QMessageBox.warning(self, 'Сохранение изменений',
-                                'Есть конфликтующие или нечитаемые TXT. Проверьте их и сохраните снимки отдельно.')
+                                'Исходный TXT изменился или недоступен для чтения:\n' + '\n'.join(conflicts))
             return False
         try:
             plan = self._confirm_label_save([self.image_paths[i] for i in indices],
@@ -1951,6 +1953,7 @@ class Labeler(QMainWindow):
 
         loaded = []
         protected = 0
+        conflict_files = []
         for i in range(len(self.image_paths)):
             if i >= len(self.all_annotations):
                 continue
@@ -1958,12 +1961,14 @@ class Labeler(QMainWindow):
             if anns is None:
                 continue
             if shared is not None and shared.source_conflicts(self.image_paths[i]):
+                self.log(f"[Save All] {self.image_paths[i]}: исходный TXT изменился или недоступен для чтения")
+                conflict_files.append(self.image_paths[i])
                 protected += 1
                 continue
             loaded.append((i, anns))
         if protected:
             self.log(f'[Save All] Пропущено конфликтующих/нечитаемых TXT: {protected}. Проверьте их отдельно.')
-            QMessageBox.warning(self, 'Save All', f'Пропущено конфликтующих/нечитаемых TXT: {protected}. Проверьте их отдельно.')
+            QMessageBox.warning(self, 'Save All', f'Исходный TXT изменился или недоступен для чтения:\n' + '\n'.join(conflict_files))
 
         if not loaded:
             QMessageBox.information(
@@ -1990,6 +1995,7 @@ class Labeler(QMainWindow):
 
         ok = 0
         err = 0
+        failures = []
         conflicts_after_confirm = 0
         for (idx, anns), (img_path, txt_path) in zip(loaded, plan.entries):
             if shared is not None and shared.source_conflicts(img_path):
@@ -2008,15 +2014,17 @@ class Labeler(QMainWindow):
                     self._after_label_saved(img_path, txt_path, index=idx)
                 else:
                     err += 1
-                    self.log(f"[Save All] ошибка записи: {txt_path}")
+                    failures.append(f"{img_path} → {txt_path}: ошибка записи")
+                    self.log(failures[-1])
             except Exception as e:
                 err += 1
-                self.log(f"[Save All] исключение для {txt_path}: {e}")
+                failures.append(f"{txt_path}: {e}")
+                self.log(failures[-1])
 
         skipped = protected + conflicts_after_confirm
         self.log(f"[Save All] сохранено: {ok}, ошибок: {err}, конфликтов: {skipped} (формат OBB: {fmt})")
         QMessageBox.information(
-            self, "Save All", f"Сохранено изображений: {ok}\nОшибок: {err}\nПропущено из-за конфликтов TXT: {skipped}"
+            self, "Save All", f"Сохранено изображений: {ok}\nОшибок: {err}\nПропущено из-за конфликтов TXT: {skipped}" + ("\n" + "\n".join(failures) if failures else "")
         )
 
     # ----------------------------------------------------------------------
@@ -2027,16 +2035,6 @@ class Labeler(QMainWindow):
             if event.modifiers()==Qt.ControlModifier and Qt.Key_0<=event.key()<=Qt.Key_9:
                 self._set_class_of_selected(event.key()-Qt.Key_0);event.accept();return
             return super().keyPressEvent(event)
-        # Delete — удалить выделенный объект (в списке или во view).
-        if event.key() == Qt.Key_Delete and event.modifiers() == Qt.NoModifier:
-            idx = self.object_list.currentRow()
-            if idx < 0:
-                idx = self.image_view.selected_index
-            if 0 <= idx < len(self.current_annotations):
-                self.delete_selected_object()
-                event.accept()
-                return
-
         # Ctrl+0..9 — установить класс выделенному объекту.
         if event.modifiers() == Qt.ControlModifier:
             key = event.key()

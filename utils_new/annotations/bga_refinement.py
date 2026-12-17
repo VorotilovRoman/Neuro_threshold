@@ -259,7 +259,7 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
                         (sy+dy*distances)[:,None]) - sample(sm, (sx-dx*distances)[:,None],
                         (sy-dy*distances)[:,None]))[:,0]
                     measured_support = float(np.mean(measured[visible] >= threshold))
-                    if (measured_support >= max(min_support, original_support-.08) and
+                    if (measured_support >= original_support-.08 and
                             float(np.median(measured[visible])) >= .80*original_strength):
                         rr, signed = adjusted, measured
                         break
@@ -296,6 +296,14 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
             gain = float(np.median(signed[common])-np.median(old_e[common]))
             quality = support + .22*float(np.clip(np.median(signed[visible])/threshold, 0, 3)) + .12*iou
             candidates.append((quality, contour, mask, support, iou, ratio, run, gain, int(at_frame.sum())))
+    if not candidates and smooth_contour and smooth_rejected:
+        plain, diagnostic, _ = refine(image, p, neighbors, margin=margin, min_support=min_support,
+                                      min_iou=min_iou, smooth_contour=False)
+        visible = plain if plain is not None else diagnostic.get('candidate_px')
+        if visible is not None:
+            # Expose the ordinary measurement for review when smoothing lost the evidence.
+            diagnostic.update(status='review', reason='plain_boundary_only', candidate_px=np.asarray(visible).tolist())
+            return None, diagnostic, bounds
     if not candidates:
         return reject('smooth_boundary_not_supported' if smooth_contour and smooth_rejected else 'no_valid_candidate')
     candidates.sort(key=lambda c: c[0], reverse=True)
@@ -438,7 +446,7 @@ def smooth_original(points, size, neighbors, min_iou):
     return contour, dict(status='refined', reason='geometry_only', iou=iou), bounds
 
 
-def _force_ellipse(points, size):
+def _force_ellipse(points, size, strength=1.):
     """Match centroid, principal axes and area independently of vertex density."""
     lo, hi = points.min(axis=0), points.max(axis=0)
     span = hi - lo
@@ -459,6 +467,18 @@ def _force_ellipse(points, size):
     radii *= np.sqrt(area_px / (np.pi * radii.prod()))
     angles = np.linspace(0, 2*np.pi, 128, endpoint=False)
     ellipse = center + (np.column_stack((np.cos(angles), np.sin(angles))) * radii) @ axes.T
+    if strength < 1.:
+        # Match perimeter positions in the same winding, anchored at the first vertex.
+        perimeter = np.vstack((points, points[0]))
+        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(perimeter, axis=0), axis=1))]
+        phase = arc / arc[-1]
+        samples = np.unique(np.r_[phase[:-1], np.arange(128)/128])
+        source = np.column_stack([np.interp(samples, phase, col) for col in perimeter.T])
+        initial = ((points[0]-center) @ axes) / radii
+        orientation = np.sign(cv2.contourArea(((points-lo)/span).astype(np.float32), oriented=True))
+        angle = np.arctan2(initial[1], initial[0]) + samples * 2*np.pi * orientation * np.linalg.det(axes)
+        target = center + (np.column_stack((np.cos(angle), np.sin(angle))) * radii) @ axes.T
+        ellipse = source + strength * (target-source)
     return clip_visible_contour(ellipse, (0, 0, *size))
 
 
@@ -489,7 +509,7 @@ def _remove_retraced_edges(points):
 
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False,
+                       min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False, oval_strength=1.,
                        alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
@@ -506,25 +526,41 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     h, w = image.shape[:2]
     if alternate_image is not None and alternate_image.shape[:2] != (h, w):
         raise ValueError('Alternate image must preserve the source geometry')
+    if not 0 <= oval_strength <= 1:
+        raise ValueError("Степень округления должна быть от 0 до 1")
     size = ImageSize(w, h)
     rows = {}
     retraced_sources = {}
+    invalid_geometry = {}
     for index, ann in enumerate(annotations):
         if ann and ann[0] == 'segment':
+            p = None
             try:
                 canonical = from_legacy(ann, size)
                 p = canonical.points_px
                 if np.any(p < 0) or np.any(p > [w, h]):
-                    raise ValueError('Invalid source polygon')
+                    raise ValueError('Координаты выходят за границы снимка')
                 if not Polygon(p).is_valid:
                     cleaned = _remove_retraced_edges(p)
                     if len(cleaned) < 3 or not Polygon(cleaned).is_valid:
-                        raise ValueError('Invalid source polygon')
+                        raise ValueError('Некорректная геометрия полигона')
                     retraced_sources[index] = p
                     p = cleaned
                 rows[index] = (canonical.class_id, p)
-            except (ValueError, TypeError, IndexError, OverflowError):
-                pass
+            except (ValueError, TypeError, IndexError, OverflowError) as exc:
+                # A zero signed area (e.g. a bow tie) can fail the adapter before
+                # points_px exists. Recover finite coordinates for the overlay only.
+                if p is None and len(ann) == 3:
+                    try:
+                        p = np.asarray(ann[2], dtype=float).reshape(-1, 2) * [w, h]
+                    except (TypeError, ValueError, OverflowError):
+                        p = None
+                visible = p if p is not None and len(p) >= 3 and np.all((p >= 0) & (p <= [w,h])) else None
+                message = str(exc)
+                if visible is not None and not Polygon(visible).is_valid:
+                    from shapely.validation import explain_validity
+                    message = explain_validity(Polygon(visible)).replace('Self-intersection', 'Самопересечение')
+                invalid_geometry[index] = (visible, message)
     smooth_contour = smooth_contour or smooth_fallback
     targets = list(dict.fromkeys(indices))
     proposed = []
@@ -537,8 +573,13 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         if not 0 <= index < len(annotations) or not annotations[index] or annotations[index][0] != 'segment':
             raise ValueError('Refinement target is not a Segment')
         if index not in rows:
+            points, message = invalid_geometry[index]
+            region = None
+            if points is not None:
+                region = (*np.maximum(0, np.floor(points.min(axis=0)-8)).astype(int),
+                          *np.minimum([w, h], np.ceil(points.max(axis=0)+8)).astype(int))
             invalid.append(dict(index=index, status='review', reason='invalid_source_polygon',
-                                original=None, candidate=None, replacement=None, bounds=None))
+                                original=points, geometry_error=message, candidate=None, replacement=None, bounds=region))
         else:
             cid, p = rows[index]
             neighbors = [q for j, (_, q) in rows.items() if j != index]
@@ -568,11 +609,11 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     checkpoint()
     result = invalid
     for index, cid, old, new, info, bounds in proposed:
-        if round_oval:
+        if round_oval and oval_strength > 0:
             checkpoint()
             # Resolve search conflicts first. Rejected suggestions never seed the ellipse.
             base = old if new is None else new
-            ellipse = _force_ellipse(base, (w, h))
+            ellipse = _force_ellipse(base, (w, h), oval_strength)
             if ellipse is None:
                 new = None
                 info = dict(status='unchanged', reason='oval_failed')
@@ -581,7 +622,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 new = ellipse
                 prior, shape = Polygon(old), Polygon(new)
                 info = dict(status='refined', reason='geometry_only', oval_applied=True,
-                            oval_source=source, search_reason=info.get('search_reason', info['reason']),
+                            oval_source=source, oval_strength=oval_strength, search_reason=info.get('search_reason', info['reason']),
                             input_source=info.get('input_source', 'raw'),
                             iou=prior.intersection(shape).area / prior.union(shape).area)
                 lo = np.maximum(0, np.floor(new.min(axis=0) - 4)).astype(int)

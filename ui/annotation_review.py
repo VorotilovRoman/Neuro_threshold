@@ -3,13 +3,30 @@
 from pathlib import Path
 
 from PyQt5.QtCore import QSettings, QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStyle, QTabWidget, QVBoxLayout, QWidget
+from PyQt5.QtGui import QColor, QKeySequence
+from PyQt5.QtWidgets import QAction, QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStyle, QTabWidget, QVBoxLayout, QWidget
 
 from ui.dataset_audit.workers import AuditWorker
 from ui.workspace_ui import configure_item_view
 from utils_new.annotations.processing import find_strong_overlaps, format_annotation_display, normalized_annotation
 from utils_new.dataset_audit.annotation_review import AnnotationReviewJob
+
+
+class DeleteAnnotationAction(QAction):
+    def __init__(self, button, *widgets):
+        from ui.settings_service import settings
+        super().__init__(button)
+        self.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        self.setAutoRepeat(False)
+        self.triggered.connect(button.click)
+        for widget in widgets:
+            widget.addAction(self)
+        settings.settings_changed.connect(self.configure)
+        self.configure(settings.current)
+
+    def configure(self, config):
+        binding = config.get('navigation_shortcuts', {}).get('delete_annotation', 'Del')
+        self.setShortcut(QKeySequence(binding))
 
 
 def update_annotation_list(list_widget, annotations, image_width, image_height):

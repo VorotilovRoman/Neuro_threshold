@@ -32,7 +32,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source as source_dialogs
-from ui.annotation_review import update_annotation_list
+from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
 from ui.image_view import numpy_to_qpixmap, set_fill_color_button_preview
 from ui.settings_service import settings
 from ui_tabs.viewing_dataset_ui import setup_viewing_dataset_ui
@@ -171,6 +171,7 @@ class ViewingDataset(QMainWindow):
         self.btn_save.clicked.connect(self.save_current_annotations)
         self.btn_save_all.clicked.connect(self.save_all_annotations)
         self.btn_delete.clicked.connect(self.delete_selected_object)
+        self.delete_shortcut = DeleteAnnotationAction(self.btn_delete, self.coord_list, self.viewer, self.crop_view)
         self.btn_load_labels.clicked.connect(self.load_labels_folder)
         self.btn_load_masks.clicked.connect(self.load_masks_folder)
         self.opacity_slider.valueChanged.connect(self.on_opacity_changed)
@@ -969,6 +970,7 @@ class ViewingDataset(QMainWindow):
         if plan is None:
             return
 
+        failures = []
         success_count = error_count = 0
         for idx, anns in loaded:
             path = self._resolve_save_path_for_img(self.image_paths[idx])
@@ -982,10 +984,12 @@ class ViewingDataset(QMainWindow):
                     self._after_label_saved(self.image_paths[idx], path)
                 else:
                     error_count += 1
-                    self.log(f"[Save All] ошибка записи: {path}")
+                    failures.append(f"{path}: ошибка записи")
+                    self.log(failures[-1])
             except Exception as exc:
                 error_count += 1
-                self.log(f"[Save All] исключение для {path}: {exc}")
+                failures.append(f"{path}: {exc}")
+                self.log(failures[-1])
         self.log(
             f"[Save All] сохранено: {success_count}, ошибок: {error_count} "
             f"(формат OBB: {fmt})"
@@ -993,7 +997,7 @@ class ViewingDataset(QMainWindow):
         QMessageBox.information(
             self,
             "Save All",
-            f"Сохранено изображений: {success_count}\nОшибок: {error_count}",
+            f"Сохранено изображений: {success_count}\nОшибок: {error_count}" + ("\n" + "\n".join(failures) if failures else ""),
         )
 
     # ------------------------------------------------------------------

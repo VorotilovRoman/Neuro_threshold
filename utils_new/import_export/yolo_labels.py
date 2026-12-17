@@ -272,9 +272,12 @@ def save_annotations_for_image(annotations, label_path, image_path,
                                obb_as_xywhr=False):
     """Prevent Save All from using the current (different) image dimensions."""
     from utils_new.import_export.images import image_size_from_file
-    width, height = image_size_from_file(image_path)
-    return save_annotations(annotations, label_path, width, height,
-                            obb_as_xywhr=obb_as_xywhr)
+    try:
+        width, height = image_size_from_file(image_path)
+        return save_annotations(annotations, label_path, width, height,
+                                obb_as_xywhr=obb_as_xywhr, raise_errors=True)
+    except (OSError, ValueError, TypeError, cv2.error) as exc:
+        raise ValueError(f'{image_path} → {label_path}: {exc}') from exc
 
 
 def _tolerant_editor_rows(path, size, format_hint='auto'):
@@ -363,23 +366,24 @@ def _editor_recovery_row(ann):
     return f'{cls} ' + ' '.join(format(float(x), '.17g') for x in coords)
 
 
-def save_annotations(annotations, txt_path, img_w, img_h, obb_as_xywhr=False):
+def save_annotations(annotations, txt_path, img_w, img_h, obb_as_xywhr=False, *, raise_errors=False):
     """Save valid rows strictly; isolate recoverable invalid rows.
 
     A failed precision check for valid input must never trigger a less strict
     writer. Build every row before the one atomic filesystem replacement.
     """
+    row_number = None
     try:
         size = ImageSize(int(img_w), int(img_h))
         rows = []
         obb_format = 'xywhr' if obb_as_xywhr else 'corners'
-        for ann in annotations:
+        for row_number, ann in enumerate(annotations, 1):
             try:
                 canonical = from_legacy(ann, size)
                 row = serialize_yolo_labels([canonical], size, obb_format=obb_format)
-            except (TypeError, ValueError, cv2.error):
+            except (TypeError, ValueError, cv2.error) as serialization_error:
                 if obb_as_xywhr:
-                    return False
+                    raise serialization_error
                 raw = _editor_recovery_row(ann)
                 hint = 'obb_corners' if ann[0] == 'obb' else ann[0]
                 try:
@@ -391,13 +395,17 @@ def save_annotations(annotations, txt_path, img_w, img_h, obb_as_xywhr=False):
                     row = raw + '\n'
                 else:
                     # Valid input that could not be serialized safely: abort.
-                    return False
+                    raise serialization_error
             rows.append(row)
+        row_number = None
         path = Path(txt_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(path, ''.join(rows))
         return True
-    except (OSError, TypeError, ValueError, IndexError, OverflowError, cv2.error):
+    except (OSError, TypeError, ValueError, IndexError, OverflowError, cv2.error) as exc:
+        if raise_errors:
+            context = f'Объект №{row_number}: ' if row_number is not None else ''
+            raise ValueError(f'{context}{exc}') from exc
         return False
 
 
@@ -416,7 +424,7 @@ class LabelSavePlan:
 
 def build_label_save_plan(entries):
     """Refuse collisions; count only existing *destination* .txt files."""
-    seen = set()
+    seen = {}
     normalized = []
     for image, destination in entries:
         image = str(image)
@@ -425,8 +433,8 @@ def build_label_save_plan(entries):
             raise ValueError(f'Expected YOLO .txt destination: {destination}')
         key = str(Path(destination).resolve()).casefold()
         if key in seen:
-            raise ValueError(f'Duplicate output label path: {destination}')
-        seen.add(key)
+            raise ValueError(f'Duplicate output label path: {destination} ({seen[key]}, {image})')
+        seen[key] = image
         normalized.append((image, destination))
     if not normalized:
         raise ValueError('No loaded image annotations to save')

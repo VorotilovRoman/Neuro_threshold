@@ -63,7 +63,8 @@ class SettingsManager(QObject):
             "dataset_class_palette": deepcopy(DEFAULT_DATASET_CLASS_PALETTE_BGR),
             "navigation_shortcuts": {
                 "prev": "Num+4",
-                "next": "Num+6"
+                "next": "Num+6",
+                "delete_annotation": "Del"
             }
         }
         self.defaults.update(deepcopy(DISPLAY_DEFAULTS))

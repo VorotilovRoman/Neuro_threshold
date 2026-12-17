@@ -2,10 +2,10 @@
 from concurrent.futures import CancelledError
 from collections import Counter
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QSettings, Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
-    QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget, QMessageBox)
+    QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget)
 from ui.segmentation.jobs import BackgroundTask
 
 
@@ -25,6 +25,7 @@ REASONS = {
     'non_star_shaped_prior': 'Сложная форма исходного контура',
     'invalid_radial_prior': 'Неустойчивый исходный контур',
     'no_valid_candidate': 'Подходящий контур не найден',
+    'plain_boundary_only': 'Сглаживание не подтверждено. Показана граница обычного поиска',
     'smooth_boundary_not_supported': 'Гладкая граница не подтверждена снимком',
     'weak_or_occluded_boundary': 'Слабая или перекрытая граница',
     'competing_boundaries': 'Несколько вероятных границ',
@@ -218,7 +219,7 @@ class PolygonRefinementDialog(QDialog):
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение полигонов БГА')
         available = (parent or self).screen().availableGeometry()
-        self.resize(min(1120, int(available.width() * .94)), min(740, int(available.height() * .90)))
+        self.resize(min(1456, available.width() - 16), min(962, available.height() - 48))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         body = QHBoxLayout()
@@ -261,6 +262,9 @@ class PolygonRefinementDialog(QDialog):
         self.round_oval.setToolTip('Заменить каждый корректный полигон эллипсом даже при отказе поиска. Возможны пересечения с соседями.')
         self.round_oval.toggled.connect(self.clear_preview)
         form.addRow(self.round_oval)
+        self.oval_strength = self._spin(0., 1., 1., .05, '0 — результат выбранного метода, 1 — правильный овал.')
+        form.addRow('Степень округления:', self.oval_strength)
+        self.oval_strength.valueChanged.connect(self.clear_preview)
         form.addRow('Запас области:', self.margin)
         form.addRow('Подтверждение:', self.support)
         form.addRow('Минимальный IoU:', self.iou)
@@ -296,6 +300,9 @@ class PolygonRefinementDialog(QDialog):
         self.progress = QProgressBar()
         self.progress.hide()
         left.addWidget(self.progress)
+        self.select_all = QCheckBox('Отметить все предложения')
+        self.select_all.clicked.connect(self._toggle_all)
+        left.addWidget(self.select_all)
         self.list = QListWidget()
         self.list.setMinimumHeight(80)
         self.list.currentRowChanged.connect(self.show_preview)
@@ -334,7 +341,29 @@ class PolygonRefinementDialog(QDialog):
         for control in (self.scope, self.margin, self.support, self.iou):
             signal = control.currentIndexChanged if control is self.scope else control.valueChanged
             signal.connect(self.clear_preview)
+        self.preferences = QSettings("NeuroThreshold", "PolygonRefinement") if parent is not None else None
+        self.dropdowns = {'method': self.method, 'scope': self.scope, 'histogram': self.histogram_mode}
+        self.numbers = {'margin': self.margin, 'support': self.support, 'iou': self.iou, 'strength': self.oval_strength}
+        if self.preferences is not None:
+            for key, control in self.dropdowns.items():
+                index = control.findData(self.preferences.value(key, control.currentData()))
+                if index >= 0:
+                    control.setCurrentIndex(index)
+            for key, control in self.numbers.items():
+                control.setValue(self.preferences.value(key, control.value(), type=float))
+            self.round_oval.setChecked(self.preferences.value('force', False, type=bool))
         self.update_scope()
+
+    def _toggle_all(self, checked):
+        self.list.blockSignals(True)
+        try:
+            for i in range(self.list.count()):
+                item = self.list.item(i)
+                if item.flags() & Qt.ItemIsUserCheckable:
+                    item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        finally:
+            self.list.blockSignals(False)
+        self.update_apply()
 
     def update_scope(self):
         dataset = self.scope.currentData() == 'dataset'
@@ -351,6 +380,8 @@ class PolygonRefinementDialog(QDialog):
             label = self.options.layout().labelForField(control)
             if label:
                 label.setEnabled(not only)
+        self.oval_strength.setEnabled(self.round_oval.isChecked())
+        self.select_all.setVisible(bool(self.rows) and not dataset)
         self.list.setVisible(bool(self.rows) and not dataset)
         self.legend.setVisible(not dataset)
         self.apply_button.setVisible(not dataset)
@@ -403,7 +434,7 @@ class PolygonRefinementDialog(QDialog):
         elif self.method.currentData() == 'smooth_fallback':
             params['smooth_fallback'] = True
         if self.round_oval.isChecked():
-            params['round_oval'] = True
+            params.update(round_oval=self.oval_strength.value() > 0, oval_strength=self.oval_strength.value())
         mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
         if mode != 'raw' and self.histogram_options:
@@ -451,6 +482,7 @@ class PolygonRefinementDialog(QDialog):
         self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
                              f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}"
                              + ("\nОтметьте нужные сглаженные полигоны." if rounded and not self.round_oval.isChecked() else ""))
+        self.select_all.show()
         self.list.show()
         self.list.blockSignals(True)
         try:
@@ -506,10 +538,14 @@ class PolygonRefinementDialog(QDialog):
         if record['bounds'] is None:
             detail += ' · Показан весь снимок'
         if record.get('oval_applied'):
-            detail = {'original': 'Эллипс по исходному полигону', 'smoothed': 'Эллипс по сглаженному полигону',
-                      'refined': 'Эллипс по уточнённой границе'}[record['oval_source']]
+            detail = {'original': 'Округление исходного полигона', 'smoothed': 'Округление сглаженного полигона',
+                      'refined': 'Округление уточнённой границы'}[record['oval_source']]
         if record.get('search_reason') and record['search_reason'] != 'geometry_only':
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
+        if record.get('geometry_error'):
+            detail += ' · ' + record['geometry_error']
+        if record.get('oval_applied'):
+            detail += f" · Степень {record.get('oval_strength', 1):.2f}"
         if record.get('retraced_edges_removed'):
             detail += ' · Убран обратный проход по ребру исходного контура'
         if record.get('smoothing_reason'):
@@ -555,17 +591,6 @@ class PolygonRefinementDialog(QDialog):
         if selected is None:
             return
         row, record, replacement = selected
-        reason = REASONS.get(record['reason'], record['reason'])
-        if QMessageBox.question(self, 'Неподтверждённый контур',
-                f"Объект #{record['index']+1}: {reason}.\n"
-                'Принять этот контур вручную, несмотря на предупреждение алгоритма?\n'
-                'Проверьте границу и перекрытия с соседями. '
-                'Исходная метка будет заменена только после «Принять отмеченные».',
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
-        current = self._selected_review()
-        if current is None or current[1] is not record:
-            return
         self.manual_replacements[record['index']] = replacement
         item = self.list.item(row)
         item.setText(f"#{record['index']+1} — Разрешён вручную")
@@ -579,6 +604,12 @@ class PolygonRefinementDialog(QDialog):
             (row['replacement'] is not None or row['index'] in self.manual_replacements)
             and self.list.item(i).checkState() == Qt.Checked
             for i,row in enumerate(self.rows) if i < self.list.count())
+        total = sum(bool(self.list.item(i).flags() & Qt.ItemIsUserCheckable) for i in range(self.list.count()))
+        self.select_all.setEnabled(total > 0)
+        state = Qt.Unchecked
+        if selected:
+            state = Qt.Checked if selected == total else Qt.PartiallyChecked
+        self.select_all.setCheckState(state)
         self.apply_button.setText(f'Принять отмеченные ({selected})')
         self.apply_button.setEnabled(self.job is None and self.scope.currentData() != 'dataset' and selected > 0)
         self.update_force()
@@ -602,6 +633,12 @@ class PolygonRefinementDialog(QDialog):
             self.accept()
 
     def done(self, result):
+        if self.preferences is not None:
+            for key, control in self.dropdowns.items():
+                self.preferences.setValue(key, control.currentData())
+            for key, control in self.numbers.items():
+                self.preferences.setValue(key, control.value())
+            self.preferences.setValue('force', self.round_oval.isChecked())
         job, self.job = self.job, None
         if job is not None:
             job.close()

@@ -205,6 +205,8 @@ class EditorRefinementTests(unittest.TestCase):
         result = refine_annotations(image, rows, [0, 1])
         self.assertTrue(all(row['replacement'] is None for row in result))
         self.assertEqual(result[1]['reason'], 'invalid_source_polygon')
+        self.assertIn('Самопересечение', result[1]['geometry_error'])
+        self.assertIsNotNone(result[1]['bounds'])
         with self.assertRaises(ValueError):
             refine_annotations(image, [('detect', 0, .5,.5,.2,.2)], [0])
 
@@ -424,6 +426,18 @@ class SmoothContourTests(unittest.TestCase):
             before, after = Polygon(points), Polygon(result['candidate'])
             self.assertLess(after.convex_hull.area - after.area,
                             .5 * (before.convex_hull.area - before.area))
+
+    def test_oval_strength_endpoints_and_intermediate(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.zeros((120, 120), np.uint8)
+        rows = [('segment', 1, [.2,.2,.35,.15,.5,.2,.6,.4,.5,.55,.3,.5])]
+        def run(strength):
+            return refine_annotations(image, rows, [0], round_oval=True, oval_strength=strength)[0]
+        self.assertIsNone(run(0)['replacement'])
+        partial, complete = run(.35), run(1)
+        self.assertEqual(partial['replacement'][:2], ('segment', 1))
+        self.assertGreater(partial['iou'], complete['iou'])
+        self.assertLess(partial['iou'], 1.)
 
     def test_optional_oval_and_batch_parity(self):
         from threading import Event
@@ -653,30 +667,30 @@ def preview():
     assert not d.apply_button.isEnabled() and d.force_button.isEnabled()
     return d
 d=preview()
-with patch.object(QMessageBox,'question',return_value=QMessageBox.No):
-    d.force_selected()
 assert not d.manual_replacements and not d.apply_button.isEnabled()
 d.list.setCurrentRow(1)
 assert not d.force_button.isEnabled()
 d.list.setCurrentRow(0)
-with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+with patch.object(QMessageBox,'question',side_effect=AssertionError('extra confirmation')):
     d.force_selected()
 assert d.apply_button.isEnabled() and not d.force_button.isEnabled()
 assert d.rows[0]['replacement'] is None and rows==before
-d.list.item(0).setCheckState(Qt.Unchecked)
+d.select_all.click()
 assert not d.apply_button.isEnabled()
-d.list.item(0).setCheckState(Qt.Checked)
+d.select_all.click()
+assert d.list.item(0).checkState() == Qt.Checked
+assert not (d.list.item(1).flags() & Qt.ItemIsUserCheckable)
 d.scope.setCurrentIndex(d.scope.findData('dataset'))
 assert not d.manual_replacements and not d.apply_button.isEnabled() and d.force_button.isHidden()
 d.reject()
 assert not d.replacements
 d=preview()
-with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+with patch.object(QMessageBox,'question',side_effect=AssertionError('extra confirmation')):
     d.force_selected()
 d.reject()
 assert not d.replacements and rows==before
 d=preview()
-with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+with patch.object(QMessageBox,'question',side_effect=AssertionError('extra confirmation')):
     d.force_selected()
 d.accept_checked()
 assert d.result()==QDialog.Accepted
