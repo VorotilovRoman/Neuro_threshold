@@ -520,12 +520,14 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                                    min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
                 new, info, bounds = combine_refinement_candidates((new, info, bounds), alternate)
             # Decide only after both image sources have had a chance to succeed.
-            if smooth_fallback and not smooth_only and new is None and info['status'] == 'review':
+            if smooth_fallback and not smooth_only and new is None:
                 checkpoint()
                 rounded, diagnostic, region = smooth_original(p, (w, h), neighbors, min_iou)
                 if rounded is not None:
                     diagnostic['search_reason'] = info['reason']
                     new, info, bounds = rounded, diagnostic, region
+                else:
+                    info['smoothing_reason'] = diagnostic['reason']
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()

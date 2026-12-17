@@ -531,7 +531,7 @@ class AutoLabelController(QObject):
                       'combined': 'Обобщение результатов'}.get(mode, mode)
         active = ', '.join(k for k,v in tone.items() if v)
         action = ('Сгладить исходные полигоны без поиска границ.' if params.get('smooth_only') else
-                  'Если граница не подтверждена, автоматически сгладить исходный полигон.' if params.get('smooth_fallback')
+                  'Если поиск не предложил новую границу, сгладить исходный полигон.' if params.get('smooth_fallback')
                   else 'Применить только подтверждённые границы.')
         if params.get('round_oval'):
             action += ' Принудительно заменить все корректные полигоны эллипсами даже при отказе поиска. Возможны пересечения с соседями.'

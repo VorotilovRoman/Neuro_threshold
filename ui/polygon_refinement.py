@@ -343,7 +343,7 @@ class PolygonRefinementDialog(QDialog):
         self.method_hint.setText({
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
-            'smooth_fallback': 'Если поиск не подтвердит границу, сглаживается исходный полигон.',
+            'smooth_fallback': 'Если поиск не предложит новую границу, сглаживается исходный полигон.',
             'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
         }[method])
         for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
@@ -510,6 +510,9 @@ class PolygonRefinementDialog(QDialog):
                       'refined': 'Эллипс по уточнённой границе'}[record['oval_source']]
         if record.get('search_reason') and record['search_reason'] != 'geometry_only':
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
+        if record.get('smoothing_reason'):
+            reason = record['smoothing_reason']
+            detail += ' · Сглаживание: ' + REASONS.get(reason, reason)
         if record.get('support') is not None:
             detail += f" · Подтверждение: {record['support']:.1%}"
         if record.get('iou') is not None:

@@ -355,7 +355,20 @@ class SmoothContourTests(unittest.TestCase):
         self.assertEqual(rows[1]['replacement'], expected['replacement'])
         with patch('utils_new.annotations.bga_refinement.refine',
                    return_value=(None, dict(status='unchanged', reason='no_clear_improvement'), None)):
-            self.assertIsNone(refine_annotations(wide, ann, [0], smooth_fallback=True)[0]['replacement'])
+            from threading import Event
+            from ui.polygon_refinement import refine_dataset_frame
+            result = refine_annotations(wide, ann, [0], smooth_fallback=True)[0]
+            self.assertEqual(result['search_reason'], 'no_clear_improvement')
+            self.assertEqual(result['reason'], 'geometry_only')
+            expected = refine_annotations(wide, ann, [0], smooth_only=True)[0]['replacement']
+            self.assertIsNotNone(expected)
+            self.assertEqual(result['replacement'], expected)
+            frame = refine_dataset_frame(wide, ann, {'smooth_fallback': True}, Event())
+            self.assertEqual(frame.annotations[0], expected)
+            self.assertEqual(frame.refinement_counts['smoothed'], 2)
+            blocked = refine_annotations(wide, ann, [0], smooth_fallback=True, min_iou=1)[0]
+            self.assertIsNone(blocked['replacement'])
+            self.assertEqual(blocked['smoothing_reason'], 'unsafe_smoothing')
 
     def test_round_two_bumps_even_without_contrast_gain(self):
         from utils_new.annotations.bga_refinement import refine_annotations
