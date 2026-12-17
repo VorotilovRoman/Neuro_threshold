@@ -309,7 +309,7 @@ with TemporaryDirectory() as directory:
         dialog=next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog))
         assert dialog.scope.currentData()=='dataset'
         assert dialog.scope.findData('all')>=0
-        dialog.smooth_contour.setChecked(False)
+        dialog.method.setCurrentIndex(dialog.method.findData('search'))
         dialog.start()
     with patch('utils_new.annotations.bga_refinement.refine_annotations',side_effect=fake_refine):
         with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
@@ -393,7 +393,7 @@ with TemporaryDirectory() as directory:
         label.write_text(original)
     load(paths)
     dialog = PolygonRefinementDialog(paths[0], owner.current_annotations, 0, None, dataset_count=2)
-    getattr(dialog, option).setChecked(True)
+    dialog.method.setCurrentIndex(dialog.method.findData(option))
     dialog.scope.setCurrentIndex(dialog.scope.findData('dataset'))
     dialog.start()
     assert dialog.dataset_parameters[option]

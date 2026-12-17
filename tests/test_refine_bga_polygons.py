@@ -219,14 +219,15 @@ with TemporaryDirectory() as tmp:
     stamp = file_stat_signature(path)
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
-        assert d.smooth_contour.isChecked()
+        assert d.method.currentData() == 'smooth' and d.method.count() == 4
+        d.resize(750, 440)
         if mode == 'fallback':
-            d.smooth_fallback.setChecked(True)
+            d.method.setCurrentIndex(d.method.findData('smooth_fallback'))
         if mode == 'smooth':
-            d.smooth_only.setChecked(True)
+            d.method.setCurrentIndex(d.method.findData('smooth_only'))
             assert not d.histogram_mode.isEnabled()
         if mode == 'accept':
-            d.smooth_contour.setChecked(False)
+            d.method.setCurrentIndex(d.method.findData('search'))
         d.start()
         timer = QTimer(d)
         timer.setInterval(20)
@@ -235,13 +236,15 @@ with TemporaryDirectory() as tmp:
                 timer.stop()
                 assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
                 assert d.apply_button.isEnabled() == (mode not in ('smooth', 'fallback'))
+                assert d.preview.contentsRect().size().expandedTo(d.preview.pixmap().size()) == d.preview.contentsRect().size()
+                assert not d.list.isHidden()
                 assert d.rows[0].get('smooth_contour', False) == (mode == 'cancel')
                 d.list.item(0).setCheckState(Qt.Unchecked)
                 assert not d.apply_button.isEnabled()
                 d.list.item(0).setCheckState(Qt.Checked)
                 assert d.apply_button.isEnabled()
                 if mode == 'cancel':
-                    d.smooth_contour.setChecked(False)
+                    d.method.setCurrentIndex(d.method.findData('search'))
                     assert not d.rows and not d.apply_button.isEnabled()
                     d.reject()
                 else:

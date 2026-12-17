@@ -5,7 +5,7 @@ from collections import Counter
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
-    QPushButton, QComboBox, QCheckBox, QWidget, QMessageBox)
+    QPushButton, QComboBox, QScrollArea, QSizePolicy, QWidget, QMessageBox)
 from ui.segmentation.jobs import BackgroundTask
 
 
@@ -175,6 +175,28 @@ class RefinementTask(BackgroundTask):
             self.publish(self.failed, str(exc))
 
 
+class _ContourPreview(QLabel):
+    """Fit the original preview on every resize without constraining the dialog."""
+    _source = None
+
+    def setText(self, text):
+        self._source = None
+        super().setText(text)
+
+    def display(self, pixmap):
+        self._source = pixmap
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        if self._source is not None:
+            self.setPixmap(self._source.scaled(self.contentsRect().size(), Qt.KeepAspectRatio,
+                                               Qt.SmoothTransformation))
+
+
 class PolygonRefinementDialog(QDialog):
     """Only checked, accepted proposals are returned; no editor/disk writes here."""
     def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None, dataset_count=0, histogram_options=None):
@@ -194,14 +216,18 @@ class PolygonRefinementDialog(QDialog):
         self.forced_indices = set()
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение полигонов БГА')
-        self.resize(850, 590)
+        self.resize(980, 620)
         layout = QVBoxLayout(self)
-        intro = QLabel('Поиск границы шариков по исходному снимку. '
-            'Неоднозначные результаты не принимаются автоматически.')
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        body = QHBoxLayout()
+        layout.addLayout(body, 1)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        body.addLayout(left, 2)
+        body.addLayout(right, 3)
         self.options = QWidget()
         form = QFormLayout(self.options)
+        form.setContentsMargins(2, 2, 6, 2)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.scope = QComboBox()
         if self.selected is not None:
             self.scope.addItem('Выбранный полигон', 'selected')
@@ -217,22 +243,20 @@ class PolygonRefinementDialog(QDialog):
             'Минимальная доля радиальных направлений с подтверждённой границей.')
         self.iou = self._spin(.3, 1., .50, .05,
             'Минимальное пересечение с исходным контуром (IoU).')
+        self.method = QComboBox()
+        self.method.addItem('Поиск границы', 'search')
+        self.method.addItem('Гладкий контур', 'smooth')
+        self.method.addItem('Поиск или сглаживание', 'smooth_fallback')
+        self.method.addItem('Только сглаживание', 'smooth_only')
+        self.method.setCurrentIndex(1)
+        self.method.currentIndexChanged.connect(self.clear_preview)
+        form.addRow('Метод:', self.method)
+        self.method_hint = QLabel()
+        self.method_hint.setWordWrap(True)
+        form.addRow(self.method_hint)
         form.addRow('Запас области:', self.margin)
-        form.addRow('Подтверждение границы:', self.support)
+        form.addRow('Подтверждение:', self.support)
         form.addRow('Минимальный IoU:', self.iou)
-        self.smooth_contour = QCheckBox('Гладкий контур')
-        self.smooth_contour.setChecked(True)
-        self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
-        form.addRow(self.smooth_contour)
-        self.smooth_fallback = QCheckBox('Если граница не найдена, сгладить исходный полигон')
-        self.smooth_fallback.setToolTip('В предпросмотре отметьте сглаженные объекты вручную. Для всего датасета они применяются автоматически.')
-        form.addRow(self.smooth_fallback)
-        self.smooth_fallback.toggled.connect(self.clear_preview)
-        self.smooth_only = QCheckBox('Только сгладить исходные полигоны')
-        self.smooth_only.setToolTip('Без поиска границ по снимку. Для всего датасета проверьте результат перед Save All.')
-        form.addRow(self.smooth_only)
-        self.smooth_only.toggled.connect(self.clear_preview)
-        self.smooth_contour.toggled.connect(self.clear_preview)
         self.histogram_mode = QComboBox()
         self.histogram_mode.addItem('Без обработки', 'raw')
         self.histogram_mode.addItem('С учётом постпроцессинга', 'processed')
@@ -241,42 +265,57 @@ class PolygonRefinementDialog(QDialog):
             'Для каждого полигона выбирается подтверждённая граница; при существенном '
             'расхождении двух подтверждённых кандидатов требуется ручная проверка. '
             'Активный постпроцессинг использует 8-битные интенсивности без resize.')
-        form.addRow('Режим изображения:', self.histogram_mode)
+        form.addRow('Изображение:', self.histogram_mode)
         names = {'logarithm': 'Логарифм', 'auto_minmax': 'Авто min–max', 'invert': 'Инверсия'}
         active = [names[k] for k, enabled in self.histogram_options.items() if enabled]
         self.histogram_hint = QLabel('Текущие настройки: ' + (', '.join(active) if active else 'все выключены'))
         self.histogram_hint.setWordWrap(True)
         form.addRow(self.histogram_hint)
         self.histogram_mode.currentIndexChanged.connect(self.clear_preview)
-        layout.addWidget(self.options)
+        for combo in (self.scope, self.method, self.histogram_mode):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(18)
+        self.scope.setToolTip(self.scope.currentText())
+        self.scope.currentTextChanged.connect(self.scope.setToolTip)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.options)
+        scroll.setMinimumSize(260, 130)
+        left.addWidget(scroll, 6)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
-        layout.addWidget(self.start_button)
+        left.addWidget(self.start_button)
         self.progress = QProgressBar()
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
-        layout.addWidget(self.progress)
-        self.summary = QLabel('Оранжевый — исходный; зелёный — предложенный; '
-                              'пурпурный — неподтверждённый.')
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
-        row = QHBoxLayout()
+        self.progress.hide()
+        left.addWidget(self.progress)
         self.list = QListWidget()
+        self.list.setMinimumHeight(80)
         self.list.currentRowChanged.connect(self.show_preview)
-        row.addWidget(self.list, 1)
-        self.preview = QLabel('Выполните предпросмотр')
+        left.addWidget(self.list, 2)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        right.addWidget(self.summary)
+        self.preview = _ContourPreview()
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumSize(220, 160)
+        self.preview.setMinimumSize(180, 120)
+        self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.preview.setStyleSheet('background: #202935; color: #e3eaf1; border-radius: 5px; padding: 6px')
         self.preview.setWordWrap(True)
-        row.addWidget(self.preview, 2)
-        layout.addLayout(row, 1)
-        self.detail = QLabel('')
+        right.addWidget(self.preview, 1)
+        self.legend = QLabel('<span style="color:#ff8c00">●</span> Исходный &nbsp; '
+                             '<span style="color:#23bd50">●</span> Предложение &nbsp; '
+                             '<span style="color:#ed44cf">●</span> Проверить')
+        self.legend.setWordWrap(True)
+        right.addWidget(self.legend)
+        self.detail = QLabel()
         self.detail.setWordWrap(True)
-        layout.addWidget(self.detail)
+        right.addWidget(self.detail)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.apply_button = self.buttons.addButton('Принять отмеченные', QDialogButtonBox.AcceptRole)
+        self.buttons.button(QDialogButtonBox.Cancel).setText('Отмена')
+        self.apply_button = self.buttons.addButton('Принять отмеченные (0)', QDialogButtonBox.AcceptRole)
         self.apply_button.setEnabled(False)
-        self.force_button = self.buttons.addButton('Принять выбранный неподтверждённый', QDialogButtonBox.ActionRole)
+        self.force_button = self.buttons.addButton('Разрешить вручную', QDialogButtonBox.ActionRole)
         self.force_button.setEnabled(False)
         self.force_button.setToolTip('Разрешить только выбранный пурпурный контур после ручной проверки. '
             'Изменение вступит в силу при нажатии «Принять отмеченные».')
@@ -292,23 +331,33 @@ class PolygonRefinementDialog(QDialog):
 
     def update_scope(self):
         dataset = self.scope.currentData() == 'dataset'
-        only = self.smooth_only.isChecked()
-        self.smooth_fallback.setEnabled(not only and self.smooth_contour.isChecked())
-        if not self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
-            self.smooth_fallback.setChecked(False)
-        for control in (self.margin, self.support, self.smooth_contour, self.histogram_mode, self.histogram_hint):
+        method = self.method.currentData()
+        only = method == 'smooth_only'
+        self.method_hint.setText({
+            'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
+            'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
+            'smooth_fallback': 'Если поиск не подтвердит границу, сглаживается исходный полигон.',
+            'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
+        }[method])
+        for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
             control.setEnabled(not only)
+            label = self.options.layout().labelForField(control)
+            if label:
+                label.setEnabled(not only)
+        self.list.setVisible(bool(self.rows) and not dataset)
+        self.legend.setVisible(not dataset)
+        self.apply_button.setVisible(not dataset)
         self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
         self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
         self.force_button.setVisible(not dataset)
         if dataset:
-            action = ('Сглаживание исходных полигонов без поиска границ.' if only else
-                      'Если поиск не подтвердит границу, исходный полигон будет сглажен.' if self.smooth_fallback.isChecked()
-                      else 'Применяются только подтверждённые границы.')
-            self.summary.setText(action + ' Изменения вносятся в память редактора. Проверьте их перед Save All.')
-            self.preview.setText('Пакетная обработка без индивидуального предпросмотра.')
-        elif not self.indices:
-            self.summary.setText('На текущем снимке нет Segment. Выберите весь датасет.')
+            self.summary.setText('Пакетная обработка всех загруженных снимков')
+            self.preview.setText('Все полигоны Segment будут обработаны без индивидуального просмотра.\n\n'
+                                 'Изменения останутся в памяти редактора. Перед Save All проверьте результат.')
+        else:
+            self.summary.setText('Выберите параметры и нажмите «Предпросмотр».' if self.indices
+                                 else 'На снимке нет полигонов Segment.')
+            self.preview.setText('Здесь появится сравнение контуров')
 
     @staticmethod
     def _spin(low, high, value, step, tip):
@@ -330,9 +379,9 @@ class PolygonRefinementDialog(QDialog):
         self.preview.setText('Выполните предпросмотр')
         self.detail.clear()
         self.progress.setValue(0)
+        self.apply_button.setText("Принять отмеченные (0)")
         self.apply_button.setEnabled(False)
         self.force_button.setEnabled(False)
-        self.summary.setText('Оранжевый — исходный; зелёный — предложенный; пурпурный — неподтверждённый.')
         self.update_scope()
 
     def start(self):
@@ -340,11 +389,11 @@ class PolygonRefinementDialog(QDialog):
             return
         self.clear_preview()
         params = dict(margin=self.margin.value(), min_support=self.support.value(), min_iou=self.iou.value(),
-                      smooth_contour=self.smooth_contour.isChecked())
-        only = self.smooth_only.isChecked()
+                      smooth_contour=self.method.currentData() != 'search')
+        only = self.method.currentData() == 'smooth_only'
         if only:
             params = dict(smooth_only=True, min_iou=self.iou.value())
-        elif self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
+        elif self.method.currentData() == 'smooth_fallback':
             params['smooth_fallback'] = True
         mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
@@ -359,6 +408,7 @@ class PolygonRefinementDialog(QDialog):
             return
         self.options.setEnabled(False)
         self.start_button.setEnabled(False)
+        self.progress.show()
         self.progress.setRange(0, len(indices))
         self.summary.setText(('Два варианта поиска: исходный и обработанный…' if mode == 'combined'
                               else 'Поиск границ с обработкой гистограммы…') if params.get('histogram_preprocessing')
@@ -387,16 +437,11 @@ class PolygonRefinementDialog(QDialog):
             self.image = images
             self.processed_image = None
         counts = Counter(record['status'] for record in self.rows)
-        self.summary.setText(f"Уточнено: {counts['refined']} · На проверку: {counts['review']} · "
-            f"Без изменений: {counts['unchanged']}. Оранжевый — исходный; зелёный — предложенный; "
-            "пурпурный — неподтверждённый.")
-        if self.smooth_only.isChecked():
-            self.summary.setText(f"Сглажено без поиска границ: {counts['refined']}. Отметьте нужные объекты. Оранжевый — исходный, зелёный — сглаженный.")
-        elif self.smooth_fallback.isChecked():
-            rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
-            self.summary.setText(f"По границе: {counts['refined'] - rounded} · Сглажено: {rounded} · "
-                                 f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}. "
-                                 "Сглаженные полигоны отметьте вручную.")
+        rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
+        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · Сглажено: {rounded} · "
+                             f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}"
+                             + ("\nОтметьте нужные сглаженные полигоны." if rounded else ""))
+        self.list.show()
         self.list.blockSignals(True)
         try:
             for record in self.rows:
@@ -426,6 +471,7 @@ class PolygonRefinementDialog(QDialog):
             return
         job, self.job = self.job, None
         job.close()
+        self.progress.hide()
         self.options.setEnabled(True)
         self.start_button.setEnabled(bool(self.indices))
         self.update_apply()
@@ -445,7 +491,7 @@ class PolygonRefinementDialog(QDialog):
             self.preview.setText('Предпросмотр недоступен')
         else:
             pixmap = numpy_to_qpixmap(image)
-            self.preview.setPixmap(pixmap.scaled(560, 380, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.preview.display(pixmap)
         detail = REASONS.get(record['reason'], record['reason'])
         if 'search_reason' in record:
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
@@ -462,7 +508,7 @@ class PolygonRefinementDialog(QDialog):
                     detail += f" · {label}: {record[key]:.1%}"
             if record.get('input_agreement') is not None:
                 detail += f" · IoU двух контуров: {record['input_agreement']:.3f}"
-        elif not self.smooth_only.isChecked() and self.histogram_mode.currentData() != 'raw' and self.histogram_options:
+        elif self.method.currentData() != 'smooth_only' and self.histogram_mode.currentData() != 'raw' and self.histogram_options:
             detail += ' · Обработка гистограммы'
         self.detail.setText(detail)
         self.update_force()
@@ -509,10 +555,12 @@ class PolygonRefinementDialog(QDialog):
         self.update_apply()
 
     def update_apply(self, *_):
-        self.apply_button.setEnabled(self.job is None and self.scope.currentData() != 'dataset' and any(
+        selected = sum(
             (row['replacement'] is not None or row['index'] in self.manual_replacements)
             and self.list.item(i).checkState() == Qt.Checked
-            for i,row in enumerate(self.rows) if i < self.list.count()))
+            for i,row in enumerate(self.rows) if i < self.list.count())
+        self.apply_button.setText(f'Принять отмеченные ({selected})')
+        self.apply_button.setEnabled(self.job is None and self.scope.currentData() != 'dataset' and selected > 0)
         self.update_force()
 
     def accept_checked(self):
