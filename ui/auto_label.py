@@ -410,7 +410,7 @@ class AutoLabelController(QObject):
                     if self.provider == 'BGA':
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
-                            f"Полигонов уточнено: {stats['refined']}; сглажено: {stats['smoothed']}; "
+                            f"Полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
                             f"на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
                             f"без изменений: {stats['unchanged']}; снимков без Segment: {stats['no_segments']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
@@ -534,7 +534,7 @@ class AutoLabelController(QObject):
                   'Если граница не подтверждена, автоматически сгладить исходный полигон.' if params.get('smooth_fallback')
                   else 'Применить только подтверждённые границы.')
         if params.get('round_oval'):
-            action += ' Дополнительно приблизить контуры к эллипсу.'
+            action += ' Принудительно заменить все корректные полигоны эллипсами даже при отказе поиска. Возможны пересечения с соседями.'
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,

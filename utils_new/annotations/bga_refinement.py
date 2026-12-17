@@ -438,51 +438,28 @@ def smooth_original(points, size, neighbors, min_iou):
     return contour, dict(status='refined', reason='geometry_only', iou=iou), bounds
 
 
-def _round_toward_ellipse(points, original, neighbors, size, min_iou):
-    """Fit uniform arc samples so dense vertices do not bias the ellipse."""
-    from shapely.geometry import Polygon
-
-    if np.any(points <= 0) or np.any(points >= size):
-        return None  # Do not invent the hidden arc of a clipped object.
-    closed = np.vstack((points, points[0])).astype(float)
-    distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))]
-    t = np.linspace(0, distance[-1], 128, endpoint=False)
-    samples = np.column_stack([np.interp(t, distance, axis) for axis in closed.T])
-    try:
-        center, axes, angle = cv2.fitEllipse(samples.astype(np.float32))
-    except cv2.error:
+def _force_ellipse(points, size):
+    """Match centroid, principal axes and area independently of vertex density."""
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    span = hi - lo
+    if np.any(span <= 0):
         return None
-    if not np.isfinite([*center, *axes, angle]).all() or min(axes) < 2:
+    # Normalize before OpenCV's float32 conversion, including for tiny polygons.
+    moments = cv2.moments(((points - lo) / span).astype(np.float32))
+    area_px = moments['m00'] * np.prod(span)
+    if area_px <= 0:
         return None
-    theta = np.deg2rad(angle)
-    rotation = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
-    delta = samples - center
-    radius = np.linalg.norm((delta @ rotation) * 2 / axes, axis=1)
-    if radius.min() < .60 or radius.max() > 1.40:
+    center = lo + span * np.array([moments['m10'], moments['m01']]) / moments['m00']
+    covariance = np.array([[moments['mu20'], moments['mu11']],
+                           [moments['mu11'], moments['mu02']]])
+    values, axes = np.linalg.eigh(covariance * np.outer(span, span))
+    if values[0] <= 0:
         return None
-    prior, base = Polygon(original), Polygon(points)
-    for strength in (1., .8, .6, .4):
-        rounded = center + delta * (1 - strength + strength / radius[:, None])
-        if np.any(rounded < 0) or np.any(rounded > size):
-            continue
-        candidate = Polygon(rounded)
-        if not candidate.is_valid or candidate.area <= 0:
-            continue
-        if candidate.intersection(base).area / candidate.union(base).area < .90:
-            continue
-        iou = candidate.intersection(prior).area / candidate.union(prior).area
-        if iou < min_iou:
-            continue
-        lo, hi = rounded.min(axis=0), rounded.max(axis=0)
-        for neighbor in neighbors:
-            if np.any(neighbor.max(axis=0) < lo) or np.any(neighbor.min(axis=0) > hi):
-                continue
-            other = Polygon(neighbor)
-            if candidate.intersection(other).area > base.intersection(other).area + 1e-7:
-                break
-        else:
-            return rounded, iou, strength
-    return None
+    radii = np.sqrt(values)
+    radii *= np.sqrt(area_px / (np.pi * radii.prod()))
+    angles = np.linspace(0, 2*np.pi, 128, endpoint=False)
+    ellipse = center + (np.column_stack((np.cos(angles), np.sin(angles))) * radii) @ axes.T
+    return clip_visible_contour(ellipse, (0, 0, *size))
 
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
@@ -549,18 +526,6 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 if rounded is not None:
                     diagnostic['search_reason'] = info['reason']
                     new, info, bounds = rounded, diagnostic, region
-            # No contrast gain still leaves a valid source for geometric rounding.
-            use_original = new is None and info['reason'] == 'no_clear_improvement'
-            if round_oval and (new is not None or use_original):
-                checkpoint()
-                threshold = max(.85, min_iou) if info['reason'] == 'geometry_only' else min_iou
-                rounded = _round_toward_ellipse(p if use_original else new, p, neighbors, (w, h), threshold)
-                info['oval_applied'] = rounded is not None
-                if rounded is not None:
-                    if use_original:
-                        info = dict(status='refined', reason='geometry_only', oval_applied=True,
-                                    search_reason='no_clear_improvement')
-                    new, info['iou'], info['oval_strength'] = rounded
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()
@@ -568,6 +533,26 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     checkpoint()
     result = invalid
     for index, cid, old, new, info, bounds in proposed:
+        if round_oval:
+            checkpoint()
+            # Resolve search conflicts first. Rejected suggestions never seed the ellipse.
+            base = old if new is None else new
+            ellipse = _force_ellipse(base, (w, h))
+            if ellipse is None:
+                new = None
+                info = dict(status='unchanged', reason='oval_failed')
+            else:
+                source = 'original' if new is None else ('smoothed' if info['reason'] == 'geometry_only' else 'refined')
+                new = ellipse
+                prior, shape = Polygon(old), Polygon(new)
+                info = dict(status='refined', reason='geometry_only', oval_applied=True,
+                            oval_source=source, search_reason=info.get('search_reason', info['reason']),
+                            input_source=info.get('input_source', 'raw'),
+                            iou=prior.intersection(shape).area / prior.union(shape).area)
+                lo = np.maximum(0, np.floor(new.min(axis=0) - 4)).astype(int)
+                hi = np.minimum([w, h], np.ceil(new.max(axis=0) + 4)).astype(int)
+                bounds = (min(bounds[0], lo[0]), min(bounds[1], lo[1]),
+                          max(bounds[2], hi[0]), max(bounds[3], hi[1]))
         diagnostic = dict(info)
         candidate = new if new is not None else diagnostic.pop('candidate_px', None)
         replacement = None

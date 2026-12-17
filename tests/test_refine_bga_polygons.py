@@ -376,8 +376,15 @@ class SmoothContourTests(unittest.TestCase):
             result = run(round_oval=True)
             self.assertTrue(result['oval_applied'])
             self.assertEqual(result['reason'], 'geometry_only')
-            self.assertGreaterEqual(result['iou'], .90)
-            self.assertIsNone(run(round_oval=True, min_iou=1)['replacement'])
+            # A forced ellipse can legitimately fall below the old IoU gate.
+            self.assertLess(result['iou'], .90)
+            ellipse = result['candidate']
+            self.assertAlmostEqual(Polygon(ellipse).area / Polygon(points).area, 1., delta=.001)
+            centered = ellipse - ellipse.mean(axis=0)
+            covariance = centered.T @ centered / len(ellipse)
+            radii = np.sum((centered @ np.linalg.inv(covariance)) * centered, axis=1)
+            np.testing.assert_allclose(radii, 2., atol=1e-5)
+            self.assertIsNotNone(run(round_oval=True, min_iou=1)['replacement'])
             before, after = Polygon(points), Polygon(result['candidate'])
             self.assertLess(after.convex_hull.area - after.area,
                             .5 * (before.convex_hull.area - before.area))
@@ -396,8 +403,17 @@ class SmoothContourTests(unittest.TestCase):
         self.assertEqual(result['replacement'], refine_dataset_frame(image, rows, params, Event()).annotations[0])
         edge = [('segment', 7, [0., .1, .8, .1, .8, .8, 0., .8])]
         kept = refine_annotations(image, edge, [0], **params)[0]
-        self.assertFalse(kept['oval_applied'])
-        self.assertEqual(kept['replacement'], refine_annotations(image, edge, [0], smooth_only=True)[0]['replacement'])
+        self.assertTrue(kept['oval_applied'])
+        self.assertTrue(np.all((kept['candidate'] >= 0) & (kept['candidate'] <= [180, 160])))
+        flat = np.zeros_like(image)
+        failed = refine_annotations(flat, rows, [0], round_oval=True, min_iou=1)[0]
+        self.assertEqual(failed['oval_source'], 'original')
+        self.assertEqual(failed['search_reason'], 'flat_roi')
+        self.assertEqual(failed['replacement'], refine_dataset_frame(flat, rows, {'round_oval': True}, Event()).annotations[0])
+        self.assertEqual(result['oval_source'], 'smoothed')
+        good, _, prior = example()
+        detected = refine_annotations(good, [('segment', 7, (prior/[180,160]).ravel().tolist())], [0], round_oval=True)[0]
+        self.assertEqual(detected['oval_source'], 'refined')
 
     def test_preview_limit_independent_of_solver(self):
         from utils_new.annotations.bga_refinement import refinement_preview

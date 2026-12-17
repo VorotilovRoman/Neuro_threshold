@@ -10,6 +10,7 @@ from ui.segmentation.jobs import BackgroundTask
 
 
 REASONS = {
+    'oval_failed': 'Невозможно построить корректный эллипс',
     'geometry_only': 'Сглажена исходная разметка без проверки по снимку',
     'unsafe_smoothing': 'Сглаживание слишком сильно меняет форму или нарушает геометрию',
     'already_smooth': 'Нет углов для сглаживания вне границы кадра',
@@ -119,7 +120,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
                 raise ValueError('Некорректный результат уточнения')
             updated[index] = replacement
             counts['smoothed' if record.get('reason') == 'geometry_only' else 'refined'] += 1
-        elif record.get('reason') in ('invalid_source_polygon', 'self_intersecting_prior', 'unsafe_smoothing', 'out_of_bounds'):
+        elif record.get('reason') in ('oval_failed', 'invalid_source_polygon', 'self_intersecting_prior', 'unsafe_smoothing', 'out_of_bounds'):
             counts['invalid'] += 1
         else:
             counts['review' if record['status'] == 'review' else 'unchanged'] += 1
@@ -256,8 +257,8 @@ class PolygonRefinementDialog(QDialog):
         self.method_hint = QLabel()
         self.method_hint.setWordWrap(True)
         form.addRow(self.method_hint)
-        self.round_oval = QCheckBox('Дополнительно округлять')
-        self.round_oval.setToolTip('Приблизить итоговый полигон к эллипсу. Контуры на краю кадра и небезопасные изменения пропускаются.')
+        self.round_oval = QCheckBox('Принудительно округлять')
+        self.round_oval.setToolTip('Заменить каждый корректный полигон эллипсом даже при отказе поиска. Возможны пересечения с соседями.')
         self.round_oval.toggled.connect(self.clear_preview)
         form.addRow(self.round_oval)
         form.addRow('Запас области:', self.margin)
@@ -446,9 +447,10 @@ class PolygonRefinementDialog(QDialog):
             self.processed_image = None
         counts = Counter(record['status'] for record in self.rows)
         rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
-        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · Сглажено: {rounded} · "
+        operation = 'Округлено' if self.round_oval.isChecked() else 'Сглажено'
+        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
                              f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}"
-                             + ("\nОтметьте нужные сглаженные полигоны." if rounded else ""))
+                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not self.round_oval.isChecked() else ""))
         self.list.show()
         self.list.blockSignals(True)
         try:
@@ -459,7 +461,7 @@ class PolygonRefinementDialog(QDialog):
                 item = QListWidgetItem(f"#{record['index']+1} — {status}")
                 if record['replacement'] is not None:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                    item.setCheckState(Qt.Unchecked if record['reason'] == 'geometry_only' else Qt.Checked)
+                    item.setCheckState(Qt.Unchecked if record['reason'] == 'geometry_only' and not record.get('oval_applied') else Qt.Checked)
                 else:
                     item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                 self.list.addItem(item)
@@ -503,10 +505,10 @@ class PolygonRefinementDialog(QDialog):
         detail = REASONS.get(record['reason'], record['reason'])
         if record['bounds'] is None:
             detail += ' · Показан весь снимок'
-        if 'oval_applied' in record:
-            detail += (f" · Округление: {record['oval_strength']:.0%}" if record['oval_applied']
-                       else ' · Округление пропущено из-за ограничений геометрии')
-        if 'search_reason' in record:
+        if record.get('oval_applied'):
+            detail = {'original': 'Эллипс по исходному полигону', 'smoothed': 'Эллипс по сглаженному полигону',
+                      'refined': 'Эллипс по уточнённой границе'}[record['oval_source']]
+        if record.get('search_reason') and record['search_reason'] != 'geometry_only':
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
         if record.get('support') is not None:
             detail += f" · Подтверждение: {record['support']:.1%}"
