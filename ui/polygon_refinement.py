@@ -222,6 +222,10 @@ class PolygonRefinementDialog(QDialog):
         self.smooth_contour.setChecked(True)
         self.smooth_contour.setToolTip('Подавить локальные зубцы и выпячивания, сохраняя овальность. Граница проверяется по снимку. При выходе за кадр замыкание выполняется по прямой границе кадра. Выключите для угловатых объектов.')
         form.addRow(self.smooth_contour)
+        self.smooth_fallback = QCheckBox('Если граница не найдена, сгладить исходный полигон')
+        self.smooth_fallback.setToolTip('Для текущего снимка. Сглаженные без подтверждения границы объекты нужно отметить вручную.')
+        form.addRow(self.smooth_fallback)
+        self.smooth_fallback.toggled.connect(self.clear_preview)
         self.smooth_only = QCheckBox('Только сгладить исходные полигоны')
         self.smooth_only.setToolTip('Без поиска границ по снимку. Проверьте результат и отметьте нужные объекты. Доступно для текущего снимка.')
         form.addRow(self.smooth_only)
@@ -290,6 +294,9 @@ class PolygonRefinementDialog(QDialog):
         if dataset and self.smooth_only.isChecked():
             self.smooth_only.setChecked(False)
         only = self.smooth_only.isChecked() and not dataset
+        self.smooth_fallback.setEnabled(not dataset and not only and self.smooth_contour.isChecked())
+        if not self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
+            self.smooth_fallback.setChecked(False)
         for control in (self.margin, self.support, self.smooth_contour, self.histogram_mode, self.histogram_hint):
             control.setEnabled(not only)
         self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
@@ -337,6 +344,8 @@ class PolygonRefinementDialog(QDialog):
         only = self.smooth_only.isChecked() and self.scope.currentData() != 'dataset'
         if only:
             params = dict(smooth_only=True, min_iou=self.iou.value())
+        elif self.smooth_fallback.isEnabled() and self.smooth_fallback.isChecked():
+            params['smooth_fallback'] = True
         mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
         if mode != 'raw' and self.histogram_options:
@@ -383,6 +392,11 @@ class PolygonRefinementDialog(QDialog):
             "пурпурный — неподтверждённый.")
         if self.smooth_only.isChecked():
             self.summary.setText(f"Сглажено без поиска границ: {counts['refined']}. Отметьте нужные объекты. Оранжевый — исходный, зелёный — сглаженный.")
+        elif self.smooth_fallback.isChecked():
+            rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
+            self.summary.setText(f"По границе: {counts['refined'] - rounded} · Сглажено: {rounded} · "
+                                 f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}. "
+                                 "Сглаженные полигоны отметьте вручную.")
         self.list.blockSignals(True)
         try:
             for record in self.rows:
@@ -433,6 +447,8 @@ class PolygonRefinementDialog(QDialog):
             pixmap = numpy_to_qpixmap(image)
             self.preview.setPixmap(pixmap.scaled(560, 380, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         detail = REASONS.get(record['reason'], record['reason'])
+        if 'search_reason' in record:
+            detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
         if record.get('support') is not None:
             detail += f" · Подтверждение: {record['support']:.1%}"
         if record.get('iou') is not None:

@@ -439,7 +439,8 @@ def smooth_original(points, size, neighbors, min_iou):
 
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
-                       min_iou=.50, smooth_contour=False, smooth_only=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
+                       min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False,
+                       alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected legacy Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -467,6 +468,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 rows[index] = (canonical.class_id, p)
             except (ValueError, TypeError, IndexError, OverflowError):
                 pass
+    smooth_contour = smooth_contour or smooth_fallback
     targets = list(dict.fromkeys(indices))
     proposed = []
     invalid = []
@@ -493,6 +495,13 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 alternate = refine(alternate_image, p, neighbors, margin=margin,
                                    min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
                 new, info, bounds = combine_refinement_candidates((new, info, bounds), alternate)
+            # Decide only after both image sources have had a chance to succeed.
+            if smooth_fallback and not smooth_only and new is None and info['status'] == 'review':
+                checkpoint()
+                rounded, diagnostic, region = smooth_original(p, (w, h), neighbors, min_iou)
+                if rounded is not None:
+                    diagnostic['search_reason'] = info['reason']
+                    new, info, bounds = rounded, diagnostic, region
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()

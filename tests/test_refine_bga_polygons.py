@@ -220,6 +220,8 @@ with TemporaryDirectory() as tmp:
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
         assert d.smooth_contour.isChecked()
+        if mode == 'fallback':
+            d.smooth_fallback.setChecked(True)
         if mode == 'smooth':
             d.smooth_only.setChecked(True)
             assert not d.histogram_mode.isEnabled()
@@ -232,7 +234,7 @@ with TemporaryDirectory() as tmp:
             if d.job is None:
                 timer.stop()
                 assert len(d.rows) == 1 and d.rows[0]['replacement'] is not None, d.summary.text()
-                assert d.apply_button.isEnabled() == (mode != 'smooth')
+                assert d.apply_button.isEnabled() == (mode not in ('smooth', 'fallback'))
                 assert d.rows[0].get('smooth_contour', False) == (mode == 'cancel')
                 d.list.item(0).setCheckState(Qt.Unchecked)
                 assert not d.apply_button.isEnabled()
@@ -257,6 +259,11 @@ with TemporaryDirectory() as tmp:
     mode = 'smooth'
     d = dialog()
     assert d.exec_() == QDialog.Accepted and d.rows[0]['reason'] == 'geometry_only'
+    mode = 'fallback'
+    assert cv2.imwrite(str(path), image * 0)
+    stamp = file_stat_signature(path)
+    d = dialog()
+    assert d.exec_() == QDialog.Accepted and d.rows[0]['search_reason'] == 'flat_roi'
     assert ann[0][2] == (old/[180,160]).ravel().tolist()
     assert file_stat_signature(path) == stamp
 """
@@ -332,6 +339,21 @@ with TemporaryDirectory() as tmp:
 
 
 class SmoothContourTests(unittest.TestCase):
+    def test_smooth_fallback_per_object(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, _, old = example()
+        wide = np.pad(image, ((0, 0), (0, 180)), constant_values=30000)
+        ann = [('segment', 7, ((old + [dx, 0])/[360, 160]).ravel().tolist()) for dx in (0, 180)]
+        rows = refine_annotations(wide, ann, [0, 1], smooth_fallback=True)
+        self.assertEqual(rows[0]['reason'], 'supported_boundary')
+        self.assertEqual(rows[1]['reason'], 'geometry_only')
+        self.assertEqual(rows[1]['search_reason'], 'flat_roi')
+        expected = refine_annotations(wide, ann, [1], smooth_only=True)[0]
+        self.assertEqual(rows[1]['replacement'], expected['replacement'])
+        with patch('utils_new.annotations.bga_refinement.refine',
+                   return_value=(None, dict(status='unchanged', reason='no_clear_improvement'), None)):
+            self.assertIsNone(refine_annotations(wide, ann, [0], smooth_fallback=True)[0]['replacement'])
+
     def test_smooth_original_without_boundary(self):
         from utils_new.annotations.bga_refinement import refine_annotations
         image = np.zeros((100, 100), np.uint16)
