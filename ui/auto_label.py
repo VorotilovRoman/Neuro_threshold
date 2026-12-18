@@ -555,6 +555,8 @@ class AutoLabelController(QObject):
         action = ('Сгладить исходные контуры без поиска границ.' if params.get('smooth_only') else
                   'Если поиск не предложил новую границу, сгладить исходный контур.' if params.get('smooth_fallback')
                   else 'Применить подтверждённые границы.')
+        if params.get('lead'):
+            action = 'Ножки микросхем. Поиск двух боковых границ всех вытянутых объектов.'
         if params.get('allow_all_reviews'):
             action += (' Включено «Разрешить вручную все». Допустимые контуры «Проверить» будут приняты '
                        'без просмотра, даже при слабой границе или перекрытии с соседями.')
@@ -612,7 +614,7 @@ class AutoLabelController(QObject):
         self.baselines = dict(o._annotation_baselines)
         self.mode = 'batch'
         job = BatchTask(rows, session[-1], infer, only_missing, native=native)
-        self._start(job, key, 'Уточнение границ БГА' if native else f'Авторазметка {key}')
+        self._start(job, key, 'Уточнение границ' if native else f'Авторазметка {key}')
         self.status(key, f'Начата обработка {len(rows)} снимков.')
         job.item_ready.connect(self._batch_item, Qt.QueuedConnection)
         job.start()

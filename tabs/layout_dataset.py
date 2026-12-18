@@ -1422,7 +1422,7 @@ class Labeler(QMainWindow):
         self.update_image_display()
         self._revalidate_current()
         self.update_navigation_state()
-        self.log(f'Уточнено объектов БГА: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
+        self.log(f'Уточнено объектов: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
 
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):
@@ -1907,7 +1907,7 @@ class Labeler(QMainWindow):
         menu.addAction(edit_action)
 
         if is_geometry_row(ann):
-            refine_action = menu.addAction('Уточнить границу БГА…')
+            refine_action = menu.addAction('Уточнить границу…')
             refine_action.triggered.connect(lambda: self.refine_polygons(idx))
 
         # Конвертация detect → OBB (только для обычных боксов)

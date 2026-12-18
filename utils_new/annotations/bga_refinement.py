@@ -1,4 +1,4 @@
-"""Shared local BGA contour refinement, independent of Qt and file writes."""
+"""Shared local BGA and IC lead contour refinement, independent of Qt and file writes."""
 from __future__ import annotations
 
 import cv2
@@ -340,6 +340,128 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     return result, info, bounds
 
 
+def refine_lead(image, points, neighbors, *, margin, min_support, min_iou):
+    """Trace two opposing edges across an elongated IC lead in its local frame."""
+    from scipy.ndimage import median_filter
+    from shapely.geometry import Polygon
+
+    h, w = image.shape[:2]
+    rect = cv2.minAreaRect(points.astype(np.float32))
+    corners = cv2.boxPoints(rect).astype(float)
+    edges = np.roll(corners, -1, axis=0) - corners
+    lengths = np.linalg.norm(edges, axis=1)
+    length, width = lengths.max(), lengths.min()
+    center = np.array(rect[0])
+    pad = max(3, int(np.ceil(width * margin)))
+    lo = np.maximum(0, np.floor(points.min(axis=0) - 2*pad)).astype(int)
+    hi = np.minimum([w, h], np.ceil(points.max(axis=0) + 2*pad)).astype(int)
+    bounds = (*lo, *hi)
+    info = dict(status='review', reason='lead_edges_missing')
+
+    def reject(reason):
+        info['reason'] = reason
+        return None, info, bounds
+
+    if width < 5 or length < 12:
+        return reject('small_polygon')
+    if length < 1.35 * width:
+        return reject('lead_not_elongated')
+    if np.prod(hi-lo) > 4_000_000 or (length+2*pad)*(width+2*pad) > 4_000_000:
+        return reject('roi_too_large')
+
+    # Pixel edges in annotations, pixel centers for interpolation. Only read this ROI.
+    axis = edges[lengths.argmax()] / length
+    normal = np.array([-axis[1], axis[0]])
+    n = int(np.ceil(length/2)) + pad
+    m = int(np.ceil(width/2)) + pad
+    if max(n,m,*(hi-lo)) >= 16383:
+        return reject('roi_too_large')
+    x = np.arange(-n, n, dtype=np.float32) + .5
+    y = (np.arange(-m, m, dtype=np.float32) + .5)[:, None]
+    origin = center - lo - .5
+    crop = gray(image[lo[1]:hi[1], lo[0]:hi[0]])
+    patch = normalize(sample(crop, origin[0]+x*axis[0]+y*normal[0],
+                            origin[1]+x*axis[1]+y*normal[1]))
+    if patch is None:
+        return reject('flat_roi')
+    # Vote on contrast over many cross sections, ignoring isolated highlights.
+    core = np.abs(x) < .38*length
+    band = max(1, int(width*.14))
+    middle = np.median(patch[m-band:m+band], axis=0)
+    outer = np.median(np.vstack((patch[:pad], patch[-pad:])), axis=0)
+    contrast = np.median((middle-outer)[core])
+    noise = np.median(np.abs(np.diff(patch, axis=1)))
+    if abs(contrast) < max(.025, .8*noise):
+        return reject('lead_edges_missing')
+    sigma = np.clip(.04*width, .8, 3.)
+    smooth = cv2.GaussianBlur(patch, (0,0), sigmaX=sigma*1.5, sigmaY=sigma)
+    gradient = np.diff(smooth, axis=0) * np.sign(contrast)
+    threshold = max(.012, .08*abs(contrast), noise*.6) / sigma
+    offset = np.arange(max(1, int(.12*width)), min(m, int(.5*width + min(pad, .18*width))+1))
+    # Prefer the outside of each flank to internal solder or bond wire edges.
+    def trace(side):
+        strength = -side * gradient[m-1 + side*offset]
+        score = np.minimum(strength / threshold, 3.) - 2.*np.abs(offset[:,None]/width-.43)
+        best = score.argmax(axis=0)
+        distance = offset[best].astype(float)
+        evidence = strength[best, np.arange(len(x))] >= threshold
+        return distance, evidence
+
+    upper, top_ok = trace(-1)
+    lower, bottom_ok = trace(1)
+    paired = top_ok & bottom_ok
+    span = max(3, int(width*.13) | 1)
+    stable = median_filter(paired.astype(np.uint8), size=span, mode='constant') > 0
+    visible = np.flatnonzero(stable & (np.abs(x) <= length/2 + min(.12*length,pad)))
+    if len(visible) < .30*length:
+        return reject('lead_edges_missing')
+
+    # Stop at the prior end if an attached track continues outside the box.
+    left = max(visible[0], int(np.floor(n-length/2)))
+    right = min(visible[-1], int(np.ceil(n+length/2))-1)
+    if right-left < .35*length:
+        return reject('lead_edges_missing')
+    columns = np.arange(left, right+1)
+    valid = np.flatnonzero(paired & stable)
+    if not valid.size:
+        return reject('lead_edges_missing')
+    along = x[columns].astype(float)
+    along[0] = max(along[0] - .5, -length/2)
+    along[-1] = min(along[-1] + .5, length/2)
+
+    def flank(distance, side):
+        # Interpolate short interruptions and suppress spikes without fitting an oval.
+        d = np.interp(columns, valid, distance[valid])
+        d = gaussian_filter1d(median_filter(d, size=span), sigma*.7)
+        return center + along[:,None]*axis + side*d[:,None]*normal
+
+    contour = np.vstack((flank(upper,-1), flank(lower,1)[::-1]))
+    contour = cv2.approxPolyDP(contour.astype(np.float32), max(.45,.012*width), True).reshape(-1,2).astype(float)
+    if len(contour) < 3 or np.any(contour < 0) or np.any(contour > [w,h]):
+        return reject('out_of_bounds')
+    old, new = Polygon(points), Polygon(contour)
+    if not new.is_valid or new.area <= 0:
+        return reject('no_valid_candidate')
+    support = float(paired[columns].mean())
+    iou = new.intersection(old).area / new.union(old).area
+    info.update(candidate_px=contour.tolist(), support=support, iou=iou)
+    if support < min_support or iou < min_iou:
+        return reject('weak_or_occluded_boundary' if support < min_support else 'lead_low_iou')
+    # A long missing section is not evidence for a continuous lead.
+    gaps = np.diff(np.r_[left-1, columns[paired[columns]], right+1])
+    if gaps.max() > max(4, .18*len(columns)):
+        return reject('weak_or_occluded_boundary')
+    for neighbor in neighbors:
+        if np.any(neighbor.max(axis=0)<lo) or np.any(neighbor.min(axis=0)>hi):
+            continue
+        other = Polygon(neighbor)
+        if new.intersection(other).area > old.intersection(other).area + 1e-7:
+            return reject('new_neighbor_overlap')
+    info.pop('candidate_px')
+    info.update(status='refined', reason='supported_boundary')
+    return contour, info, bounds
+
+
 def reject_joint_overlaps(proposed):
     # Second pass catches two independently moving contours merging together.
     from shapely.geometry import Polygon
@@ -538,7 +660,7 @@ def _remove_retraced_edges(points):
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
                        min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False, oval_strength=1.,
-                       alternate_image=None, cancel=None, progress=lambda done, total: None):
+                       lead=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected BBox, OBB and Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -556,6 +678,12 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         raise ValueError('Alternate image must preserve the source geometry')
     if not 0 <= oval_strength <= 1:
         raise ValueError("Степень округления должна быть от 0 до 1")
+    if lead and (smooth_only or smooth_fallback or round_oval):
+        raise ValueError('Для ножек микросхем сглаживание БГА и округление недоступны')
+    search = refine_lead if lead else refine
+    options = dict(margin=margin, min_support=min_support, min_iou=min_iou)
+    if not lead:
+        options['smooth_contour'] = smooth_contour or smooth_fallback
     size = ImageSize(w, h)
     rows = {}
     retraced_sources = {}
@@ -591,7 +719,6 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                     from shapely.validation import explain_validity
                     message = explain_validity(Polygon(visible)).replace('Self-intersection', 'Самопересечение')
                 invalid_geometry[index] = (visible, message)
-    smooth_contour = smooth_contour or smooth_fallback
     targets = list(dict.fromkeys(indices))
     proposed = []
     invalid = []
@@ -616,12 +743,10 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             if smooth_only:
                 new, info, bounds = smooth_original(p, (w, h), neighbors, min_iou)
             else:
-                new, info, bounds = refine(image, p, neighbors, margin=margin,
-                                       min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
+                new, info, bounds = search(image, p, neighbors, **options)
             if not smooth_only and alternate_image is not None:
                 checkpoint()
-                alternate = refine(alternate_image, p, neighbors, margin=margin,
-                                   min_support=min_support, min_iou=min_iou, smooth_contour=smooth_contour)
+                alternate = search(alternate_image, p, neighbors, **options)
                 new, info, bounds = combine_refinement_candidates((new, info, bounds), alternate)
             # Decide only after both image sources have had a chance to succeed.
             if smooth_fallback and not smooth_only and new is None:

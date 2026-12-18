@@ -244,7 +244,7 @@ with TemporaryDirectory() as tmp:
     stamp = file_stat_signature(path)
     def dialog():
         d = PolygonRefinementDialog(str(path), ann, 0, stamp)
-        assert d.method.currentData() == 'smooth' and d.method.count() == 4
+        assert d.method.currentData() == 'smooth' and d.method.findData('lead') >= 0
         d.resize(750, 440)
         if mode == 'fallback':
             d.method.setCurrentIndex(d.method.findData('smooth_fallback'))
@@ -616,6 +616,75 @@ class SmoothContourTests(unittest.TestCase):
         self.assertIsNone(clip_visible_contour(shape,(0,0,60,40)))
 
 
+class LeadRefinementTests(unittest.TestCase):
+    def test_lead_orientation_polarity_neighbors_and_profile(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for angle in (0, 90, 31):
+            for sign in (-1, 1):
+                with self.subTest(angle=angle, sign=sign):
+                    image = np.full((180,180), 32000, np.uint16)
+                    truth = np.zeros_like(image, dtype=np.uint8)
+                    cv2.rectangle(truth,(31,79),(91,101),1,-1)
+                    cv2.rectangle(truth,(91,83),(148,97),1,-1)
+                    image[truth>0] = 32000 + sign*12000
+                    image[85:95,55:72] = 32000 + sign*2000
+                    image[52:68,24:155] = 32000 + sign*18000
+                    image[85:96,149:] = 32000 + sign*8000
+                    transform = cv2.getRotationMatrix2D((90,90),angle,1)
+                    image = cv2.warpAffine(image,transform,(180,180),borderValue=32000)
+                    image = cv2.GaussianBlur(image,(5,5),1)
+                    truth = cv2.warpAffine(truth,transform,(180,180))
+                    box = cv2.boxPoints(((90,90),(126,30),-angle))
+                    row = ('obb',3,(box/180).ravel().tolist())
+                    if angle == 0:
+                        row = ('detect',3,.5,.5,126/180,30/180)
+                    if angle == 90:
+                        row = ('segment',3,row[2])
+                    params = dict(lead=True)
+                    record = refine_annotations(image,[row],[0],**params)[0]
+                    self.assertEqual(record['status'],'refined',record['reason'])
+                    self.assertGreater(iou(record['candidate'],truth),.85)
+                    self.assertEqual(record['replacement'][:2],('segment',3))
+                    batch = refine_dataset_frame(image,[row],params,Event())
+                    self.assertEqual(batch.annotations,[record['replacement']])
+                    strict = refine_annotations(image,[row],[0],lead=True,min_iou=.95)[0]
+                    self.assertEqual(strict['status'],'review')
+                    self.assertIsNotNone(strict['candidate'])
+
+    def test_lead_gaps_and_neighbor_overlap_require_review(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.zeros((100,160),np.uint8)
+        image[39:61,20:140] = 170
+        row = ('detect',0,.5,.5,.75,.20)
+        neighbor = ('detect',1,.5,.32,.75,.16)
+        result = refine_annotations(image,[row,neighbor],[0],lead=True)[0]
+        self.assertEqual(result['reason'],'new_neighbor_overlap')
+        self.assertIsNone(result['replacement'])
+        self.assertIsNotNone(result['candidate'])
+        image[:,61:99] = 0
+        result = refine_annotations(image,[row],[0],lead=True,min_support=.5,
+                                    alternate_image=255-image)[0]
+        self.assertEqual(result['reason'],'weak_or_occluded_boundary')
+        self.assertIsNone(result['replacement'])
+        self.assertTrue(result['combined'])
+
+    def test_flat_noise_one_sided_and_square_are_not_accepted(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        row = ('detect',2,.5,.5,.8,.2)
+        flat = np.zeros((100,100),np.uint8)
+        edge = flat.copy()
+        edge[:49] = 255
+        noise = np.random.default_rng(42).integers(0,255,flat.shape,dtype=np.uint8)
+        for image in (flat, edge, noise):
+            result = refine_annotations(image,[row],[0],lead=True)[0]
+            self.assertIsNone(result['replacement'])
+        square = ('detect',2,.5,.5,.6,.6)
+        result = refine_annotations(noise,[square],[0],lead=True)[0]
+        self.assertEqual(result['reason'],'lead_not_elongated')
+
+
 class DatasetRefinementTests(unittest.TestCase):
     def test_bbox_and_rotated_box_native_search_and_oval(self):
         from threading import Event
@@ -912,6 +981,13 @@ d.scope.setCurrentIndex(d.scope.findData('dataset'))
 d.start()
 assert 'histogram_preprocessing' not in d.dataset_parameters
 assert d.dataset_parameters['histogram_mode']=='raw'
+d=PolygonRefinementDialog('unused',rows,0,None,dataset_count=3,histogram_options=options)
+d.scope.setCurrentIndex(d.scope.findData('dataset'))
+d.round_oval.setChecked(True)
+d.method.setCurrentIndex(d.method.findData('lead'))
+assert d.round_oval.isHidden() and d.oval_strength.isHidden() and d.allow_all_reviews.isEnabled()
+d.start()
+assert d.dataset_parameters['lead'] and not d.dataset_parameters.get('round_oval')
 """
         result=run_process([sys.executable,'-c',code],cwd=ROOT,
                            env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),

@@ -11,6 +11,9 @@ from utils_new.annotations.adapters import is_geometry_row
 
 
 REASONS = {
+    'lead_not_elongated': 'Для ножки нужна вытянутая рамка (отношение сторон от 1,35)',
+    'lead_edges_missing': 'Не найдены две устойчивые боковые границы ножки',
+    'lead_low_iou': 'Недостаточное совпадение с исходной рамкой ножки',
     'oval_failed': 'Невозможно построить корректный эллипс',
     'geometry_only': 'Сглажена исходная разметка без проверки по снимку',
     'unsafe_smoothing': 'Сглаживание слишком сильно меняет форму или нарушает геометрию',
@@ -233,7 +236,7 @@ class PolygonRefinementDialog(QDialog):
         self.manual_replacements = {}
         self.forced_indices = set()
         self.dataset_parameters = None
-        self.setWindowTitle('Уточнение границ БГА → полигон')
+        self.setWindowTitle('Уточнение границ → полигон')
         available = (parent or self).screen().availableGeometry()
         self.resize(min(1456, available.width() - 16), min(962, available.height() - 48))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -263,7 +266,7 @@ class PolygonRefinementDialog(QDialog):
         self.margin = self._spin(.1, 1., .40, .05,
             'Отступ от габаритов исходного объекта для поиска границы.')
         self.support = self._spin(.5, 1., .72, .02,
-            'Минимальная доля радиальных направлений с подтверждённой границей.')
+            'Минимальная доля подтверждённых направлений или сечений с обеими границами ножки.')
         self.iou = self._spin(.3, 1., .50, .05,
             'Минимальное пересечение с исходным контуром (IoU).')
         self.method = QComboBox()
@@ -271,6 +274,7 @@ class PolygonRefinementDialog(QDialog):
         self.method.addItem('Гладкий контур', 'smooth')
         self.method.addItem('Поиск или сглаживание', 'smooth_fallback')
         self.method.addItem('Только сглаживание', 'smooth_only')
+        self.method.addItem('Ножки микросхем', 'lead')
         self.method.setCurrentIndex(1)
         self.method.currentIndexChanged.connect(self.clear_preview)
         form.addRow('Метод:', self.method)
@@ -399,7 +403,9 @@ class PolygonRefinementDialog(QDialog):
         dataset = self.scope.currentData() == 'dataset'
         method = self.method.currentData()
         only = method == 'smooth_only'
+        lead = method == 'lead'
         self.method_hint.setText({
+            'lead': 'Для вытянутых выводов. Ищет обе стороны в пределах длины рамки. Для наклонных ножек используйте OBB.',
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
             'smooth_fallback': 'Если поиск не предложит новую границу, сглаживается исходный контур.',
@@ -410,9 +416,12 @@ class PolygonRefinementDialog(QDialog):
             label = self.options.layout().labelForField(control)
             if label:
                 label.setEnabled(not only)
-        self.oval_strength.setEnabled(self.round_oval.isChecked())
+        self.round_oval.setVisible(not lead)
+        self.oval_strength.setVisible(not lead)
+        self.options.layout().labelForField(self.oval_strength).setVisible(not lead)
+        self.oval_strength.setEnabled(not lead and self.round_oval.isChecked())
         self.allow_all_reviews.setVisible(dataset)
-        can_review = dataset and not only and not (self.round_oval.isChecked() and self.oval_strength.value() > 0)
+        can_review = dataset and not only and not (not lead and self.round_oval.isChecked() and self.oval_strength.value() > 0)
         self.allow_all_reviews.setEnabled(can_review)
         if not can_review:
             self.allow_all_reviews.setChecked(False)
@@ -471,7 +480,9 @@ class PolygonRefinementDialog(QDialog):
             params = dict(smooth_only=True, min_iou=self.iou.value())
         elif self.method.currentData() == 'smooth_fallback':
             params['smooth_fallback'] = True
-        if self.round_oval.isChecked():
+        if self.method.currentData() == 'lead':
+            params.update(lead=True, smooth_contour=False)
+        elif self.round_oval.isChecked():
             params.update(round_oval=self.oval_strength.value() > 0, oval_strength=self.oval_strength.value())
         mode = 'raw' if only else self.histogram_mode.currentData()
         params['histogram_mode'] = mode
