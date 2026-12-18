@@ -173,6 +173,13 @@ with TemporaryDirectory() as directory:
     assert owner.all_annotations[1] == [OLD]
     assert owner.all_annotations[2] == [ANN]
     assert shared.stats['ok'] == 1
+    owner.goto_image(1)
+    wait(owner._current_frame_ready)
+    owner.undo_annotation()
+    assert owner.current_annotations == [ANN]
+    owner.undo_annotation()
+    assert owner.current_annotations == []
+    assert owner.dirty_annotation_indices() == [1, 2]
     close()
 ''')
 

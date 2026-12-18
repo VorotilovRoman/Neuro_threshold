@@ -24,6 +24,14 @@ FONT_SIZE_PX_DEFAULT, LINE_THICKNESS_PX_DEFAULT = 11, 1
 
 
 
+ANNOTATION_SHORTCUTS = {
+    "delete_annotation": "Del",
+    "undo_annotation": "Ctrl+Z",
+    "copy_annotation": "Ctrl+C",
+    "paste_annotation": "Ctrl+V",
+}
+
+
 class SettingsManager(QObject):
     settings_changed = pyqtSignal(dict)
     primitive_settings_changed = pyqtSignal(dict)
@@ -64,7 +72,7 @@ class SettingsManager(QObject):
             "navigation_shortcuts": {
                 "prev": "Num+4",
                 "next": "Num+6",
-                "delete_annotation": "Del"
+                **ANNOTATION_SHORTCUTS,
             }
         }
         self.defaults.update(deepcopy(DISPLAY_DEFAULTS))

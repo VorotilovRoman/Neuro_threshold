@@ -216,6 +216,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
         # ----- Состояние редактирования -----
         self.edit_mode = False
         self.edit_handle = None
+        self.edit_gesture = None
         self.edit_start_norm = None
         self.edit_original_ann = None
         self.edit_original_points = None
@@ -308,6 +309,24 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
     # ==================================================================
     # Управление инструментами
     # ==================================================================
+    def undo_drawing_step(self):
+        """Undo the last unfinished vertex before touching committed objects."""
+        if self.current_tool == 'segment' and self.temp_polygon_points:
+            self.temp_polygon_points.pop()
+            self.drawing = bool(self.temp_polygon_points)
+        elif self.current_tool == 'obb' and self.obb_draw_stage:
+            self.obb_draw_stage -= 1
+            self.drawing = bool(self.obb_draw_stage)
+        elif self._primitive_points:
+            self._primitive_points.pop()
+            self._primitive_cursor = self._primitive_points[-1] if self._primitive_points else None
+        elif self.drawing_mode and self.drawing:
+            self._setup_drawing_mode()
+        else:
+            return False
+        self.viewport().update()
+        return True
+
     def set_drawing_tool(self, tool):
         self._primitive_tool_changed(tool)
         self.current_tool = tool
@@ -348,6 +367,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
     def _clear_edit_state(self):
         """Сброс всего состояния редактирования в одно место."""
         self.edit_handle = None
+        self.edit_gesture = None
         self.edit_start_norm = None
         self.edit_original_ann = None
         self.edit_original_points = None
@@ -1257,6 +1277,7 @@ class SmartGraphicsViewNew(PrimitiveDrawingMixin, QGraphicsView):
             if not self.edit_mode:
                 self.set_edit_mode(True)
 
+            self.edit_gesture = object()
             # Универсальная инициализация drag для любого типа хендла.
             if isinstance(hit, tuple):
                 self.edit_handle = hit[0]

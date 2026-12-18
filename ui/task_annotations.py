@@ -40,6 +40,9 @@ from PyQt5.QtWidgets import (
     QGroupBox,
 )
 
+from ui.annotation_editing import (
+    HISTORY_LIMIT, AnnotationAction, copied_annotation, copy_annotation,
+)
 from ui.image_view import SmartGraphicsViewNew
 from ui.image_conversion import numpy_to_qpixmap
 from ui.data_controls import DataControlsWidget, DataControlsSwitcher
@@ -292,6 +295,7 @@ class TaskAnnotationWidget(QWidget):
         self.model = None
         self.dirty = False
         self._closed = False
+        self._last_box_gesture = None
         self._history = {}
         self._redo = {}
         self.project_path = ""
@@ -513,14 +517,16 @@ class TaskAnnotationWidget(QWidget):
         ))
         self.view.point_started.connect(self.remember)
         self.view.point_moved.connect(self.move_point)
-        for key, callback in [
-            ("Ctrl+Z", self.undo),
-            ("Ctrl+Y", lambda: self.undo(True)),
-            ("Delete", self.delete_pose),
-        ]:
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(callback)
+        if parent is None:
+            AnnotationAction('undo_annotation', self.undo, self)
+            AnnotationAction('copy_annotation', self.copy_selected_annotation, self)
+            if editable:
+                AnnotationAction('paste_annotation', self.paste_annotation, self)
+        if task == 'pose':
+            AnnotationAction('delete_annotation', self.delete_pose, self)
+        shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+        shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(lambda: self.undo(True))
         self.refresh_classes()
         self.update_editability()
         configure_item_view(self.images, 'Снимки текущей задачи. Ctrl/Shift — выбор нескольких снимков для пакетных действий.')
@@ -1076,6 +1082,62 @@ class TaskAnnotationWidget(QWidget):
         )
         self.view.set_edit_mode(tool == "bbox_edit" and self._can_edit())
 
+    def copy_selected_annotation(self):
+        if self.job or self.image is None or not self.dataset.samples:
+            return
+        sample = self.dataset.samples[self.index]
+        if self.task == 'pose':
+            index = self.objects.currentRow()
+            if not 0 <= index < len(sample.poses or []):
+                self.status.setText('Выберите объект Pose для копирования.')
+                return
+            pose = sample.poses[index]
+            cls = pose.bbox.class_id
+            data = (pose, sample.size, self.dataset.schema)
+        else:
+            cls = sample.classification.class_id
+            if cls is None:
+                self.status.setText('Снимку ещё не назначен класс.')
+                return
+            data = None
+        name = self.dataset.classes[cls]
+        copy_annotation(self.task, (cls, name, data), name)
+        self.status.setText(f'Скопирована аннотация класса «{name}».')
+
+    def paste_annotation(self):
+        if not self._can_edit() or self.job or self.image is None or not self.dataset.samples:
+            return
+        value = copied_annotation(self.task)
+        if value is None:
+            self.status.setText('Сначала скопируйте аннотацию той же задачи.')
+            return
+        cls, name, data = value
+        if self.dataset.classes.get(cls) != name:
+            self.status.setText('Класс скопированной аннотации не совпадает с классами датасета.')
+            return
+        sample = self.dataset.samples[self.index]
+        if self.task == 'pose':
+            pose, size, schema = data
+            if schema != self.dataset.schema:
+                self.status.setText('У скопированного объекта другая схема точек Pose.')
+                return
+            scale = np.array([sample.size.width / size.width, sample.size.height / size.height])
+            points = pose.keypoints.copy()
+            points[:, :2] *= scale
+            new_pose = PoseAnnotation(pose.bbox.with_points(pose.bbox.points_px * scale), points)
+            self.remember()
+            sample.poses.append(new_pose)
+            sample.pose_labeled = True
+            self.render(len(sample.poses) - 1)
+        else:
+            if sample.classification.class_id == cls:
+                return
+            self.remember()
+            sample.classification = ImageClassification(cls, False)
+            self.class_combo.setCurrentIndex(self.class_combo.findData(cls))
+        self.refresh_images()
+        self.status.setText(f'Вставлена аннотация класса «{name}».')
+
     def remember(self, sample=None, *, removal=False):
         if (
             self.job is not None
@@ -1086,16 +1148,19 @@ class TaskAnnotationWidget(QWidget):
         sample = sample or self.dataset.samples[self.index]
         self._history.setdefault(sample.path, []).append(
             deepcopy(
-                (sample.poses, sample.classification, sample.split, sample.pose_labeled)
+                (sample.poses, sample.classification, sample.split, sample.pose_labeled, self.objects.currentRow())
             )
         )
-        self._history[sample.path] = self._history[sample.path][-100:]
+        self._history[sample.path] = self._history[sample.path][-HISTORY_LIMIT:]
         self._redo[sample.path] = []
         sample.classification = replace(sample.classification, reviewed=False)
         self.dirty = True
 
+    def undo_annotation(self):
+        self.undo()
+
     def undo(self, redo=False):
-        if not self.dataset.samples or self.job:
+        if not self.dataset.samples or self.job or self.image is None:
             return
         sample = self.dataset.samples[self.index]
         src = self._redo if redo else self._history
@@ -1105,18 +1170,15 @@ class TaskAnnotationWidget(QWidget):
             return
         dst.setdefault(sample.path, []).append(
             deepcopy(
-                (sample.poses, sample.classification, sample.split, sample.pose_labeled)
+                (sample.poses, sample.classification, sample.split, sample.pose_labeled, self.objects.currentRow())
             )
         )
-        sample.poses, sample.classification, sample.split, sample.pose_labeled = (
-            stack.pop()
-        )
+        sample.poses, sample.classification, sample.split, sample.pose_labeled, selected = stack.pop()
         self.dirty = True
         self.refresh_images()
-        self.render()
-        self.review.blockSignals(True)
-        self.review.setChecked(sample.classification.reviewed)
-        self.review.blockSignals(False)
+        self.render(selected)
+        if self.task == 'classify' and sample.classification.class_id is not None:
+            self.class_combo.setCurrentIndex(self.class_combo.findData(sample.classification.class_id))
 
     def add_bbox(self, rect):
         if not self._can_edit() or not self.dataset.samples or self.image is None:
@@ -1138,7 +1200,9 @@ class TaskAnnotationWidget(QWidget):
         if not self._can_edit():
             return
         sample = self.dataset.samples[self.index]
-        self.remember()
+        if self.view.edit_gesture is None or self._last_box_gesture is not self.view.edit_gesture:
+            self.remember()
+            self._last_box_gesture = self.view.edit_gesture
         old = sample.poses[index]
         sample.poses[index] = PoseAnnotation(
             from_legacy(value, sample.size), old.keypoints
@@ -1270,6 +1334,9 @@ class TaskAnnotationWidget(QWidget):
                 )
             ):
                 raise ValueError("Нельзя удалить класс, используемый разметкой.")
+            if not self.dataset.classes.keys() <= classes.keys():
+                self._history.clear()
+                self._redo.clear()
             self.dataset.classes = classes
             self.refresh_classes()
             self.refresh_images()
@@ -1292,6 +1359,9 @@ class TaskAnnotationWidget(QWidget):
                 raise ValueError(
                     "Для изменения числа точек создайте новый проект. Уже размеченные точки не удаляются автоматически."
                 )
+            if self.dataset.schema != schema:
+                self._history.clear()
+                self._redo.clear()
             self.dataset.schema = schema
             self.render()
             self.dirty = True
@@ -1456,6 +1526,8 @@ class TaskAnnotationWidget(QWidget):
                     schema = PoseSchema(tuple(names), dims=shape[1])
             self.dataset.classes = classes_dict(self.model.names)
             self.dataset.schema = schema
+            self._history.clear()
+            self._redo.clear()
             self.refresh_classes()
             self.refresh_images()
             self.render()
@@ -1590,6 +1662,19 @@ class AnnotationTaskModes(QWidget):
         self.controls.current_changed.connect(self.stack.setCurrentIndex)
         owner.nav_widget.collect_file_actions(geometry)
         owner.setCentralWidget(self)
+        # The task selector and navigation controls live outside the page stack.
+        for name in ('undo_annotation', 'copy_annotation', 'paste_annotation'):
+            if name != 'paste_annotation' or editable:
+                AnnotationAction(name, lambda key=name: self._dispatch(key), owner)
+
+    def _dispatch(self, name):
+        page = self.stack.currentWidget() if self.stack.currentIndex() else self.owner
+        if name == 'copy_annotation':
+            page.copy_selected_annotation()
+        elif name == 'paste_annotation':
+            page.paste_annotation()
+        else:
+            page.undo_annotation()
 
     def can_close(self):
         return all(pane.can_close() for pane in (self.pose, self.classify))

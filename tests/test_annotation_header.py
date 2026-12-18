@@ -43,6 +43,126 @@ app.processEvents()
                                 cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_shortcuts_geometry_copy_between_frames_and_undo_limit(self):
+        self.gui("""
+from ui.settings_service import settings
+from ui.settings_ui import SettingsWidget
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtWidgets import QLineEdit
+from copy import deepcopy
+def key(target, code):
+ target.setFocus();app.processEvents()
+ QTest.keyClick(target,code,Qt.ControlModifier);app.processEvents()
+with TemporaryDirectory() as directory:
+ paths=[str(Path(directory)/f'{i}.png') for i in (1,2)]
+ for i,path in enumerate(paths,1):write_image(path,np.zeros((80*i,160*i,3),np.uint8))
+ w=Labeler();w.show();w._load_images(paths);wait(w._current_frame_ready)
+ v=w.image_view
+ rows=[('detect',2,.3,.3,.2,.2),('obb',1,[.1,.1,.4,.1,.4,.3,.1,.3]),('segment',3,[.1,.1,.4,.1,.3,.3])]
+ w._append_annotations(deepcopy(rows),'three')
+ key(w.object_list,Qt.Key_C)
+ assert app.clipboard().text().startswith('3 '),app.clipboard().text()
+ w.next_image();wait(w._current_frame_ready)
+ key(v,Qt.Key_V)
+ assert w.current_annotations==[rows[2]],w.current_annotations
+ assert w.dirty_annotation_indices()==[0,1]
+ key(v,Qt.Key_Z)
+ assert w.current_annotations==[] and w.dirty_annotation_indices()==[0]
+ key(v,Qt.Key_Z)
+ w.prev_image();wait(w._current_frame_ready)
+ assert w.current_annotations==rows
+ for i in (0,1,2):
+  w.object_list.setCurrentRow(i)
+  key(v,Qt.Key_C);key(w.object_list,Qt.Key_V)
+  assert w.current_annotations==rows+[rows[i]] and w.object_list.currentRow()==3
+  if i:assert w.current_annotations[-1][2] is not w.current_annotations[i][2]
+  key(v,Qt.Key_Z)
+  assert w.current_annotations==rows and w.object_list.currentRow()==i
+ w.object_list.setCurrentRow(0)
+ v.edit_gesture=object()
+ for x in (.4,.5,.6):
+  new=('detect',2,x,.3,.2,.2)
+  v.annotations[0]=new
+  w.on_annotation_modified(0,new)
+ v._clear_edit_state()
+ key(v,Qt.Key_Z)
+ assert w.current_annotations==rows
+ w.delete_object_by_index(1);key(w.delete_button,Qt.Key_Z)
+ assert w.current_annotations==rows
+ w._apply_auto_annotations([rows[0]],True)
+ key(v,Qt.Key_Z)
+ assert w.current_annotations==rows
+ v.set_drawing_tool('segment');v.temp_polygon_points=[(2,2),(4,6)]
+ key(v,Qt.Key_Z);assert v.temp_polygon_points==[(2,2)] and w.current_annotations==rows
+ v.set_drawing_tool(None)
+ key(v,Qt.Key_Z);assert w.dirty_annotation_indices()==[]
+ for i in range(12):w._append_annotation(rows[0],'add')
+ for i in range(11):key(v,Qt.Key_Z)
+ assert len(w.current_annotations)==2,len(w.current_annotations)
+ w._load_images(paths);wait(w._current_frame_ready)
+ key(v,Qt.Key_Z);assert not w.current_annotations
+ w._append_annotation(rows[0],'one')
+ form=SettingsWidget()
+ with patch.object(settings,'settings_file',str(Path(directory)/'settings.json')),patch.object(QMessageBox,'warning') as warn:
+  form.annotation_key_edits['undo_annotation'].setKeySequence(QKeySequence('Ctrl+C'))
+  form.save_settings();assert warn.called
+  form.annotation_key_edits['undo_annotation'].setKeySequence(QKeySequence('Ctrl+U'))
+  form.save_settings()
+  assert settings.load()['navigation_shortcuts']['undo_annotation']=='Ctrl+U'
+ key(v,Qt.Key_Z);assert len(w.current_annotations)==1
+ text=QLineEdit(w);text.show();text.setFocus();text.setText('text');text.selectAll()
+ key(text,Qt.Key_C);assert app.clipboard().text()=='text'
+ key(v,Qt.Key_V);assert len(w.current_annotations)==1
+ key(v,Qt.Key_U);assert not w.current_annotations
+ # On 160x80 these edges are (32,16) and (-8,16), perpendicular in pixels.
+ obb=('obb',2,[.3,.2,.5,.4,.45,.6,.25,.4])
+ w._append_annotation(obb,'tilted box')
+ key(v,Qt.Key_C)
+ square=Path(directory)/'square.png'
+ write_image(square,np.zeros((160,160,3),np.uint8))
+ w._load_images([str(square)]);wait(w._current_frame_ready)
+ key(v,Qt.Key_V)
+ assert len(w.current_annotations)==1 and w.current_annotations[0][:2]==('obb',2)
+ with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes),patch.object(QMessageBox,'information'):
+  w.save_labels()
+ assert len(square.with_suffix('.txt').read_text().split())==9
+ key(v,Qt.Key_U);assert w.dirty_annotation_indices()==[0]
+ w.clear_images()
+ w.close()
+""")
+
+    def test_task_shortcuts_preserve_pose_points_and_class(self):
+        self.gui("""
+def key(p, code):
+ p.view.setFocus();app.processEvents();QTest.keyClick(p.view,code,Qt.ControlModifier)
+with TemporaryDirectory() as directory:
+ paths=[str(Path(directory)/f'{i}.png') for i in (1,2)]
+ for i,path in enumerate(paths,1):write_image(path,np.zeros((80*i,160*i,3),np.uint8))
+ w=Labeler();w.show()
+ for index in (1,2):
+  w.task_modes.selector.setCurrentIndex(index)
+  p=w.task_modes.stack.currentWidget()
+  p.load_images(paths);wait(lambda:p.job is None)
+  if index==1:
+   p.add_bbox((10,10,60,60));p.remember();p.move_point(0,20,40,False)
+  else:
+   p.class_combo.setCurrentIndex(1);p.assign_class()
+  key(p,Qt.Key_C)
+  p.navigate(1);wait(lambda:p.job is None)
+  key(p,Qt.Key_V)
+  sample=p.dataset.samples[1]
+  if index==1:
+   assert len(sample.poses)==1
+   np.testing.assert_allclose(sample.poses[0].keypoints[0],[40,80,2])
+   np.testing.assert_allclose(sample.poses[0].bbox.points_px,p.dataset.samples[0].poses[0].bbox.points_px*2)
+   key(p,Qt.Key_Z);assert not sample.poses and not sample.pose_labeled
+  else:
+   assert sample.classification.class_id==1
+   key(p,Qt.Key_Z);assert sample.classification.class_id is None
+  p.dirty=False
+ w.close()
+""")
+
     def test_one_compact_header_for_every_task_and_menus_survive_overflow(self):
         self.gui('''
 for cls in (Labeler,ViewingDataset):
@@ -83,6 +203,12 @@ with TemporaryDirectory() as directory:
   captured.extend(action.text() for action in menu.actions())
  with patch.object(QMenu,'exec_',inspect):w._show_object_context_menu_for_index(0,QPoint())
  assert captured==['Delete'],captured
+ QTest.keyClick(w.coord_list,Qt.Key_C,Qt.ControlModifier)
+ QTest.keyClick(w.coord_list,Qt.Key_V,Qt.ControlModifier)
+ assert w.current_annotations==original
+ w.btn_delete.click();assert w.current_annotations==original[1:]
+ QTest.keyClick(w.coord_list,Qt.Key_Z,Qt.ControlModifier)
+ assert w.current_annotations==original
  w.btn_delete.click();assert w.current_annotations==original[1:]
  with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes),patch.object(QMessageBox,'information'):
   w.btn_save.click()

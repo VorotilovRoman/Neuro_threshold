@@ -658,12 +658,15 @@ class AutoLabelController(QObject):
                     return
             new = list(anns) if self.replace else list(existing) + list(anns)
             o._annotation_baselines.setdefault(path, self.signature(disk or []))
+            if self.signature(existing) != self.signature(new):
+                selected = o.image_view.selected_index if index == o.current_index else -1
+                o.annotation_history.remember(index, existing, selected)
             o.all_annotations[index] = new
             self.proposal_sources[path] = label, stamp
             o._validation_per_image[index] = [self.validate(a) for a in new]
             if index == o.current_index and o._current_frame_ready():
                 o.current_annotations = list(new)
-                o.image_view.set_annotations(new, o.img_w, o.img_h)
+                o.image_view.set_annotations(o.current_annotations, o.img_w, o.img_h)
                 o._rebuild_object_list(keep_row=None)
                 o.update_image_display()
                 o._revalidate_current()

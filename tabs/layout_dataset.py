@@ -39,6 +39,7 @@ from utils_new.images.session import load_one_image_item
 from utils_new.images.processing import normalize_to_uint8
 from utils_new.import_export.yolo_labels import build_label_save_plan, format_label_save_confirmation, load_annotations_for_image, save_annotations_for_image
 from utils_new.annotations.geometry import order_normalized_obb_corners as canonicalize_obb_corners
+from ui.annotation_editing import AnnotationHistory, copied_annotation, copy_geometry
 from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
 
 
@@ -141,6 +142,7 @@ class Labeler(QMainWindow):
 
         self.img_w = 0
         self.img_h = 0
+        self.annotation_history = AnnotationHistory()
         self._annotation_baselines = {}
         self.all_annotations = []  # список аннотаций на каждое изображение (лениво)
         self.current_annotations = []  # аннотации текущего изображения
@@ -462,6 +464,7 @@ class Labeler(QMainWindow):
         self.current_index = 0
         self.current_annotations = []
         self.all_annotations = [None] * len(all_files)
+        self.annotation_history.clear()
         self._annotation_baselines = {}
         self._yaml_label_map = dict(label_map) if label_map else {}
         self._label_folder = None
@@ -601,6 +604,7 @@ class Labeler(QMainWindow):
             self._lazy_cache = None
         self.image_paths = []
         self.all_annotations = []
+        self.annotation_history.clear()
         self._annotation_baselines = {}
         self.current_annotations = []
         self.current_index = 0
@@ -669,6 +673,7 @@ class Labeler(QMainWindow):
         self._save_source_kind = "labels"
 
         self.all_annotations = [None] * len(self.image_paths)
+        self.annotation_history.clear()
         self._annotation_baselines = {}
         self.display_current_image()
         self.log('Метки читаются по мере просмотра; проверка всего списка выполняется в фоне.')
@@ -772,6 +777,7 @@ class Labeler(QMainWindow):
         gray = item["gray"]
         self.img_h, self.img_w = img.shape[:2]
         source_w, source_h = item.get("source_size", (self.img_w, self.img_h))
+        self._annotation_source_size = (int(source_w), int(source_h))
         self.image_view.set_primitive_source_size(source_w, source_h)
 
         self.update_histogram(gray, img)
@@ -889,12 +895,84 @@ class Labeler(QMainWindow):
         from ui.segmentation.histogram import update_histogram
         update_histogram(self, gray_img, source_image=source_image)
 
-    def _sync_current_annotations_to_storage(self):
+    def copy_selected_annotation(self):
+        if self._current_frame_ready():
+            index = self.object_list.currentRow()
+            if index < 0:
+                index = self.image_view.selected_index
+            copy_geometry(self.current_annotations, index, self.log)
+
+    def paste_annotation(self):
+        if not self._current_frame_ready():
+            return
+        row = copied_annotation('objects')
+        if row is None:
+            self.log('Сначала скопируйте BBox, OBB или полигон.')
+            return
+        valid, error = _validate_unified_annotation(row)
+        if not valid:
+            self.log(f'Вставка отменена: {error}')
+            return
+        if row[0] == 'obb':
+            # An anisotropic resize turns a rotated rectangle into a parallelogram.
+            # Validate against the original pixel dimensions used by the TXT writer.
+            from utils_new.annotations import ImageSize, from_legacy, to_legacy
+            from utils_new.annotations.geometry import (
+                OBB_INPUT_TOLERANCE, bound_obb_points, canonical_obb_points, is_rectangle,
+            )
+            size = ImageSize(*self._annotation_source_size)
+            try:
+                ann = from_legacy(row, size)
+                if not is_rectangle(ann.points_px, tol=OBB_INPUT_TOLERANCE):
+                    points, _ = bound_obb_points(canonical_obb_points(ann.points_px), size)
+                    row = to_legacy(ann.with_points(points), size)
+                    self.log('OBB подогнана под пропорции целевого снимка.')
+            except (ValueError, cv2.error) as exc:
+                self.log(f'Не удалось вставить OBB: {exc}')
+                return
+        self._uncheck_all_tools()
+        self.image_view.set_prompt_tool(None)
+        self.image_view.set_drawing_tool(None)
+        self._append_annotation(row, 'Вставлена копия объекта.')
+        self.image_view.set_edit_mode(True)
+
+    def undo_annotation(self):
+        if not self._current_frame_ready():
+            return
+        if self.image_view.undo_drawing_step():
+            return
+        step = self.annotation_history.pop(self.current_index)
+        if step is None:
+            self.log('Для текущего снимка нет действий для отмены.')
+            return
+        self.current_annotations, selected = step
+        self.all_annotations[self.current_index] = list(self.current_annotations)
+        self.image_view.set_edit_mode(False)
+        self.image_view.set_annotations(self.current_annotations, self.img_w, self.img_h)
+        self._rebuild_object_list(keep_row=selected)
+        self.image_view.set_selected_index(selected)
+        if selected >= 0 and not self._active_tool_name():
+            self.image_view.set_edit_mode(True)
+        self.update_image_display()
+        self._revalidate_current()
+        self.update_navigation_state()
+        self.log('Последнее изменение разметки отменено.')
+
+    def _sync_current_annotations_to_storage(self, *, gesture=None):
         if not self._current_frame_ready():
             return
         idx = self.current_index
         while len(self.all_annotations) <= idx:
             self.all_annotations.append(None)
+        # The view can already have replaced the current row before its callback.
+        # Storage still contains the previous row. Saving and resizing are not edits.
+        old = self.all_annotations[idx]
+        if old is not None and (len(old) != len(self.current_annotations) or any(
+            a is not b and _annotation_signature(a) != _annotation_signature(b)
+            for a, b in zip(old, self.current_annotations)
+        )):
+            selected = self.image_view.selected_index
+            self.annotation_history.remember(idx, old, selected if 0 <= selected < len(old) else -1, gesture)
         self.all_annotations[idx] = list(self.current_annotations)
 
     # ----------------------------------------------------------------------
@@ -1348,7 +1426,7 @@ class Labeler(QMainWindow):
         if idx < 0 or idx >= len(self.current_annotations):
             return
         self.current_annotations[idx] = new_ann
-        self._sync_current_annotations_to_storage()
+        self._sync_current_annotations_to_storage(gesture=self.image_view.edit_gesture)
         self._rebuild_object_list(keep_row=idx)
         # NEW: если после пересборки списка выделение во view «отвалилось»
         # (или в него прилетел другой индекс) — восстанавливаем.
@@ -1634,6 +1712,8 @@ class Labeler(QMainWindow):
                 else:
                     new.append(a)
             if changed:
+                selected = self.image_view.selected_index if i == self.current_index else -1
+                self.annotation_history.remember(i, old, selected)
                 self.all_annotations[i] = new
 
         # Обновляем текущий снимок

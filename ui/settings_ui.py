@@ -37,6 +37,7 @@ from PyQt5.QtWidgets import (
 from utils_new.configuration.settings_store import DISPLAY_DEFAULTS, DISPLAY_INT_RANGES
 
 from ui.settings_service import (
+    ANNOTATION_SHORTCUTS,
     DEFAULT_DATASET_CLASS_PALETTE_BGR,
     FONT_SIZE_PX_MAX,
     FONT_SIZE_PX_MIN,
@@ -477,12 +478,21 @@ class SettingsWidget(QWidget):
         self.nav_next_edit = QLineEdit()
         self.nav_next_edit.setPlaceholderText('Num+6')
         navigation_layout.addWidget(self.nav_next_edit, 1, 1)
-        self.delete_key_edit = QKeySequenceEdit()
-        navigation_layout.addWidget(QLabel('Удалить выбранную аннотацию:'), 2, 0)
-        navigation_layout.addWidget(self.delete_key_edit, 2, 1)
-        navigation_help = QLabel('Примеры: Num+4, Num+6, Left, Right.')
+        self.annotation_key_edits = {}
+        for row, (name, label) in enumerate((
+            ('delete_annotation', 'Удалить выбранную аннотацию'),
+            ('undo_annotation', 'Отменить изменение разметки'),
+            ('copy_annotation', 'Копировать аннотацию'),
+            ('paste_annotation', 'Вставить аннотацию'),
+        ), start=2):
+            edit = QKeySequenceEdit()
+            self.annotation_key_edits[name] = edit
+            navigation_layout.addWidget(QLabel(label), row, 0)
+            navigation_layout.addWidget(edit, row, 1)
+        self.delete_key_edit = self.annotation_key_edits['delete_annotation']
+        navigation_help = QLabel('Отмена хранит до 10 шагов на снимок. Очистите поле, чтобы отключить сочетание.')
         navigation_help.setWordWrap(True)
-        navigation_layout.addWidget(navigation_help, 3, 0, 1, 2)
+        navigation_layout.addWidget(navigation_help, 6, 0, 1, 2)
         layout.addWidget(navigation)
         layout.addStretch()
         self.theme_combo.currentIndexChanged.connect(self._refresh_preview)
@@ -724,7 +734,8 @@ class SettingsWidget(QWidget):
         self.thickness_spin.setValue(curr['line_thickness_px'])
         nav = curr.get('navigation_shortcuts', {}) or {}
         self.nav_prev_edit.setText(str(nav.get('prev', 'Num+4')))
-        self.delete_key_edit.setKeySequence(QKeySequence(nav.get("delete_annotation", "Del")))
+        for name, edit in self.annotation_key_edits.items():
+            edit.setKeySequence(QKeySequence(nav.get(name, ANNOTATION_SHORTCUTS[name])))
         self.nav_next_edit.setText(str(nav.get('next', 'Num+6')))
         self._rebuild_palette_grid()
         self._refresh_preview()
@@ -768,10 +779,21 @@ class SettingsWidget(QWidget):
         new_settings.update(deepcopy(self._draft_display))
         nav = dict(new_settings.get('navigation_shortcuts', {}) or {})
         nav.update({
-            'delete_annotation': self.delete_key_edit.keySequence().toString(QKeySequence.PortableText),
+            **{name: edit.keySequence().toString(QKeySequence.PortableText)
+               for name, edit in self.annotation_key_edits.items()},
             'prev': self.nav_prev_edit.text().strip() or 'Num+4',
             'next': self.nav_next_edit.text().strip() or 'Num+6',
         })
+        used = [QKeySequence('Ctrl+Y')] + [QKeySequence(f'Ctrl+{i}') for i in range(10)]
+        for name in ('prev', 'next', *ANNOTATION_SHORTCUTS):
+            key = QKeySequence(nav[name])
+            if key.isEmpty():
+                continue
+            if any(key.matches(other) or other.matches(key) for other in used):
+                QMessageBox.warning(self, 'Горячие клавиши',
+                                    f'Сочетание {nav[name]} уже занято. Проверьте также Ctrl+Y и Ctrl+0…9.')
+                return
+            used.append(key)
         new_settings['navigation_shortcuts'] = nav
         if not settings.save(new_settings):
             QMessageBox.critical(self, 'Настройки', 'Не удалось сохранить настройки. Проверьте путь и параметры файла.')

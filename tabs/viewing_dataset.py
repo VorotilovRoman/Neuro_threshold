@@ -32,6 +32,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source as source_dialogs
+from ui.annotation_editing import AnnotationHistory, copy_geometry
 from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
 from ui.image_view import numpy_to_qpixmap, set_fill_color_button_preview
 from ui.settings_service import settings
@@ -118,6 +119,7 @@ class ViewingDataset(QMainWindow):
         self._lazy_cache = None
 
         # Аннотации — ленивый список: [None] * N
+        self.annotation_history = AnnotationHistory()
         self.annotations = []
         self.current_annotations = []
         self.current_img_w = 0
@@ -485,6 +487,7 @@ class ViewingDataset(QMainWindow):
         self.current_idx = 0
         self.selected_index = -1
         self.current_annotations = []
+        self.annotation_history.clear()
         self.annotations = [None] * len(all_files)
 
         self._yaml_label_map = dict(label_map) if label_map else {}
@@ -656,6 +659,7 @@ class ViewingDataset(QMainWindow):
         self._save_label_map = {}
         self._save_source_kind = "labels"
         self._yaml_label_map = {}
+        self.annotation_history.clear()
         self.annotations = [None] * len(self.image_paths)
         self.current_annotations = []
         self.selected_index = -1
@@ -1082,8 +1086,26 @@ class ViewingDataset(QMainWindow):
 
         menu.exec_(global_pos)
 
+    def copy_selected_annotation(self):
+        if self._current_frame_ready():
+            copy_geometry(self.current_annotations, self.selected_index, self.log)
+
+    def undo_annotation(self):
+        if not self._current_frame_ready():
+            return
+        step = self.annotation_history.pop(self.current_idx)
+        if step is None:
+            self.log('Для текущего снимка нет удалений для отмены.')
+            return
+        self.current_annotations, self.selected_index = step
+        self._sync_current_annotations()
+        self.show_current_image()
+        self._revalidate_current()
+        self.log('Удалённая аннотация восстановлена.')
+
     def delete_annotation_by_index(self, idx):
         if 0 <= idx < len(self.current_annotations):
+            self.annotation_history.remember(self.current_idx, self.current_annotations, idx)
             new_ann = (
                 self.current_annotations[:idx] + self.current_annotations[idx + 1 :]
             )
