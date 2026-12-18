@@ -693,7 +693,7 @@ class ManualReviewTests(unittest.TestCase):
                        [[-1,10],[45,10],[45,45]], [[10,10],[101,10],[45,45]],
                        [[float('nan'),10],[45,10],[45,45]]):
             self.assertIsNone(manual_review_replacement(dict(record,candidate=points),rows,(100,100)))
-        for changes in (dict(status='unchanged'),dict(status='refined'),dict(bounds=None),dict(index=2)):
+        for changes in (dict(status='unchanged'),dict(status='refined'),dict(bounds=None),dict(bounds=(101,0,120,10)),dict(index=2)):
             self.assertIsNone(manual_review_replacement(dict(record,**changes),rows,(100,100)))
         self.assertEqual(manual_review_replacement(dict(record,index=0),rows,(100,100))[:2], ('segment',2))
         other = dict(index=0,status='unchanged',replacement=None)
@@ -702,6 +702,33 @@ class ManualReviewTests(unittest.TestCase):
         self.assertEqual(result.annotations,rows)
         self.assertEqual(result.refinement_counts['review'],1)
         self.assertIsNone(record['replacement'])
+
+    def test_batch_allow_all_reviews_keeps_missing_invalid_and_unmodified_objects(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        image = np.zeros((50, 80), np.uint8)
+        rows = [('detect', i, .5, .5, .25, .25) for i in range(6)]
+        rows[1] = ('obb', 1, [.1,.2,.4,.2,.4,.6,.1,.6])
+        candidate = [[8,10],[32,10],[32,30],[8,30]]
+        records = [dict(index=i, status='review', reason='joint_overlap', bounds=(0,0,80,50),
+                        candidate=candidate, replacement=None) for i in range(len(rows))]
+        records[2]['candidate'] = None
+        records[3]['candidate'] = [[8,10],[32,30],[32,10],[8,30]]
+        records[4]['status'] = 'unchanged'
+        records[5].update(status='refined', replacement=('segment',5,[.1,.2,.4,.2,.4,.6]))
+        params = dict(allow_all_reviews=True, smooth_contour=True)
+        with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=records) as solver:
+            result = refine_dataset_frame(image, rows, params, Event())
+        self.assertNotIn('allow_all_reviews', solver.call_args.kwargs)
+        self.assertTrue(params['allow_all_reviews'])
+        self.assertEqual(result.annotations[:2], [('segment',i,[.1,.2,.4,.2,.4,.6,.1,.6]) for i in (0,1)])
+        self.assertEqual(result.annotations[2:5], rows[2:5])
+        self.assertEqual(result.annotations[5], records[5]['replacement'])
+        self.assertEqual(result.refinement_counts['manual'], 2)
+        self.assertEqual(result.refinement_counts['review'], 2)
+        self.assertEqual(result.refinement_counts['refined'], 1)
+        self.assertEqual(result.refinement_counts['unchanged'], 1)
+        self.assertIsNone(records[0]['replacement'])
 
     def test_manual_review_requires_explicit_confirmation_and_final_accept(self):
         import os
@@ -768,6 +795,31 @@ assert d.result()==QDialog.Accepted
 assert d.forced_indices=={0} and set(d.replacements)=={0}
 assert d.replacements[0]==('segment',7,[.1,.1,.45,.1,.45,.45,.1,.45])
 assert rows==before and record['replacement'] is None
+# Allow all works independently of the highlighted row and still requires final acceptance.
+third = dict(record, index=2)
+rows.append(('detect', 11, .5,.5,.2,.2))
+before = deepcopy(rows)
+d = PolygonRefinementDialog('unused',rows,0,None,dataset_count=3)
+d.scope.setCurrentIndex(d.scope.findData('all'))
+with patch('ui.polygon_refinement.compute_refinement',return_value=(image,[record,missing,third])):
+    d.start()
+    for _ in range(300):
+        if d.job is None: break
+        QTest.qWait(10)
+d.list.setCurrentRow(1)
+assert d.force_all_button.isEnabled() and not d.force_button.isEnabled()
+assert d.allow_all_reviews.isHidden()
+d.force_all_button.click()
+assert set(d.manual_replacements) == {0,2} and not d.replacements and rows == before
+assert not d.force_all_button.isEnabled()
+assert 'Разрешено вручную: 2' in d.summary.text() and 'Проверить: 1' in d.summary.text()
+assert not (d.list.item(1).flags() & Qt.ItemIsUserCheckable)
+assert d.list.item(0).checkState() == d.list.item(2).checkState() == Qt.Checked
+d.list.item(0).setCheckState(Qt.Unchecked)
+d.accept_checked()
+assert d.forced_indices == {2} and set(d.replacements) == {2}
+assert d.replacements[2][:2] == ('segment',11)
+assert rows == before
 """
         result=run_process([sys.executable,'-c',code],cwd=ROOT,
                            env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),

@@ -433,7 +433,7 @@ class AutoLabelController(QObject):
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
                             f"Полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
-                            f"на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
+                            f"разрешено вручную: {stats['manual']}; на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
                             f"без изменений: {stats['unchanged']}; снимков без объектов: {stats['no_objects']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
                     else:
@@ -554,7 +554,10 @@ class AutoLabelController(QObject):
         active = ', '.join(k for k,v in tone.items() if v)
         action = ('Сгладить исходные контуры без поиска границ.' if params.get('smooth_only') else
                   'Если поиск не предложил новую границу, сгладить исходный контур.' if params.get('smooth_fallback')
-                  else 'Применить только подтверждённые границы.')
+                  else 'Применить подтверждённые границы.')
+        if params.get('allow_all_reviews'):
+            action += (' Включено «Разрешить вручную все». Допустимые контуры «Проверить» будут приняты '
+                       'без просмотра, даже при слабой границе или перекрытии с соседями.')
         if params.get('round_oval'):
             strength = params.get('oval_strength', 1.)
             action += (f' Сдвинуть вершины на {strength:.0%} пути к эллипсу даже при отказе поиска.'
@@ -601,7 +604,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_objects=0)
+            self.stats.update(refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
@@ -664,7 +667,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('refined', 'smoothed', 'invalid', 'review', 'unchanged', 'no_objects'):
+                for key in ('refined', 'smoothed', 'manual', 'invalid', 'review', 'unchanged', 'no_objects'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):
                     self.stats['skip'] += 1

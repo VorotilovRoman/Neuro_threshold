@@ -431,6 +431,46 @@ with TemporaryDirectory() as directory:
     close()
 ''')
 
+    def test_bga_batch_allow_reviews_requires_checkbox_and_respects_save_boundary(self):
+        self.run_case(r'''
+from ui.polygon_refinement import PolygonRefinementDialog
+with TemporaryDirectory() as directory:
+    paths = setup(directory, 2)
+    labels = [Path(path).with_suffix('.txt') for path in paths]
+    original = '3 .5 .5 .25 .25'
+    for label in labels:
+        label.write_text(original)
+    load(paths)
+    def batch_dialog():
+        d = PolygonRefinementDialog(paths[0], owner.current_annotations, 0, None, dataset_count=2)
+        d.scope.setCurrentIndex(d.scope.findData('dataset'))
+        assert d.force_all_button.isHidden() and not d.allow_all_reviews.isHidden()
+        assert not d.allow_all_reviews.isChecked()
+        return d
+    d = batch_dialog()
+    d.allow_all_reviews.click()
+    d.method.setCurrentIndex(d.method.findData('smooth_only'))
+    assert not d.allow_all_reviews.isEnabled() and not d.allow_all_reviews.isChecked()
+    d.start()
+    assert not d.dataset_parameters.get('allow_all_reviews')
+    d = batch_dialog()
+    d.allow_all_reviews.click()
+    d.start()
+    assert d.dataset_parameters['allow_all_reviews']
+    record = dict(index=0, status='review', reason='competing_boundaries', bounds=(0,0,40,40),
+                  candidate=[[10,10],[30,10],[30,30],[10,30]], replacement=None)
+    with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[record]), \
+         patch.object(QMessageBox,'question',return_value=QMessageBox.Yes) as question:
+        shared.batch_refine_polygons(d.dataset_parameters)
+        assert 'Разрешить вручную все' in question.call_args.args[2]
+        wait(lambda:not shared.busy)
+    assert shared.stats['manual'] == 2 and shared.stats['review'] == 0, shared.stats
+    assert all(row[0][:2] == ('segment',3) for row in owner.all_annotations)
+    assert owner.dirty_annotation_indices() == [0,1]
+    assert all(label.read_text() == original for label in labels)
+    close()
+''')
+
     def test_bga_batch_smoothing_and_save_all(self):
         for option in ('smooth_only', 'smooth_fallback'):
             with self.subTest(option=option):

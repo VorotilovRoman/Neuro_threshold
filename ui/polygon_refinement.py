@@ -104,16 +104,20 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
-    counts = dict(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
+    counts = dict(refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
     if not indices:
         return BatchProposal(updated, refinement_counts=counts)
-    _, records = run_refinement(image, annotations, indices, parameters, cancel)
+    solver_params = dict(parameters)
+    allow_reviews = solver_params.pop('allow_all_reviews', False)
+    _, records = run_refinement(image, annotations, indices, solver_params, cancel)
     if cancel.is_set():
         raise CancelledError()
     if sorted(record['index'] for record in records) != indices:
         raise ValueError('Неполный или повторяющийся результат уточнения')
     for record in records:
+        if cancel.is_set():
+            raise CancelledError()
         index = record['index']
         replacement = record['replacement']
         if replacement is not None:
@@ -124,16 +128,23 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
             counts['smoothed' if record.get('reason') == 'geometry_only' else 'refined'] += 1
         elif record.get('reason') in ('oval_failed', 'invalid_source_polygon', 'self_intersecting_prior', 'unsafe_smoothing', 'out_of_bounds'):
             counts['invalid'] += 1
+        elif record['status'] == 'review':
+            manual = manual_review_replacement(record, annotations, image.shape) if allow_reviews else None
+            if manual is None:
+                counts['review'] += 1
+            else:
+                updated[index] = manual
+                counts['manual'] += 1
         else:
-            counts['review' if record['status'] == 'review' else 'unchanged'] += 1
+            counts['unchanged'] += 1
     return BatchProposal(updated, refinement_counts=counts)
 
 
 def manual_review_replacement(record, annotations, image_shape):
     """Convert only a real, valid review candidate into a manual Segment.
 
-    Never mutate the diagnostic record or its automatic replacement. The
-    caller must obtain explicit per-object confirmation before staging it.
+    Selection and explicit batch consent are handled by the caller.
+    Never mutate the diagnostic record or its automatic replacement.
     """
     import numpy as np
     from shapely.geometry import Polygon
@@ -147,6 +158,9 @@ def manual_review_replacement(record, annotations, image_shape):
         if not 0 <= index < len(annotations) or not is_geometry_row(annotations[index]):
             return None
         h, w = image_shape[:2]
+        x0, y0, x1, y1 = record['bounds']
+        if min(w, x1) <= max(0, x0) or min(h, y1) <= max(0, y0):
+            return None
         points = np.asarray(record['candidate'], dtype=np.float64)
         if (min(w, h) <= 0 or points.ndim != 2 or points.shape[1] != 2
                 or len(points) < 3 or not np.isfinite(points).all()
@@ -215,6 +229,7 @@ class PolygonRefinementDialog(QDialog):
         self.processed_image = None
         self.rows = []
         self.replacements = {}
+        self.pending_reviews = {}  # preview row -> validated Segment
         self.manual_replacements = {}
         self.forced_indices = set()
         self.dataset_parameters = None
@@ -298,12 +313,23 @@ class PolygonRefinementDialog(QDialog):
         scroll.setWidget(self.options)
         scroll.setMinimumSize(260, 130)
         left.addWidget(scroll, 6)
+        self.allow_all_reviews = QCheckBox('Разрешить вручную все')
+        self.allow_all_reviews.setToolTip(
+            'Принять все допустимые контуры «Проверить» без просмотра. Возможны ошибки и перекрытия. '
+            'Без поиска или при принудительном округлении таких контуров нет.')
+        left.addWidget(self.allow_all_reviews)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
         left.addWidget(self.start_button)
         self.progress = QProgressBar()
         self.progress.hide()
         left.addWidget(self.progress)
+        self.force_all_button = QPushButton('Разрешить вручную все')
+        self.force_all_button.setEnabled(False)
+        self.force_all_button.setToolTip(
+            'Отметить все доступные контуры «Проверить». Снимите лишние отметки перед принятием.')
+        self.force_all_button.clicked.connect(self.force_all)
+        left.addWidget(self.force_all_button)
         self.select_all = QCheckBox('Отметить все предложения')
         self.select_all.clicked.connect(self._toggle_all)
         left.addWidget(self.select_all)
@@ -385,6 +411,12 @@ class PolygonRefinementDialog(QDialog):
             if label:
                 label.setEnabled(not only)
         self.oval_strength.setEnabled(self.round_oval.isChecked())
+        self.allow_all_reviews.setVisible(dataset)
+        can_review = dataset and not only and not (self.round_oval.isChecked() and self.oval_strength.value() > 0)
+        self.allow_all_reviews.setEnabled(can_review)
+        if not can_review:
+            self.allow_all_reviews.setChecked(False)
+        self.force_all_button.setVisible(bool(self.rows) and not dataset)
         self.select_all.setVisible(bool(self.rows) and not dataset)
         self.list.setVisible(bool(self.rows) and not dataset)
         self.legend.setVisible(not dataset)
@@ -415,6 +447,7 @@ class PolygonRefinementDialog(QDialog):
         self.rows = []
         self.image = None
         self.processed_image = None
+        self.pending_reviews.clear()
         self.manual_replacements.clear()
         self.forced_indices.clear()
         self.list.clear()
@@ -424,6 +457,7 @@ class PolygonRefinementDialog(QDialog):
         self.apply_button.setText("Принять отмеченные (0)")
         self.apply_button.setEnabled(False)
         self.force_button.setEnabled(False)
+        self.force_all_button.setEnabled(False)
         self.update_scope()
 
     def start(self):
@@ -444,6 +478,8 @@ class PolygonRefinementDialog(QDialog):
         if mode != 'raw' and self.histogram_options:
             params['histogram_preprocessing'] = dict(self.histogram_options)
         if self.scope.currentData() == 'dataset':
+            if self.allow_all_reviews.isEnabled() and self.allow_all_reviews.isChecked():
+                params['allow_all_reviews'] = True
             self.dataset_parameters = params
             self.accept()
             return
@@ -480,18 +516,17 @@ class PolygonRefinementDialog(QDialog):
         else:
             self.image = images
             self.processed_image = None
-        counts = Counter(record['status'] for record in self.rows)
-        rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
-        oval_applied = any(row.get('oval_applied') for row in self.rows)
-        operation = 'Округлено' if oval_applied else 'Сглажено'
-        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
-                             f"Проверить: {counts['review']} · Без изменений: {counts['unchanged']}"
-                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
+        self._update_summary()
+        self.force_all_button.show()
         self.select_all.show()
         self.list.show()
         self.list.blockSignals(True)
         try:
-            for record in self.rows:
+            for row, record in enumerate(self.rows):
+                if record['status'] == 'review':
+                    manual = manual_review_replacement(record, self.annotations, self.image.shape)
+                    if manual is not None:
+                        self.pending_reviews[row] = manual
                 status = {'refined':'Уточнён', 'review':'Проверить', 'unchanged':'Без изменений'}.get(record['status'], record['status'])
                 if record['reason'] == 'geometry_only':
                     status = 'Округлён' if record.get('oval_applied') else 'Сглажен'
@@ -507,6 +542,17 @@ class PolygonRefinementDialog(QDialog):
         if self.rows:
             self.list.setCurrentRow(0)
         self.update_apply()
+
+    def _update_summary(self):
+        counts = Counter(record['status'] for record in self.rows)
+        rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
+        oval_applied = any(row.get('oval_applied') for row in self.rows)
+        operation = 'Округлено' if oval_applied else 'Сглажено'
+        manual = len(self.manual_replacements)
+        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
+                             f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
+                             + (f" · Разрешено вручную: {manual}" if manual else "")
+                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
 
     def failed(self, message):
         if self.sender() is self.job:
@@ -579,34 +625,35 @@ class PolygonRefinementDialog(QDialog):
         self.detail.setText(detail)
         self.update_force()
 
-    def _selected_review(self):
-        row = self.list.currentRow()
-        if (self.job is not None or self.scope.currentData() == 'dataset'
-                or self.image is None or not 0 <= row < len(self.rows)):
-            return None
-        record = self.rows[row]
-        # No invisible candidate may be accepted via this action.
-        if self.preview.pixmap() is None or self.preview.pixmap().isNull():
-            return None
-        if record['index'] in self.manual_replacements:
-            return None
-        replacement = manual_review_replacement(record, self.annotations, self.image.shape)
-        return (row, record, replacement) if replacement is not None else None
-
     def update_force(self):
-        self.force_button.setEnabled(self._selected_review() is not None)
+        ready = self.job is None and self.scope.currentData() != 'dataset' and self.image is not None
+        self.force_all_button.setEnabled(ready and bool(self.pending_reviews))
+        self.force_button.setEnabled(ready and self.list.currentRow() in self.pending_reviews
+                                     and self.preview.pixmap() is not None and not self.preview.pixmap().isNull())
 
     def force_selected(self):
-        selected = self._selected_review()
-        if selected is None:
-            return
-        row, record, replacement = selected
-        self.manual_replacements[record['index']] = replacement
-        item = self.list.item(row)
-        item.setText(self._row_text(record, 'Разрешён вручную'))
-        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-        item.setCheckState(Qt.Checked)
-        self.show_preview(row)
+        if self.force_button.isEnabled():
+            self._allow_reviews([self.list.currentRow()])
+
+    def force_all(self):
+        if self.force_all_button.isEnabled():
+            self._allow_reviews(list(self.pending_reviews))
+
+    def _allow_reviews(self, rows):
+        # Batch the item changes so the selection count is recomputed only once.
+        self.list.blockSignals(True)
+        try:
+            for row in rows:
+                record = self.rows[row]
+                self.manual_replacements[record['index']] = self.pending_reviews.pop(row)
+                item = self.list.item(row)
+                item.setText(self._row_text(record, 'Разрешён вручную'))
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked)
+        finally:
+            self.list.blockSignals(False)
+        self._update_summary()
+        self.show_preview(self.list.currentRow())
         self.update_apply()
 
     def update_apply(self, *_):
