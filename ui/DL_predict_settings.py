@@ -538,7 +538,7 @@ class DeepLabV3InferenceSettings(BaseInferenceSettings):
 
         # ---------- Backbone ----------
         self._backbone = QComboBox()
-        self._backbone.addItems(["resnet50", "resnet101", "mobilenet_v3", "xception"])
+        self._backbone.addItems(["resnet50", "resnet101", "mobilenet_v3", "xception", "resnet34", "mobilenet_v2"])
 
         # ---------- Output stride ----------
         self._output_stride = QComboBox()

@@ -305,6 +305,26 @@ def evaluate(model, loader, criterion, device, cfg, stop, *, retain_samples=Fals
     )
 
 
+def _validate_epoch(model, ema, loader, criterion, device, cfg, stop, status, log):
+    """Only validation can select between averaged and current parameters."""
+    candidate = ema.ema if ema else model
+    if not loader:
+        return candidate, None, None, None
+    loss, metrics, matrix, _ = evaluate(
+        candidate, loader, criterion, device, cfg, stop, status=status
+    )
+    if (ema and cfg["num_classes"] <= 2 and matrix[1].sum() > 0
+            and metrics["Recall"] < 0.01):
+        log('[EMA] Recall на val ниже 1%. Проверка текущих весов без усреднения.')
+        live_loss, live_metrics, live_matrix, _ = evaluate(
+            model, loader, criterion, device, cfg, stop, status=status, phase='val-live'
+        )
+        log(f'[EMA] IoU на val: EMA={metrics["IoU"]:.6f}, модель={live_metrics["IoU"]:.6f}')
+        if (live_metrics["IoU"], -live_loss) > (metrics["IoU"], -loss):
+            return model, live_loss, live_metrics, live_matrix
+    return candidate, loss, metrics, matrix
+
+
 def run_training(params, kind, *, stop=None, log=print, status=None):
     if status is None:
         stop = stop or StopRequest()
@@ -465,7 +485,9 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
     cfg["_frozen"] = frozen
 
     def optimization(phase_epochs):
-        lr = cfg["lr"] * (0.1 if cfg["_frozen"] else 1.0)
+        # Freezing removes encoder gradients. The newly initialized head still
+        # needs the requested learning rate.
+        lr = cfg["lr"]
         opt = (
             layerwise_optimizer(
                 model,
@@ -496,6 +518,8 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
         cfg["freeze_epochs"] if frozen else cfg["epochs"]
     )
     ema = ModelEMA(model, cfg["ema_decay"], device) if cfg["use_ema"] else None
+    if ema:
+        log(f'[EMA] Плавный старт до decay={ema.decay}, статистика BatchNorm копируется из модели.')
     scaler = torch.amp.GradScaler(
         "cuda",
         enabled=cfg["use_amp"]
@@ -504,12 +528,13 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
     )
     history = []
     best_loss = float("inf")
-    best_iou = -float("inf")
+    best_iou_key = (-math.inf, -math.inf)
+    phase_loss, phase_iou = math.inf, -math.inf
     stale = 0
     epoch = 0
     cfg['_optimizer_steps'] = 0
     metadata = dict(
-        cfg,
+        {key: value for key, value in cfg.items() if not key.startswith("_")},
         dataset_path=data["root"],
         device_used=str(device),
         output_activation="sigmoid" if cfg["num_classes"] == 1 else "softmax",
@@ -533,9 +558,12 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 optimizer, scheduler = optimization(
                     cfg["epochs"] - cfg["freeze_epochs"]
                 )
+                phase_loss, phase_iou, stale = math.inf, -math.inf, 0
                 log(
                     "[PHASE] Backbone разморожен; оптимизатор и scheduler второй фазы созданы."
                 )
+            lrs = [group["lr"] for group in optimizer.param_groups]
+            log(f'[OPT] encoder_frozen={frozen}, lr={min(lrs):.3g}…{max(lrs):.3g}')
             train_loss = optimize_epoch(
                 model,
                 loader,
@@ -549,13 +577,18 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 scaler=scaler,
                 status=status,
             )
-            eval_model = ema.ema if ema else model
-            val_loss, metrics, _, _ = (
-                evaluate(eval_model, eval_loaders["val"], criterion, device, cfg, stop, status=status)
-                if eval_loaders["val"]
-                else (None, None, None, None)
+            eval_model, val_loss, metrics, val_matrix = _validate_epoch(
+                model, ema, eval_loaders["val"], criterion, device, cfg, stop, status, log
             )
+            weights_source = "model" if eval_model is model else "ema"
             selection_loss = val_loss if val_loss is not None else train_loss
+            iou = metrics["IoU"] if metrics else -math.inf
+            if selection_loss < phase_loss or iou > phase_iou:
+                stale = 0
+                phase_loss = min(phase_loss, selection_loss)
+                phase_iou = max(phase_iou, iou)
+            else:
+                stale += 1
             row = dict(
                 epoch=epoch,
                 train_loss=train_loss,
@@ -566,7 +599,19 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 precision=metrics["Precision"] if metrics else None,
                 recall=metrics["Recall"] if metrics else None,
                 accuracy=metrics["Accuracy"] if metrics else None,
+                encoder_frozen=frozen,
+                lr_min=min(lrs),
+                lr_max=max(lrs),
+                weights_source=weights_source,
             )
+            if val_matrix is not None and cfg["num_classes"] <= 2:
+                pixels = int(val_matrix.sum())
+                actual, predicted = int(val_matrix[1].sum()), int(val_matrix[:, 1].sum())
+                row.update(val_fg_fraction=actual / pixels, val_pred_fraction=predicted / pixels)
+                if actual and metrics["Recall"] < 0.01:
+                    log(f'[VAL][WARNING] Найдено менее 1% пикселей объектов при пороге {cfg["threshold"]}. '
+                        f'Доля объектов в эталоне {actual / pixels:.4%}, в прогнозе {predicted / pixels:.4%}. '
+                        'Проверьте маски, параметры обучения и порог на val.')
             history.append(row)
             status.stage(f'Сохранение весов и метрик эпохи {epoch}')
             checkpoint_meta = dict(
@@ -579,12 +624,12 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 validation_metrics=metrics,
                 best_val_loss=val_loss,
                 best_iou=metrics["IoU"] if metrics else None,
-                weights_source="ema" if ema else "model",
+                weights_source=weights_source,
+                encoder_frozen=frozen,
                 date=datetime.now().isoformat(),
             )
             if selection_loss < best_loss:
                 best_loss = selection_loss
-                stale = 0
                 save_weights(
                     weights / "best_loss.pth",
                     eval_model,
@@ -595,10 +640,8 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                         else "train_loss",
                     ),
                 )
-            else:
-                stale += 1
-            if metrics and metrics["IoU"] > best_iou:
-                best_iou = metrics["IoU"]
+            if metrics and (iou, -selection_loss) > best_iou_key:
+                best_iou_key = (iou, -selection_loss)
                 save_weights(
                     weights / "best_iou.pth",
                     eval_model,
@@ -615,7 +658,8 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 f"PROGRESS:{min(100, int(epoch / cfg['epochs'] * 100))}:{epoch}:{cfg['epochs']}"
             )
             log(f"[EPOCH] {row}")
-            if stale >= cfg["patience"]:
+            if stale >= cfg["patience"] and not (frozen and cfg["unfreeze_epochs"]):
+                log(f'[STOP] Нет улучшения loss или IoU за {stale} эпох текущей фазы.')
                 break
         stop_check(stop)
         selected = weights / (
@@ -644,7 +688,10 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
                 model, eval_loaders["test"], criterion, device, cfg, stop, status=status, phase='test'
             )
             write_json_atomic(
-                root / "test_metrics.json", dict(test_metrics, checkpoint=str(selected))
+                root / "test_metrics.json", dict(
+                    test_metrics, checkpoint=str(selected), epoch=selected_meta["epoch"],
+                    weights_source=selected_meta["weights_source"],
+                )
             )
             selected_meta["test_metrics"] = test_metrics
             save_model_meta(selected_meta, selected)
@@ -695,6 +742,8 @@ def run_training(params, kind, *, stop=None, log=print, status=None):
             epoch=epoch,
             epochs_completed=len(history),
             status="stopped",
+            encoder_frozen=frozen,
+            weights_source="ema" if ema else "model",
             epoch_complete=False,
             optimizer_steps=cfg['_optimizer_steps'],
             validation_metrics=None,

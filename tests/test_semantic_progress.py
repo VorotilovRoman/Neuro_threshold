@@ -17,12 +17,73 @@ from runtime_test_support import ROOT, run_process
 from utils_new.configuration.training import semantic_config
 from utils_new.import_export.images import write_image
 from utils_new.import_export.training import read_model_meta
-from utils_new.training.optimization import probe_batch_size
+from utils_new.segmentation.model_metrics import metrics_from_confusion
+from utils_new.training.optimization import ModelEMA, probe_batch_size
 from utils_new.training.protocol import StopRequest, TrainingStatus
 from utils_new.training.semantic import optimize_epoch, evaluate, run_training
 
 
 class SemanticProgressTests(unittest.TestCase):
+    def test_ema_starts_close_to_live_weights_and_copies_bn_buffers(self):
+        model = nn.BatchNorm2d(2)
+        ema = ModelEMA(model, decay=0.999)
+        with torch.no_grad():
+            model.weight.fill_(2)
+            model.running_mean.fill_(7)
+            model.num_batches_tracked.fill_(5)
+        ema.update(model)
+        self.assertTrue(torch.all(ema.ema.weight > 1.99))
+        self.assertTrue(torch.all(ema.ema.weight < 2))
+        torch.testing.assert_close(ema.ema.running_mean, model.running_mean)
+        self.assertEqual(int(ema.ema.num_batches_tracked), 5)
+
+    def test_deeplab_unfreezes_and_recovers_live_weights_on_validation_only(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        data, run = root / 'data', root / 'run'
+        for split in ('train', 'val', 'test'):
+            write_image(data/'images'/split/'a.png', np.zeros((8,8,3),np.uint8))
+            write_image(data/'masks'/split/'a.png', np.eye(8,dtype=np.uint8))
+        cfg = dict(dataset_path=str(data), project_path=str(run), device='cpu',
+                   input_size=32, batch_size=1, pretrained=False, use_amp=False, plots=False,
+                   two_phase_training=True, freeze_epochs=3, unfreeze_epochs=6, patience=1,
+                   use_ema=True, use_layerwise_lr=True, lr=0.0001, scheduler='Poly')
+        model = nn.Module()
+        model.encoder = nn.Conv2d(3, 2, 1)
+        model.head = nn.Conv2d(2, 2, 1)
+        phases, lines = [], []
+
+        def simulate(net, loader, criterion, optimizer, device, config, request, **kwargs):
+            self.assertEqual(optimizer.param_groups[-1]['lr'], cfg['lr'])
+            self.assertEqual(net.encoder.weight.requires_grad, config['_epoch'] > 3)
+            # Mark weights by epoch without performing any training.
+            with torch.no_grad():
+                net.head.bias.fill_(config['_epoch'])
+            return 1.
+
+        def validate(net, loader, criterion, device, config, request, phase='val', **kwargs):
+            phases.append(phase)
+            epoch = config['_epoch']
+            found = 2 if net is model and epoch >= 5 else 0
+            matrix = torch.tensor([[95, 0], [5-found, found]])
+            if phase in ('val-final', 'test'):
+                self.assertEqual(float(net.head.bias.detach()[0]), 6.)
+            return [0, 1, 1, 1, 3, 3, 2, 2][epoch], metrics_from_confusion(matrix, 2), matrix, None
+
+        with patch('utils_new.training.semantic.build_model', return_value=model), \
+             patch('utils_new.training.semantic.get_loss_function'), \
+             patch('utils_new.training.semantic.optimize_epoch', side_effect=simulate), \
+             patch('utils_new.training.semantic.evaluate', side_effect=validate):
+            self.assertEqual(run_training(cfg, 'deeplab', log=lines.append), 0)
+        history = json.loads((run/'history.json').read_text())['epochs']
+        self.assertEqual([r['encoder_frozen'] for r in history], [True]*3 + [False]*4)
+        self.assertEqual(history[0]['val_pred_fraction'], 0)
+        self.assertAlmostEqual(history[4]['val_pred_fraction'], .02)
+        self.assertTrue(any(line.startswith('[VAL][WARNING]') for line in lines))
+        self.assertEqual(read_model_meta(run/'weights/best_loss.pth')['epoch'], 1)
+        report = json.loads((run/'test_metrics.json').read_text())
+        self.assertEqual((report['epoch'], report['weights_source']), (6, 'model'))
+        self.assertEqual(phases, ['val','val-live']*7 + ['val-final','test'])
+
     def test_batch_logs_and_validation_run_with_simulated_updates_without_training(self):
         class Model(nn.Module):
             def __init__(self):

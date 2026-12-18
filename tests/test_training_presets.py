@@ -50,6 +50,12 @@ with TemporaryDirectory() as directory:
     for key,value in preset['worker_parameters'].items():assert cfg[key]==value,(key,cfg[key],value)
    elif cls in (UNetTrainWidget,DeepLabV3TrainWidget,SegFormerTrainWidget):
     cfg=semantic_config(params,bar.family)
+    if preset.get("id")=="r34_bga_512":
+     assert cfg["encoder"]==cfg["backbone"]=="resnet34"
+     assert (cfg["input_size"],cfg["output_stride"],cfg["atrous_rates"])==(512,8,[12,24,36])
+     assert cfg["ignore_index"] is None and cfg["class_weights"] is None
+     assert not any(cfg[k] for k in ("use_ema","two_phase_training","use_layerwise_lr"))
+     assert cfg["resize_mode"]=="keep_aspect_pad_white" and cfg["scheduler"]=="ReduceLROnPlateau"
     for key,value in preset['worker_parameters'].items():assert cfg[key]==value,(key,cfg[key],value)
    else:
     for key,value in preset['worker_parameters'].items():assert params[key]==value
@@ -93,7 +99,7 @@ with TemporaryDirectory() as directory:
   widget.set_running(True);assert not bar.isEnabled()
   widget.set_running(False);assert bar.isEnabled()
   widget.close()
- assert count==23,count
+ assert count==24,count
  assert not errors,errors
 '''
         result = run_process([sys.executable, '-c', code], cwd=ROOT,

@@ -101,7 +101,10 @@ def semantic_config(params, kind):
          "segformer": ("segformer",)}[kind]
     ):
         raise ValueError("Архитектура не соответствует воркеру.")
-    if kind == "segformer":
+    if kind == "deeplab":
+        # DeepLab is constructed from backbone. Keep saved args and metadata consistent.
+        cfg["encoder"] = cfg["backbone"]
+    elif kind == "segformer":
         if cfg["encoder"] not in tuple(f"mit_b{i}" for i in range(6)):
             raise ValueError("SegFormer: выберите encoder mit_b0…mit_b5.")
         _int(cfg["decoder_segmentation_channels"], "decoder_segmentation_channels")

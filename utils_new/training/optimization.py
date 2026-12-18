@@ -1,6 +1,7 @@
 """Optimizers, EMA, encoder stages, padding and multiscale forward; no Qt."""
 
 import copy
+import math
 import random
 from contextlib import contextmanager
 import numpy as np
@@ -73,19 +74,26 @@ class ModelEMA:
         for p in self.ema.parameters():
             p.requires_grad_(False)
         self.decay = float(decay)
+        self.updates = 0
+        self.buffers = set(dict(model.named_buffers()))
         self.device = device
         if device is not None:
             self.ema.to(device)
 
     @torch.no_grad()
     def update(self, model):
+        # Ramp up after actual optimizer steps. A fixed 0.999 keeps ~37% of
+        # the random initial decoder even after 1000 updates.
+        self.updates += 1
+        decay = self.decay * (1.0 - math.exp(-self.updates / 2000.0))
         msd = model.state_dict()
         for k, v in self.ema.state_dict().items():
             if k not in msd:
                 continue
             src = msd[k].detach()
-            if v.dtype.is_floating_point:
-                v.mul_(self.decay).add_(src, alpha=1.0 - self.decay)
+            # BatchNorm running statistics already have their own moving average.
+            if v.dtype.is_floating_point and k not in self.buffers:
+                v.mul_(decay).add_(src, alpha=1.0 - decay)
             else:
                 v.copy_(src)
 

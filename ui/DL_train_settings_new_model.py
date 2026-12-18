@@ -252,12 +252,12 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         arch_layout.addWidget(self.architecture)
 
         self.backbone = QComboBox()
-        self.backbone.addItems(["resnet50", "resnet101", "mobilenet_v2", "xception"])
+        self.backbone.addItems(["resnet50", "resnet101", "mobilenet_v2", "xception", "resnet34"])
         arch_layout.addWidget(QLabel("  Backbone:"))
         arch_layout.addWidget(self.backbone)
 
         self.output_stride = QComboBox()
-        self.output_stride.addItems(["32", "16", "8"])
+        self.output_stride.addItems(["16", "8"])
         arch_layout.addWidget(QLabel("  OS:"))
         arch_layout.addWidget(self.output_stride)
 
@@ -278,8 +278,8 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         self.input_size.setSingleStep(16)
         self.input_size.setValue(1025)
         self.input_size.setToolTip(
-            "Размер входа. Формула DeepLab: crop_size = output_stride * k + 1.\n"
-            "Рекомендуется: 513 (OS=16), 1025 (OS=8)."
+            "Для мелких объектов попробуйте 512 px и OS=8. "
+            "При необходимости воркер дополнит вход до кратного OS и обрежет выход."
         )
         self.form_layout.addRow("Размер входа (input_size):", self.input_size)
 
@@ -287,7 +287,7 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         self.atrous_rates.setPlaceholderText("Авто (по OS). Пример: 6,12,18")
         self.atrous_rates.setToolTip(
             "Atrous rates для ASPP. Если пусто:\n"
-            "OS=32 → 3,6,9; OS=16 → 6,12,18; OS=8 → 12,24,36."
+            "OS=16 → 6,12,18. OS=8 → 12,24,36."
         )
         self.form_layout.addRow("Atrous rates:", self.atrous_rates)
 
@@ -521,6 +521,7 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         self.ema_decay.setSingleStep(0.001)
         self.ema_decay.setDecimals(4)
         self.ema_decay.setValue(0.999)
+        self.ema_decay.setToolTip("Верхняя граница усреднения. В начале обучения коэффициент плавно растёт.")
         adv_layout.addRow("EMA decay:", self.ema_decay)
 
         self.use_layerwise_lr = QCheckBox("Layer-wise LR для энкодера")
@@ -532,6 +533,10 @@ class DeepLabV3TrainWidget(BaseTrainWidget):
         self.layerwise_decay.setSingleStep(0.05)
         self.layerwise_decay.setDecimals(2)
         self.layerwise_decay.setValue(0.1)
+        self.layerwise_decay.setToolTip(
+            "Каждая более ранняя стадия получает LR предыдущей, умноженный на этот коэффициент. "
+            "Для ResNet при 0,1 и LR 0,0001 первая стадия получает 0,00000001."
+        )
         adv_layout.addRow("Layer-wise decay:", self.layerwise_decay)
 
         self.form_layout.addRow(adv_group)
