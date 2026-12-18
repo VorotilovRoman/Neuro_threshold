@@ -16,6 +16,11 @@ from utils_new.annotations.model import Annotation, AnnotationSample, ImageSize
 
 
 @dataclass(frozen=True)
+class Invert:
+    """Reverse intensity without changing geometry, alpha or indexed mask."""
+
+
+@dataclass(frozen=True)
 class Flip:
     horizontal: bool = False
     vertical: bool = False
@@ -219,6 +224,16 @@ def _apply_step(sample, step, *, report, detect_policy, obb_policy,
                 multi_policy, hole_policy, min_area, fill_color):
     size = sample.size
     name = type(step).__name__
+    if isinstance(step, Invert):
+        # transform_sample detached the input. Invert before geometry so the
+        # configured colour of new padding is preserved.
+        pixels = sample.image
+        if pixels.dtype not in (np.uint8, np.uint16):
+            raise ValueError("Инверсия поддерживает снимки uint8 и uint16.")
+        if pixels.ndim == 3 and pixels.shape[2] == 4:
+            pixels = pixels[..., :3]
+        np.bitwise_not(pixels, out=pixels)
+        return sample
     if isinstance(step, Flip):
         sx, sy = -1 if step.horizontal else 1, -1 if step.vertical else 1
         M = np.array([[sx, 0., size.width if step.horizontal else 0.],

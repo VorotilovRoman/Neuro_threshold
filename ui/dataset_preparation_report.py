@@ -101,8 +101,7 @@ class PreparationReportController:
         self.page = page
         owner.preparation_tabs.addTab(page, 'Рекомендации')
         owner.dataset_source.button('audit_report').clicked.connect(self.choose)
-        for combo in (owner.augmentation_scope, owner.augmentation_splits, owner.split_strategy):
-            combo.currentIndexChanged.connect(owner.update_split_counts)
+        owner.split_strategy.currentIndexChanged.connect(owner.update_split_counts)
         owner.augmentation_classes.itemChanged.connect(owner.update_split_counts)
         owner.group_augmentations_by_source.toggled.connect(owner.update_split_counts)
         owner.use_random_seed.toggled.connect(owner.update_split_counts)

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from utils_new.annotations.model import AnnotationSample, ImageSize
-from utils_new.annotations.transforms import Crop, Flip, Resize, Rotate, Rotate90, Shear, TransformPlan, transform_sample
+from utils_new.annotations.transforms import Crop, Flip, Invert, Resize, Rotate, Rotate90, Shear, TransformPlan, transform_sample
 
 
 @dataclass(frozen=True)
@@ -39,10 +39,11 @@ def _next_size(size: ImageSize, op):
     return size
 
 
-def build_augmentation_plan(size: ImageSize, config: dict, *, seed=None, rng=None):
+def build_augmentation_plan(size: ImageSize, config: dict, *, seed=None, rng=None, force_enabled=False):
     """Old-style config accepted; repeatable when seed is fixed.
 
-    Enabled flips occur with p=0.5, rotate_90 chooses 1/2/3 clockwise turns,
+    Replacement (1x) applies every enabled flip and inversion. For additional
+    copies flips remain random. rotate_90 chooses 1/2/3 clockwise turns,
     random_rotate/shear sample from [-limit,+limit] degrees, then random_crop.
     Crop happens even for image-only samples (unlike legacy implementation).
     """
@@ -59,12 +60,16 @@ def build_augmentation_plan(size: ImageSize, config: dict, *, seed=None, rng=Non
         steps.append(step)
         now = _next_size(now, step)
 
-    if config.get('horizontal_flip', False) and r.random() < 0.5:
-        add(Flip(horizontal=True))
-    if config.get('vertical_flip', False) and r.random() < 0.5:
-        add(Flip(vertical=True))
+    if config.get('invert', False):
+        add(Invert())
+    horizontal = config.get('horizontal_flip', False) and (force_enabled or r.random() < 0.5)
+    vertical = config.get('vertical_flip', False) and (force_enabled or r.random() < 0.5)
+    if horizontal or vertical:
+        add(Flip(horizontal=horizontal, vertical=vertical))
     if config.get('rotate_90', False):
-        add(Rotate90(r.choice([1, 2, 3])))
+        # Two reflections already rotate by 180°. Do not undo them at 1x.
+        turns = [1, 3] if force_enabled and horizontal and vertical else [1, 2, 3]
+        add(Rotate90(r.choice(turns)))
     if config.get('random_rotate', False):
         limit = abs(float(config.get('random_rotate_angle', 10)))
         add(Rotate(r.uniform(-limit, limit), expand_canvas=True))

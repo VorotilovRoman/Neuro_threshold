@@ -31,7 +31,7 @@ from utils_new.import_export.dataset_sources import (
     preview,
     write_manifest,
 )
-from utils_new.import_export.images import read_index_mask, write_image
+from utils_new.import_export.images import read_image, read_index_mask, write_image
 from utils_new.import_export.mask_yaml import load_unet_yaml
 from utils_new.import_export.voc import build_voc_from_yolo, read_voc_pairs
 from utils_new.import_export.yolo_labels import read_yolo_labels
@@ -517,6 +517,121 @@ class DatasetExportContracts(unittest.TestCase):
                         polygon_area(exported[0].points_px), 240, places=3
                     )
 
+    def test_single_inversion_changes_only_image_before_padding(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            img, txt = image(root), label(root)
+            source = read_image(img)
+            out = root / "out"
+            ok, message = generator(root, [(img, txt, None)], augmentations={"invert": True},
+                                    has_augmentations=True, aug_multiplier=1, target_size=40,
+                                    resize_mode="fixed", bg_color=0).execute()
+            self.assertTrue(ok, message)
+            self.assertIn("изменено 1", message)
+            np.testing.assert_array_equal(read_image(img), source)
+            np.testing.assert_array_equal(read_image(out/"images/train/one.png"),
+                                          np.pad(255-source, ((8,8),(0,0),(0,0))))
+            self.assertEqual(len(list((out/"images").rglob("*.png"))), 1)
+            self.assertEqual(set(np.unique(read_index_mask(out/"masks/train/one.png"))), {0, 1})
+            rows = read_yolo_labels(out/"labels/train/one.txt", ImageSize(40, 40), strict=True)
+            np.testing.assert_allclose(rows[0].points_px.min(0), [10, 14])
+            np.testing.assert_allclose(rows[0].points_px.max(0), [30, 26])
+
+    def test_single_inversion_rotations_and_flips_track_mask_and_boxes(self):
+        for input_type in (0, 1, 2):
+            with self.subTest(input_type=input_type), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                img = image(root)
+                pixels = np.arange(24*40*3, dtype=np.uint8).reshape(24, 40, 3)
+                write_image(img, pixels)
+                mask = np.zeros((24, 40), np.uint8)
+                mask[3:9, 4:16] = 1
+                mask_file = root/"mask.png"
+                write_image(mask_file, mask)
+                txt = label(root, text="0 .25 .25 .3 .25\n")
+                pair = (img, txt if input_type == 0 else None, mask_file if input_type == 1 else None)
+                gen = generator(root, [pair], input_type=input_type, mask_class_remap={1:0},
+                                has_augmentations=True, aug_multiplier=1, random_seed=0,
+                                augmentations=dict(invert=True, horizontal_flip=True,
+                                                   vertical_flip=True, rotate_90=True))
+                ok, message = gen.execute()
+                self.assertTrue(ok, message)
+                out = root / "out"
+                row, = json.loads((out/"generation_manifest.json").read_text())["splits"]["train"]
+                self.assertEqual(row["augmentation_status"], "augmented")
+                steps = row["augmentation_steps"]
+                self.assertEqual([step["type"] for step in steps], ["Invert", "Flip", "Rotate90"])
+                self.assertTrue(steps[1]["horizontal"] and steps[1]["vertical"])
+                turns = steps[2]["k"]
+                self.assertIn(turns, [1, 3])
+                expected = np.rot90(255-pixels[::-1, ::-1], -turns)
+                np.testing.assert_array_equal(read_image(out/"images/train/one.png"), expected)
+                np.testing.assert_array_equal(read_image(img), pixels)
+                if input_type != 2:
+                    expected_mask = np.rot90(mask[::-1, ::-1], -turns)
+                    np.testing.assert_array_equal(read_index_mask(out/"masks/train/one.png"), expected_mask)
+                    rows = read_yolo_labels(out/"labels/train/one.txt", ImageSize(24, 40), strict=True)
+                    y, x = np.nonzero(expected_mask)
+                    np.testing.assert_allclose(rows[0].points_px.min(0), [x.min(),y.min()], atol=.001)
+                    # YOLO boxes use pixel edges. Mask-to-segment extraction
+                    # uses the last foreground pixel (OpenCV findContours).
+                    end = 1 if input_type == 0 else 0
+                    np.testing.assert_allclose(rows[0].points_px.max(0), [x.max()+end,y.max()+end], atol=.001)
+
+    def test_single_cancelled_inversion_and_flip_retries_without_losing_labels(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            img, txt = image(root), label(root, text="0 .25 .25 .3 .25\n")
+            pixels = read_image(img)
+            pixels[:, :20] = 0
+            pixels[:, 20:] = 255
+            write_image(img, pixels)
+            gen = generator(root, [(img, txt, None)], has_augmentations=True, aug_multiplier=1,
+                            augmentations={"horizontal_flip": True, "invert": True})
+            ok, message = gen.execute()
+            self.assertTrue(ok, message)
+            out = root/"out"
+            row, = json.loads((out/"generation_manifest.json").read_text())["splits"]["train"]
+            self.assertEqual(row["augmentation_steps"], [{"type":"Invert"}])
+            np.testing.assert_array_equal(read_image(out/"images/train/one.png"), 255-pixels)
+            rows = read_yolo_labels(out/"labels/train/one.txt", ImageSize(40, 24), strict=True)
+            np.testing.assert_allclose(rows[0].points_px.min(0), [4, 3])
+
+    def test_single_symmetric_flip_preserves_source_and_warns(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            img, txt = image(root), label(root, text="0 .25 .25 .3 .25\n")
+            gen = generator(root, [(img, txt, None)], has_augmentations=True, aug_multiplier=1,
+                            augmentations={"horizontal_flip": True})
+            ok, message = gen.execute()
+            self.assertTrue(ok, message)
+            self.assertTrue(gen.output_warnings)
+            self.assertIn("изменено 0", message)
+            out = root/"out"
+            row, = json.loads((out/"generation_manifest.json").read_text())["splits"]["train"]
+            self.assertEqual(row["augmentation_status"], "unchanged")
+            self.assertEqual(row["augmentation_steps"], [])
+            rows = read_yolo_labels(out/"labels/train/one.txt", ImageSize(40, 24), strict=True)
+            np.testing.assert_allclose(rows[0].points_px.min(0), [4, 3])
+
+    def test_inversion_train_only_and_extra_copy(self):
+        for multiplier in (1, 2):
+            with self.subTest(multiplier=multiplier), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                pairs = [(image(root,name),label(root,name),None) for name in ("a","b","c")]
+                ok, message = generator(root, pairs, train_pct=1/3, val_pct=1/3, test_pct=1/3,
+                                        augmentation_splits=("train",), has_augmentations=True,
+                                        aug_multiplier=multiplier, augmentations={"invert":True}).execute()
+                self.assertTrue(ok, message)
+                out = root/"out"
+                splits = json.loads((out/"generation_manifest.json").read_text())["splits"]
+                for split, rows in splits.items():
+                    self.assertEqual(len(rows), multiplier if split == "train" else 1)
+                    values = sorted(int(read_image(out/"images"/split/row["image"])[0,0,0]) for row in rows)
+                    self.assertEqual(values, ([118,137][:multiplier] if split == "train" else [137]))
+                    if split != "train":
+                        self.assertEqual(rows[0]["augmentation_status"], "outside_scope")
+
     def test_generated_variants_and_later_merges_stay_with_source(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -713,6 +828,12 @@ class SahiExportContracts(unittest.TestCase):
                 window.output_folder = str(root / "generated")
                 window.resize_keep.setChecked(True)
                 window.train_slider.setValue(100)
+                window.invert_image.setChecked(True)
+                self.assertTrue(window.aug_multiplier_slider.isEnabled())
+                window.aug_multiplier_slider.setValue(1)
+                self.assertIn("только train", window.augmentation_mode_hint.text())
+                window.augmentation_splits.setCurrentIndex(1)
+                self.assertIn("все выборки", window.augmentation_mode_hint.text())
                 window.channels_combo.setCurrentIndex(1)
                 window.out_masks.setChecked(True)
                 window.out_unet_yaml.setChecked(True)
@@ -729,6 +850,8 @@ class SahiExportContracts(unittest.TestCase):
                     errors.assert_not_called()
                     warnings.assert_not_called()
                 output = root / "generated"
+                np.testing.assert_array_equal(read_image(output/"images/train/one.png"),
+                                              255-read_image(root/"images/train/one.png"))
                 for relative in (
                     "data.yaml",
                     "masks_data.yaml",

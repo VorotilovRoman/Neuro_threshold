@@ -14,14 +14,14 @@ import os
 import random
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
 import cv2
 import numpy as np
 
-from utils_new.annotations import Annotation, AnnotationSample, AugmentationPlan, Flip, ImageSize, MaskEncoding, Resize, TransformPlan, apply_augmentation_plan, build_augmentation_plan, convert_annotation, mask_to_annotations, polygon_area, remap_mask_indices, transform_sample
+from utils_new.annotations import Annotation, AnnotationSample, ImageSize, MaskEncoding, Resize, apply_augmentation_plan, build_augmentation_plan, convert_annotation, mask_to_annotations, polygon_area, remap_mask_indices, transform_sample
 from utils_new.import_export.dataset_output import make_index_mask, write_classes_and_yaml, write_coco_split, write_index_mask
 from utils_new.import_export.images import read_image, read_index_mask, write_image
 from utils_new.import_export.yolo_labels import read_yolo_labels, write_yolo_labels
@@ -47,6 +47,8 @@ class _Generated:
     annotations: list[Annotation] | None
     annotation_status: str = "labelled"
     coco_annotations: list[Annotation] | None = None
+    augmentation_status: str = 'original'
+    augmentation_steps: tuple = ()
 
 
 class DatasetGeneratorCoreNew:
@@ -307,43 +309,34 @@ class DatasetGeneratorCoreNew:
                                 obb_policy=self.obb_policy, hole_policy=self.hole_policy,
                                 multi_policy='all', fill_color=self.bg_color)
 
-    def _augmentation_impossible(self, size):
-        """Detect configurations with only deterministic no-ops (not randomness)."""
-        c = self.augmentations
-        if any(c.get(k, False) for k in ('horizontal_flip', 'vertical_flip', 'rotate_90')):
-            return False
-        if self.input_type == INPUT_MASKS:
-            return True  # Complex transforms are intentionally disabled for masks.
-        if c.get('random_rotate', False) and abs(float(c.get('random_rotate_angle', 10))) > 1e-12:
-            return False
-        if c.get('shear', False) and abs(float(c.get('shear_angle', 10))) > 1e-12:
-            return False
-        if (c.get('random_crop', False) and
-                max(.1, min(1., float(c.get('random_crop_scale', .7)))) < 1. and
-                (size.width > 16 or size.height > 16)):
-            return False
-        return True
-
-    def _make_variant(self, sample, *, augmented=False, require_operation=False):
+    def _variant_configs(self, size, *, augmented, replace_original):
+        """Retry only random operations, then try safe enabled alternatives at 1x."""
         if not augmented:
-            return self._resize(sample)
-        config = dict(self.augmentations)
+            return [None]
+        config = self.augmentations
+        simple = ('invert', 'horizontal_flip', 'vertical_flip', 'rotate_90')
         if self.input_type == INPUT_MASKS:
-            config = {k: config.get(k, False) for k in
-                      ('horizontal_flip', 'vertical_flip', 'rotate_90')}
-        plan = build_augmentation_plan(sample.size, config, rng=self._rng)
-        # In 1x mode the original is REPLACED by an augmented variant.
-        # A sole flip checkbox normally has p=.5 and can produce an empty plan.
-        # Avoid that no-op by selecting an enabled flip deterministically if
-        # the randomized plan contains no operations.
-        if require_operation and not plan.transform.steps:
-            if config.get('horizontal_flip', False):
-                fallback = Flip(horizontal=True)
-            elif config.get('vertical_flip', False):
-                fallback = Flip(vertical=True)
-            else:
-                raise ValueError('1x augmentation: no enabled transformation produced an operation')
-            plan = AugmentationPlan(TransformPlan((fallback,)))
+            config = {k: config.get(k, False) for k in simple}
+        if not replace_original:
+            return [config] * 10
+        stochastic = (
+            config.get('rotate_90')
+            or (config.get('random_rotate') and float(config.get('random_rotate_angle', 10)))
+            or (config.get('shear') and float(config.get('shear_angle', 10)))
+            or (config.get('random_crop') and float(config.get('random_crop_scale', .7)) < 1
+                and max(size.width, size.height) > 16)
+        )
+        configs = [config] * (12 if stochastic else 1)
+        # A combination can cancel on a symmetric image. A crop can also
+        # remove the last object. Only use operations explicitly selected.
+        enabled = [k for k in simple if config.get(k)]
+        if len(enabled) > 1 or any(config.get(k) for k in ('random_rotate', 'random_crop', 'shear')):
+            configs.extend({k: True} for k in enabled)
+        return configs
+
+    def _make_variant(self, sample, *, plan):
+        if plan is None:
+            return self._resize(sample)
         transformed, report = apply_augmentation_plan(
             sample, plan, obb_policy=self.obb_policy,
             hole_policy=self.hole_policy, multi_policy='all',
@@ -351,21 +344,6 @@ class DatasetGeneratorCoreNew:
         for note in report.notes:
             self.log('[geometry] ' + note)
         return self._resize(transformed)
-
-    @staticmethod
-    def _same_sample(a, b):
-        """Actual equality, not just 'the sampled plan contained an operation'."""
-        if not np.array_equal(a.image, b.image):
-            return False
-        if (a.mask is None) != (b.mask is None):
-            return False
-        if a.mask is not None and not np.array_equal(a.mask, b.mask):
-            return False
-        if len(a.annotations) != len(b.annotations):
-            return False
-        return all(x.kind == y.kind and x.class_id == y.class_id and
-                   np.allclose(x.points_px, y.points_px, rtol=0, atol=1e-8)
-                   for x, y in zip(a.annotations, b.annotations))
 
     @staticmethod
     def _variant_digest(sample):
@@ -553,17 +531,17 @@ class DatasetGeneratorCoreNew:
                               else self._resize(sample)) if replace_original else None)
         for copy_idx in range(attempts):
             self._check_cancelled()
-            max_attempts = (1 if replace_original and self._augmentation_impossible(sample.size)
-                            else 12 if replace_original
-                            else 1 if copy_idx == 0 else 10)
+            configs = self._variant_configs(sample.size, augmented=copy_idx > 0 or replace_original,
+                                            replace_original=replace_original)
+            max_attempts = len(configs)
             used_fallback = False
-            for attempt in range(max_attempts):
-                if self._is_cancelled:
-                    self._check_cancelled()
+            for attempt, config in enumerate(configs):
+                self._check_cancelled()
+                plan = (build_augmentation_plan(sample.size, config, rng=self._rng,
+                                                force_enabled=replace_original)
+                        if config is not None else None)
                 try:
-                    variant = self._make_variant(
-                        sample, augmented=(copy_idx > 0 or replace_original),
-                        require_operation=replace_original)
+                    variant = self._make_variant(sample, plan=plan)
                 except Exception as exc:
                     # Do not discard the ORIGINAL source because one randomized
                     # transform produced invalid geometry. Retry 1x, then fall
@@ -590,6 +568,16 @@ class DatasetGeneratorCoreNew:
                         break
                     else:
                         raise
+                # Only changed pixels count at 1x. A different vertex order,
+                # class filter or mask alone cannot turn a no-op into a success.
+                if replace_original and not used_fallback and np.array_equal(
+                        variant.image, unchanged_variant.image):
+                    if attempt + 1 < max_attempts:
+                        continue
+                    self.log(f'[1x fallback] {Path(image_path).name}: пиксели совпадают после '
+                             f'{max_attempts} попыток, оставлен исходный вариант')
+                    variant = unchanged_variant
+                    used_fallback = True
                 if variant.annotations:
                     filtered = self._filter_annotations(variant.annotations)
                     variant = AnnotationSample(variant.image, filtered, variant.mask,
@@ -643,17 +631,6 @@ class DatasetGeneratorCoreNew:
                             return
                         else:
                             continue
-                if replace_original and not used_fallback and self._same_sample(variant, unchanged_variant):
-                    if attempt + 1 < max_attempts:
-                        continue
-                    self.log(f'[1x fallback] {Path(image_path).name}: '
-                             f'no transformation changed image, annotation or mask '
-                             f'after {max_attempts} attempts; keeping one original')
-                    variant = unchanged_variant.detached()
-                    used_fallback = True
-                if replace_original:
-                    self.log(f'[1x status] {Path(image_path).name}: '
-                             f"{'fallback (unchanged)' if used_fallback else 'augmented (changed)'}")
                 # 1x needs no duplicate hash. Avoid materializing a second
                 # ~170 MB bytes buffer for high-resolution BGR images.
                 if self.has_augmentations and self.aug_multiplier > 1:
@@ -697,12 +674,18 @@ class DatasetGeneratorCoreNew:
                         write_yolo_labels(label_file, annotations, variant.size,
                                           obb_format=self.out_yolo_obb_format)
                         self.log(f'[lossy] mask→YOLO: {output_stem}')
+                steps = plan.transform.steps if plan is not None and not used_fallback else ()
+                status = ('outside_scope' if self.has_augmentations and not eligible else
+                          'unchanged' if used_fallback else 'augmented' if steps else 'original')
+                if replace_original:
+                    self.log(f'[1x] {img_file.name}: ' + (', '.join(map(str, steps)) or 'без изменений'))
                 generated.append(_Generated(output_stem, extension, source_key,
                                             img_file, label_file, mask_file,
                                             variant.size, annotations,
                                             'unlabelled' if unlabelled or self.input_type == INPUT_IMAGES else
                                             'empty' if not variant.annotations and (variant.mask is None or not np.any(variant.mask)) else 'labelled',
-                                            list(variant.annotations) if self.input_type == INPUT_LABELS else None))
+                                            list(variant.annotations) if self.input_type == INPUT_LABELS else None,
+                                            status, steps))
                 self._written += 1
                 if copy_idx == 0:
                     self._processed_source_files.append(source)
@@ -1051,7 +1034,10 @@ class DatasetGeneratorCoreNew:
                         else 1 for p in pairs)
             self.log('[DatasetGenerator_new] start, canonical pixel geometry V14')
             if self.has_augmentations and self.aug_multiplier == 1:
-                self.log('[augmentation] 1x: each source replaced by one augmented output, no extra copies')
+                self.log('[augmentation] 1× — один вариант на снимок. Выборки: '
+                         + ', '.join(sorted(self.augmentation_splits or ('train', 'val', 'test')))
+                         + '. Классы: ' + (str(sorted(self.augmentation_class_ids))
+                                           if self.augmentation_class_ids else 'все'))
             if self.input_type == INPUT_MASKS and any(self.augmentations.get(k, False)
                             for k in ('random_rotate','shear','random_crop')):
                 self.log('[INFO] Mask input: arbitrary rotate/shear/crop disabled (lossless geometry policy)')
@@ -1086,6 +1072,19 @@ class DatasetGeneratorCoreNew:
                     raise ValueError('No valid images generated')
                 self._check_cancelled()
                 splits = self._distribute_and_export(stage, records)
+                summary = ''
+                if self.has_augmentations and self.aug_multiplier == 1:
+                    changed = sum(rec.augmentation_status == 'augmented' for rec in records)
+                    outside = sum(rec.augmentation_status == 'outside_scope' for rec in records)
+                    unchanged = sum(rec.augmentation_status == 'unchanged' for rec in records)
+                    summary = (f'Аугментация 1× — изменено {changed}, вне выбранных классов '
+                               f'или выборок {outside}, без изменений после попыток {unchanged}.')
+                    self.log(summary)
+                    if unchanged or not changed:
+                        warning = ('Для части снимков не удалось изменить пиксели с сохранением разметки.'
+                                   if unchanged else 'Под выбранные классы и выборки не попал ни один снимок.')
+                        self.output_warnings.append(warning)
+                        self._warnings.append(warning)
                 manifest = {
                     'generator': 'DatasetGenerator_new',
                     'manifest_version': 2,
@@ -1124,7 +1123,10 @@ class DatasetGeneratorCoreNew:
                          'label': rec.label.name if rec.label else None,
                          'mask': rec.mask.name if rec.mask and self.out_masks else None,
                          'annotations': len(rec.annotations) if rec.annotations is not None else None,
-                         'annotation_status': rec.annotation_status, 'source': rec.source_key}
+                         'annotation_status': rec.annotation_status, 'source': rec.source_key,
+                         'augmentation_status': rec.augmentation_status,
+                         'augmentation_steps': [{'type': type(step).__name__, **asdict(step)}
+                                                for step in rec.augmentation_steps]}
                         for rec in collection]
                         for name, collection in splits.items()},
                 }
@@ -1148,6 +1150,8 @@ class DatasetGeneratorCoreNew:
             self.log(f'[DatasetGenerator_new] done: images={self._written}, skipped={self._skipped}, '
                      f'filtered_annotations={self._dropped_ann_count}')
             result = f'Датасет создан: {self._written} изображений'
+            if summary:
+                result += '\n' + summary
             if self.output_warnings:
                 result += '\n\nВнимание:\n' + '\n'.join(self.output_warnings)
             if self._skipped or self._written < total:

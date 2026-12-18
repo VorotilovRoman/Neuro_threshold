@@ -85,6 +85,7 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         # --- Инициализация UI ---
         self.update_split(self.train_slider.value(), "train")
 
+        self.invert_image.stateChanged.connect(self.update_multiplier_slider_state)
         self.flip_horizontal.stateChanged.connect(self.update_multiplier_slider_state)
         self.flip_vertical.stateChanged.connect(self.update_multiplier_slider_state)
         self.rotate_90.stateChanged.connect(self.update_multiplier_slider_state)
@@ -93,7 +94,8 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         self.shear.stateChanged.connect(self.update_multiplier_slider_state)
         self.btn_open_output.clicked.connect(self.open_output_folder)
         self.aug_multiplier_slider.valueChanged.connect(self.update_multiplier_label)
-        self.aug_multiplier_slider.valueChanged.connect(self.update_split_counts)
+        for combo in (self.augmentation_scope, self.augmentation_splits):
+            combo.currentIndexChanged.connect(self.update_multiplier_slider_state)
         self.train_slider.valueChanged.connect(self.update_split_counts)
         self.val_slider.valueChanged.connect(self.update_split_counts)
         self.test_slider.valueChanged.connect(self.update_split_counts)
@@ -477,57 +479,23 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
     def _on_out_masks_offset_changed(self, *_):
         self._refresh_mask_pixel_column()
 
+    def _augmentation_options(self):
+        masks = getattr(self, "dataset_type", 0) == 1
+        return {
+            "invert": self.invert_image.isChecked(),
+            "horizontal_flip": self.flip_horizontal.isChecked(),
+            "vertical_flip": self.flip_vertical.isChecked(),
+            "rotate_90": self.rotate_90.isChecked(),
+            "random_rotate": self.random_rotate.isChecked() and not masks,
+            "random_rotate_angle": self.random_rotate_angle.value(),
+            "random_crop": self.random_crop.isChecked() and not masks,
+            "shear": self.shear.isChecked() and not masks,
+            "shear_angle": self.shear_angle.value(),
+        }
+
     def update_multiplier_slider_state(self):
-        is_masks = getattr(self, "dataset_type", 0) == 1
-        any_aug = (
-            self.flip_horizontal.isChecked()
-            or self.flip_vertical.isChecked()
-            or self.rotate_90.isChecked()
-            or (
-                not is_masks
-                and (
-                    self.random_rotate.isChecked()
-                    or self.random_crop.isChecked()
-                    or self.shear.isChecked()
-                )
-            )
-        )
-        self.aug_multiplier_slider.setEnabled(any_aug)
-        if not any_aug:
-            # The slider keeps the user's last choice; without active
-            # augmentations the actual generation multiplier is always 1.
-            self.aug_multiplier_label.setText("—")
-        else:
-            discrete_count = 0
-            if self.flip_horizontal.isChecked():
-                discrete_count += 1
-            if self.flip_vertical.isChecked():
-                discrete_count += 1
-            if self.rotate_90.isChecked():
-                discrete_count += 2
-            if is_masks:
-                max_unique = 2**discrete_count if discrete_count > 0 else 1
-                max_unique = min(max_unique, 8)
-                if self.aug_multiplier_slider.value() > max_unique:
-                    self.log(
-                        f"⚠️ При input=masks максимум {max_unique} "
-                        f"уникальных вариантов (только flip и rotate 90)."
-                    )
-            else:
-                if (
-                    self.random_rotate.isChecked()
-                    or self.random_crop.isChecked()
-                    or self.shear.isChecked()
-                ):
-                    pass
-                else:
-                    max_unique = 2**discrete_count if discrete_count > 0 else 1
-                    if self.aug_multiplier_slider.value() > max_unique:
-                        self.log(
-                            f"⚠️ Множитель {self.aug_multiplier_slider.value()} "
-                            f"может дать дубликаты: максимум уникальных "
-                            f"вариантов — {max_unique}."
-                        )
+        options = self._augmentation_options()
+        self.aug_multiplier_slider.setEnabled(any(v is True for v in options.values()))
         self.update_multiplier_label(self.aug_multiplier_slider.value())
 
     def update_multiplier_label(self, value):
@@ -539,9 +507,21 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
                     "Аугментации отключены. На выходе один экземпляр каждого снимка."
                 )
             elif int(value) == 1:
-                message = "1× — каждый исходный снимок заменяется одним аугментированным; дополнительных копий нет."
+                splits = "только train" if self.augmentation_splits.currentData() == "train" else "все выборки"
+                scope = ("снимки с отмеченными классами" if self.augmentation_scope.currentData() == "classes"
+                         else "все снимки")
+                message = (f"1× — {splits}, {scope}. В выходной папке один изменённый вариант "
+                           "вместо оригинала. Остальные снимки экспортируются без аугментации.")
             else:
                 message = f"{int(value)}× — исходный снимок и до {int(value) - 1} дополнительных аугментированных вариантов."
+                options = self._augmentation_options()
+                if not any(options[k] for k in ("random_rotate", "random_crop", "shear")):
+                    flips = int(options["horizontal_flip"]) + int(options["vertical_flip"])
+                    orientations = (3 if not flips else 6 if flips == 1 else 8) if options["rotate_90"] else 2**flips
+                    # The original is extra if it cannot occur among generated copies.
+                    maximum = orientations + int(options["invert"] or (options["rotate_90"] and flips < 2))
+                    if value > maximum:
+                        message += f" С выбранными операциями возможно не более {maximum} уникальных вариантов."
             self.augmentation_mode_hint.setText(message)
         self.update_split_counts()
 
@@ -738,21 +718,8 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
             resize_mode = "fixed"
             target_size = self.resize_size.value()
 
-        augmentations = {
-            "horizontal_flip": self.flip_horizontal.isChecked(),
-            "vertical_flip": self.flip_vertical.isChecked(),
-            "rotate_90": self.rotate_90.isChecked(),
-            "random_rotate": self.random_rotate.isChecked() and input_type != 1,
-            "random_rotate_angle": self.random_rotate_angle.value(),
-            "random_crop": self.random_crop.isChecked() and input_type != 1,
-            "shear": self.shear.isChecked() and input_type != 1,
-            "shear_angle": self.shear_angle.value(),
-        }
-        has_augmentations = any(
-            v
-            for k, v in augmentations.items()
-            if k not in ["random_rotate_angle", "shear_angle"]
-        )
+        augmentations = self._augmentation_options()
+        has_augmentations = any(v is True for v in augmentations.values())
         aug_multiplier = self.aug_multiplier_slider.value() if has_augmentations else 1
 
         class_names = self.get_class_names_from_table()

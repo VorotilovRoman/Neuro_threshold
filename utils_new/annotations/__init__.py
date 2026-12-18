@@ -49,6 +49,7 @@ from utils_new.annotations.rendering import overlay_class_mask, render_annotatio
 from utils_new.annotations.transforms import (
     Crop,
     Flip,
+    Invert,
     Resize,
     Rotate,
     Rotate90,
@@ -87,6 +88,7 @@ __all__ = [
     "overlap_area",
     "overlap_ratio_of_smaller",
     "Flip",
+    "Invert",
     "Rotate90",
     "Rotate",
     "Shear",

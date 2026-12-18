@@ -284,12 +284,14 @@ def setup_preparing_dataset_yaml_ui(parent):
     # TAB 2 — Augmentation and multiplier
     page, page_layout = _page()
     group, group_layout = _section(
-        "Геометрические аугментации",
-        "При множителе 1× изменяются существующие снимки без создания дополнительных копий.",
+        "Аугментации снимков",
+        "Преобразования применяются при экспорте. Проверяйте результат в выходной папке.",
     )
     grid = QGridLayout()
     grid.setHorizontalSpacing(25)
     grid.setVerticalSpacing(12)
+    parent.invert_image = QCheckBox("Инверсия яркости")
+    parent.invert_image.setToolTip("Меняет светлое и тёмное на снимке. Индексы маски и классы сохраняются.")
     parent.flip_horizontal = QCheckBox("Горизонтальное отражение")
     parent.flip_vertical = QCheckBox("Вертикальное отражение")
     parent.rotate_90 = QCheckBox("Поворот на 90° / 180° / 270°")
@@ -307,14 +309,15 @@ def setup_preparing_dataset_yaml_ui(parent):
     grid.addWidget(parent.flip_horizontal, 0, 0)
     grid.addWidget(parent.flip_vertical, 0, 1)
     grid.addWidget(parent.rotate_90, 1, 0, 1, 2)
-    grid.addWidget(parent.random_crop, 2, 0, 1, 2)
+    grid.addWidget(parent.random_crop, 2, 0)
+    grid.addWidget(parent.invert_image, 2, 1)
     grid.addLayout(_wrap_row(parent.random_rotate, parent.random_rotate_angle), 3, 0)
     grid.addLayout(_wrap_row(parent.shear, parent.shear_angle), 3, 1)
     group_layout.addLayout(grid)
     from ui.dataset_preparation_report import build_augmentation_scope
     build_augmentation_scope(parent, group_layout)
     parent.aug_mask_note = QLabel(
-        "Для входных индексных масок используются только Flip и 90° (без потери классов)."
+        "Для масок доступны отражения, повороты на 90° и инверсия яркости снимка."
     )
     parent.aug_mask_note.setObjectName("infoLabel")
     parent.aug_mask_note.setWordWrap(True)
@@ -558,7 +561,7 @@ def setup_preparing_dataset_yaml_ui(parent):
         subcontrol-origin: margin; left: 12px; padding: 0 5px;
     }
     QLabel#workspaceTitle { font-size: 16px; font-weight: 650; }
-    QLabel#sectionHint { color: palette(mid); font-size: 11px; }
+    QLabel#sectionHint { color: palette(window-text); font-size: 12px; }
     QLabel#infoLabel { color: #2276aa; font-size: 11px; }
     QLabel#warningLabel { color: #aa6500; font-size: 11px; }
     QLabel#countChip { padding: 5px 9px; border: 1px solid palette(mid); border-radius: 7px; font-weight: 600; }
@@ -664,7 +667,7 @@ def setup_preparing_dataset_yaml_ui(parent):
     from ui.workspace_ui import describe_tabs
     describe_tabs(parent.preparation_tabs, {
         'Обработка': 'Конверсия и преобразования исходных снимков; список обновляется после операции.',
-        'Аугментации': 'Настройки дополнительных вариантов снимков для нового датасета.',
+        'Аугментации': 'Преобразование снимков при экспорте и создание дополнительных вариантов.',
         'Разделение': 'Доли train/val/test и отбор пустой либо отсутствующей разметки.',
         'Экспорт': 'Форматы и параметры записи нового набора. Запуск — в верхней панели.',
         'Классы': 'Имена и ID классов, используемые в создаваемом датасете.',
