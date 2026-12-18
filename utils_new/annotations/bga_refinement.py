@@ -456,6 +456,23 @@ def _force_ellipse(points, size, strength=1.):
     span = hi - lo
     if np.any(span <= 0):
         return None
+    # Four vertices alone would still give a quadrilateral at full strength.
+    # Sample each side and move it toward the inscribed ellipse in box-local axes.
+    if len(points) in (4, 5):
+        from utils_new.annotations.geometry import is_rectangle, OBB_INPUT_TOLERANCE
+        corners = points
+        # The TXT writer adds a midpoint to the first edge to distinguish Segment from OBB.
+        if len(points) == 5 and np.allclose(points[1], (points[0] + points[2]) / 2,
+                                            rtol=0, atol=max(size) * 1.1e-6):
+            corners = points[[0, 2, 3, 4]]
+        if len(corners) == 4 and is_rectangle(corners, tol=OBB_INPUT_TOLERANCE):
+            center = corners.mean(axis=0)
+            t = np.arange(24) / 24
+            edges = np.roll(corners, -1, axis=0) - corners
+            source = (corners[:, None] + t[None, :, None] * edges[:, None]).reshape(-1, 2)
+            factor = np.tile(np.hypot(1, 2*t - 1), 4)[:, None]
+            target = center + (source - center) / factor
+            return source + strength * (target - source)
     # Normalize before OpenCV's float32 conversion, including for tiny polygons.
     moments = cv2.moments(((points - lo) / span).astype(np.float32))
     area_px = moments['m00'] * np.prod(span)
@@ -522,13 +539,13 @@ def _remove_retraced_edges(points):
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
                        min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False, oval_strength=1.,
                        alternate_image=None, cancel=None, progress=lambda done, total: None):
-    """Refine selected legacy Segment rows against a detached, original snapshot.
+    """Refine selected BBox, OBB and Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
     All coordinates for numerical refinement are original image pixel edges.
     """
     from concurrent.futures import CancelledError
-    from utils_new.annotations.adapters import from_legacy
+    from utils_new.annotations.adapters import from_legacy, is_geometry_row
     from utils_new.annotations.model import ImageSize, Annotation
     from shapely.geometry import Polygon
 
@@ -544,13 +561,15 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     retraced_sources = {}
     invalid_geometry = {}
     for index, ann in enumerate(annotations):
-        if ann and ann[0] == 'segment':
+        if is_geometry_row(ann):
             p = None
             try:
                 canonical = from_legacy(ann, size)
                 p = canonical.points_px
-                if np.any(p < 0) or np.any(p > [w, h]):
+                if np.any(p < -1e-7) or np.any(p > np.array([w, h]) + 1e-7):
                     raise ValueError('Координаты выходят за границы снимка')
+                # Roundoff in cx ± width/2 can put a valid BBox just outside the frame.
+                p = np.clip(p, 0, [w, h])
                 if not Polygon(p).is_valid:
                     cleaned = _remove_retraced_edges(p)
                     if len(cleaned) < 3 or not Polygon(cleaned).is_valid:
@@ -581,8 +600,8 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             raise CancelledError()
     for done, index in enumerate(targets, 1):
         checkpoint()
-        if not 0 <= index < len(annotations) or not annotations[index] or annotations[index][0] != 'segment':
-            raise ValueError('Refinement target is not a Segment')
+        if not 0 <= index < len(annotations) or not is_geometry_row(annotations[index]):
+            raise ValueError('Ожидается BBox, OBB или Segment')
         if index not in rows:
             points, message = invalid_geometry[index]
             region = None

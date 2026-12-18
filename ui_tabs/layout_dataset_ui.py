@@ -220,6 +220,12 @@ def setup_layout_dataset_ui(parent):
     parent.auto_backend_combo = QComboBox()
     parent.auto_backend_combo.addItems(["YOLO", "SAM", "U-Net"])
     provider_row.addWidget(parent.auto_backend_combo, 1)
+    parent.chk_auto_to_polygon = QCheckBox("Преобразовать в полигоны")
+    parent.chk_auto_to_polygon.setToolTip(
+        "BBox и OBB станут полигонами по углам рамки. Для масок используется контур объекта. "
+        "Действует на новые результаты предпросмотра и пакетной авторазметки."
+    )
+    provider_row.addWidget(parent.chk_auto_to_polygon)
     auto_content_layout.addLayout(provider_row)
     parent.auto_stack = AutoLabelStack()
     auto_content_layout.addWidget(parent.auto_stack)
@@ -410,8 +416,8 @@ def setup_layout_dataset_ui(parent):
     delete_row.addWidget(parent.delete_all_button)
     objects_layout.addLayout(delete_row)
 
-    parent.btn_refine_polygons = QPushButton('Уточнить полигоны…')
-    parent.btn_refine_polygons.setToolTip('Уточнить существующие контуры шариков БГА по исходному снимку. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
+    parent.btn_refine_polygons = QPushButton('Уточнить границы…')
+    parent.btn_refine_polygons.setToolTip('Уточнить BBox, OBB или Segment по исходному снимку. Результат — полигон. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
     parent.btn_refine_polygons.setEnabled(False)
     objects_layout.addWidget(parent.btn_refine_polygons)
     parent.refinement_status = QLabel()

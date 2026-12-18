@@ -156,6 +156,8 @@ class AutoLabelController(QObject):
         self.protected_sources = set()
         self.proposal_sources = {}
         self.protected_session = None
+        owner.chk_auto_to_polygon.toggled.connect(self._polygon_output)
+        owner.chk_auto_to_bbox.toggled.connect(self._bbox_output)
         owner.btn_auto_accept.clicked.connect(self.accept_yolo)
         owner.btn_auto_reset = QPushButton('Сбросить предпросмотр')
         owner.auto_group.layout().addWidget(owner.btn_auto_reset)
@@ -223,6 +225,7 @@ class AutoLabelController(QObject):
         if self.closed:
             return
         idle = not self.busy and o.sam_controller.job is None and o.unet_controller.job is None
+        o.chk_auto_to_polygon.setEnabled(idle)
         o.btn_refine_polygons.setEnabled(idle and o._current_frame_ready())
         o.btn_auto_reset.setEnabled(not self.busy and self.preview is not None)
         o.btn_auto_accept.setEnabled(idle and self.preview is not None and self.active('YOLO'))
@@ -298,12 +301,31 @@ class AutoLabelController(QObject):
         if self.job is not None:
             self.job.close()
 
+    def _bbox_output(self, enabled):
+        if enabled:
+            self.owner.chk_auto_to_polygon.setChecked(False)
+
+    def _polygon_output(self, enabled):
+        o = self.owner
+        if enabled:
+            o.chk_auto_to_bbox.setChecked(False)
+        # Use the original masks, never the bounding boxes of SAM/U-Net masks.
+        for combo in (o.sam_panel.kind, o.unet_panel.kind):
+            if enabled:
+                combo.setProperty('previousKind', combo.currentData())
+                combo.setCurrentIndex(combo.findData('segment'))
+            else:
+                combo.setCurrentIndex(combo.findData(combo.property('previousKind')))
+            combo.setEnabled(not enabled)
+        self.invalidate()
+
     def yolo_settings(self):
         o = self.owner
         sahi = deepcopy(o.auto_sahi.get_params())
         return dict(conf=float(o.auto_conf_spin.value()), iou=float(o.auto_iou_spin.value()),
                     imgsz=int(o.auto_imgsz_spin.value()), max_det=int(o.auto_max_det_spin.value()), device=o._resolve_auto_device(sliced=sahi is not None),
                     sahi=sahi, to_bbox=o.chk_auto_to_bbox.isChecked(),
+                    to_polygon=o.chk_auto_to_polygon.isChecked(),
                     convex_hull=o.chk_auto_convex_hull.isChecked(), preprocessing=deepcopy(calculation_options(o)))
 
     def preview_yolo(self):
@@ -412,7 +434,7 @@ class AutoLabelController(QObject):
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
                             f"Полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
                             f"на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
-                            f"без изменений: {stats['unchanged']}; снимков без Segment: {stats['no_segments']}. "
+                            f"без изменений: {stats['unchanged']}; снимков без объектов: {stats['no_objects']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
                     else:
                         self.status(self.provider, ('Отменено. ' if job.cancelled else 'Завершено. ') +
@@ -530,8 +552,8 @@ class AutoLabelController(QObject):
         mode_label = {'raw': 'Без обработки', 'processed': 'С учётом постпроцессинга',
                       'combined': 'Обобщение результатов'}.get(mode, mode)
         active = ', '.join(k for k,v in tone.items() if v)
-        action = ('Сгладить исходные полигоны без поиска границ.' if params.get('smooth_only') else
-                  'Если поиск не предложил новую границу, сгладить исходный полигон.' if params.get('smooth_fallback')
+        action = ('Сгладить исходные контуры без поиска границ.' if params.get('smooth_only') else
+                  'Если поиск не предложил новую границу, сгладить исходный контур.' if params.get('smooth_fallback')
                   else 'Применить только подтверждённые границы.')
         if params.get('round_oval'):
             strength = params.get('oval_strength', 1.)
@@ -558,8 +580,8 @@ class AutoLabelController(QObject):
             self.status(key, 'Для уточнения рамок отключите режим только неразмеченных.')
             return
         session = self.session()
-        prompt = (f'Уточнить все Segment загруженного датасета ({len(o.image_paths)} снимков)?\n'
-                  'Метки других типов сохраняются. '
+        prompt = (f'Уточнить BBox, OBB и Segment всего датасета ({len(o.image_paths)} снимков)?\n'
+                  'Принятые результаты станут полигонами. Остальные метки сохранятся. '
                   'При остановке уже обработанные снимки останутся в памяти.\n'
                   'TXT записываются отдельно через Save All.\n' + note if native else
                   f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'
@@ -579,7 +601,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_segments=0)
+            self.stats.update(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_objects=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
@@ -587,7 +609,7 @@ class AutoLabelController(QObject):
         self.baselines = dict(o._annotation_baselines)
         self.mode = 'batch'
         job = BatchTask(rows, session[-1], infer, only_missing, native=native)
-        self._start(job, key, 'Уточнение полигонов БГА' if native else f'Авторазметка {key}')
+        self._start(job, key, 'Уточнение границ БГА' if native else f'Авторазметка {key}')
         self.status(key, f'Начата обработка {len(rows)} снимков.')
         job.item_ready.connect(self._batch_item, Qt.QueuedConnection)
         job.start()
@@ -642,7 +664,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('refined', 'smoothed', 'invalid', 'review', 'unchanged', 'no_segments'):
+                for key in ('refined', 'smoothed', 'invalid', 'review', 'unchanged', 'no_objects'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):
                     self.stats['skip'] += 1

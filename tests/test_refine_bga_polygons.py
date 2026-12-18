@@ -208,7 +208,7 @@ class EditorRefinementTests(unittest.TestCase):
         self.assertIn('Самопересечение', result[1]['geometry_error'])
         self.assertIsNotNone(result[1]['bounds'])
         with self.assertRaises(ValueError):
-            refine_annotations(image, [('detect', 0, .5,.5,.2,.2)], [0])
+            refine_annotations(image, [('unknown', 0)], [0])
 
     def test_joint_overlap_gate_shared_with_cli(self):
         from utils_new.annotations.bga_refinement import reject_joint_overlaps
@@ -284,6 +284,13 @@ with TemporaryDirectory() as tmp:
     mode = 'accept'
     d = dialog()
     assert d.exec_() == QDialog.Accepted and d.replacements[0][:2] == ('segment',7)
+    original = ann
+    corners = cv2.boxPoints(((90,80),(60,60),27)) / [180,160]
+    for row in [('detect', 5, .5, .5, 60/180, 60/160), ('obb', 6, corners.ravel().tolist())]:
+        ann = [row]
+        d = dialog()
+        assert d.exec_() == QDialog.Accepted and d.replacements[0][:2] == ('segment', row[1])
+    ann = original
     mode = 'smooth'
     d = dialog()
     assert d.exec_() == QDialog.Accepted and d.rows[0]['reason'] == 'geometry_only'
@@ -610,6 +617,38 @@ class SmoothContourTests(unittest.TestCase):
 
 
 class DatasetRefinementTests(unittest.TestCase):
+    def test_bbox_and_rotated_box_native_search_and_oval(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, truth, _ = example()
+        obb = cv2.boxPoints(((90,80),(60,60),27)) / [180,160]
+        for row in [('detect', 7, .5, .5, 60/180, 60/160), ('obb', 8, obb.ravel().tolist())]:
+            with self.subTest(kind=row[0]):
+                params = dict(smooth_contour=True)
+                preview = refine_annotations(image, [row], [0], **params)[0]
+                batch = refine_dataset_frame(image, [row], params, Event())
+                self.assertEqual(batch.annotations, [preview['replacement']])
+                self.assertEqual(batch.annotations[0][:2], ('segment',row[1]))
+                self.assertGreater(iou(preview['candidate'],truth),.9)
+                flat = np.zeros_like(image)
+                self.assertEqual(refine_dataset_frame(flat,[row],params,Event()).annotations,[row])
+                oval = refine_annotations(flat, [row], [0], round_oval=True)[0]
+                self.assertGreater(len(oval['candidate']), 32)
+                np.testing.assert_allclose(np.linalg.norm(oval['candidate']-[90,80], axis=1), 30, atol=.001)
+                self.assertEqual(oval['replacement'][:2], ('segment',row[1]))
+
+    def test_mixed_box_smoothing_and_invalid_object_isolation(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        rows = [('detect',1,.2,.2,.2,.2), ('obb',2,[.5,.1,.6,.2,.5,.3,.4,.2]),
+                ('segment',3,[.2,.6,.4,.6,.4,.8,.2,.8]), ('detect',4,.4,.4,0,.5)]
+        result = refine_dataset_frame(np.zeros((100,100),np.uint8),rows,dict(smooth_only=True),Event())
+        self.assertEqual([a[:2] for a in result.annotations[:3]], [('segment',i) for i in (1,2,3)])
+        self.assertEqual(result.annotations[3], rows[3])
+        self.assertEqual(result.refinement_counts['invalid'],1)
+        self.assertEqual(result.refinement_counts['smoothed'],3)
+
     def test_real_refinement_preserves_other_rows_and_ambiguous_contours(self):
         from threading import Event
         from copy import deepcopy
@@ -630,10 +669,11 @@ class DatasetRefinementTests(unittest.TestCase):
         flat,_,_ = example(overlap='flat')
         unchanged = refine_dataset_frame(flat,rows,params,Event())
         self.assertEqual(unchanged.annotations,rows)
-        self.assertEqual(unchanged.refinement_counts['review'],1)
+        self.assertEqual(unchanged.refinement_counts['review'],3)
         no_segments = refine_dataset_frame(image,[rows[0],rows[2]],params,Event())
         self.assertEqual(no_segments.annotations,[rows[0],rows[2]])
-        self.assertEqual(no_segments.refinement_counts['no_segments'],1)
+        self.assertEqual(no_segments.refinement_counts['no_objects'],0)
+        self.assertEqual(refine_dataset_frame(image,[],params,Event()).refinement_counts['no_objects'],1)
 
 
 class ManualReviewTests(unittest.TestCase):
@@ -653,9 +693,11 @@ class ManualReviewTests(unittest.TestCase):
                        [[-1,10],[45,10],[45,45]], [[10,10],[101,10],[45,45]],
                        [[float('nan'),10],[45,10],[45,45]]):
             self.assertIsNone(manual_review_replacement(dict(record,candidate=points),rows,(100,100)))
-        for changes in (dict(status='unchanged'),dict(status='refined'),dict(bounds=None),dict(index=0)):
+        for changes in (dict(status='unchanged'),dict(status='refined'),dict(bounds=None),dict(index=2)):
             self.assertIsNone(manual_review_replacement(dict(record,**changes),rows,(100,100)))
-        with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[record]):
+        self.assertEqual(manual_review_replacement(dict(record,index=0),rows,(100,100))[:2], ('segment',2))
+        other = dict(index=0,status='unchanged',replacement=None)
+        with patch('utils_new.annotations.bga_refinement.refine_annotations',return_value=[other,record]):
             result=refine_dataset_frame(np.zeros((100,100),np.uint8),rows,{},Event())
         self.assertEqual(result.annotations,rows)
         self.assertEqual(result.refinement_counts['review'],1)

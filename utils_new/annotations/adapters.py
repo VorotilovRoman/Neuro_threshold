@@ -6,6 +6,11 @@ import numpy as np
 from utils_new.annotations.model import Annotation, ImageSize
 
 
+def is_geometry_row(value):
+    """Recognize the three editor object types, including rows needing validation."""
+    return isinstance(value, (list, tuple)) and bool(value) and value[0] in ('detect', 'obb', 'segment')
+
+
 def from_legacy(value, size: ImageSize, *, allow_classless=False) -> Annotation:
     """Legacy tuple -> pixel Annotation; strict by default for dataset export.
 

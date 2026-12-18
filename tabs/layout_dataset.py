@@ -38,6 +38,7 @@ from utils_new.import_export.images import collect_image_paths, read_image_with_
 from utils_new.images.session import load_one_image_item
 from utils_new.images.processing import normalize_to_uint8
 from utils_new.import_export.yolo_labels import build_label_save_plan, format_label_save_confirmation, load_annotations_for_image, save_annotations_for_image
+from utils_new.annotations.adapters import is_geometry_row
 from utils_new.annotations.geometry import order_normalized_obb_corners as canonicalize_obb_corners
 from ui.annotation_editing import AnnotationHistory, copied_annotation, copy_geometry
 from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
@@ -1284,7 +1285,8 @@ class Labeler(QMainWindow):
             results = self.auto_model(img_bgr,conf=conf,iou=iou,imgsz=imgsz,max_det=max_det,device=device,verbose=False)
         from ui.yolo_labeler import decode_results
         return decode_results(results, img_bgr.shape[:2],
-                              self.chk_auto_to_bbox.isChecked(), self.chk_auto_convex_hull.isChecked())
+                              self.chk_auto_to_bbox.isChecked(), self.chk_auto_convex_hull.isChecked(),
+                              to_polygon=self.chk_auto_to_polygon.isChecked())
 
     # ------------------------------------------------------------------
     #  Извлечение обычных bounding box из результатов YOLO
@@ -1343,16 +1345,16 @@ class Labeler(QMainWindow):
     #  Редактирование аннотаций
     # ----------------------------------------------------------------------
     def refine_polygons(self, selected=None):
-        """Preview existing BGA segments on the native source; commit only on Accept."""
+        """Preview existing BGA objects on the native source; commit only on Accept."""
         if not self._current_frame_ready() or not self.image_paths:
             return
         if (self.auto_label_controller.busy or self.sam_controller.job is not None
                 or self.unet_controller.job is not None):
-            self.log('Завершите или отмените авторазметку перед уточнением полигонов.')
+            self.log('Завершите или отмените авторазметку перед уточнением границ.')
             return
         if getattr(self, '_refinement_dialog_open', False):
             return
-        indices = [i for i,a in enumerate(self.current_annotations) if a and a[0] == 'segment']
+        indices = [i for i,a in enumerate(self.current_annotations) if is_geometry_row(a)]
         if selected is None:
             item = self.object_list.currentItem()
             selected = item.data(Qt.UserRole) if item is not None else self.image_view.selected_index
@@ -1420,7 +1422,7 @@ class Labeler(QMainWindow):
         self.update_image_display()
         self._revalidate_current()
         self.update_navigation_state()
-        self.log(f'Уточнено полигонов БГА: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
+        self.log(f'Уточнено объектов БГА: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
 
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):
@@ -1904,8 +1906,8 @@ class Labeler(QMainWindow):
         edit_action.triggered.connect(lambda: self._open_annotation_edit_dialog(idx))
         menu.addAction(edit_action)
 
-        if ann and ann[0] == 'segment':
-            refine_action = menu.addAction('Уточнить полигон БГА…')
+        if is_geometry_row(ann):
+            refine_action = menu.addAction('Уточнить границу БГА…')
             refine_action.triggered.connect(lambda: self.refine_polygons(idx))
 
         # Конвертация detect → OBB (только для обычных боксов)

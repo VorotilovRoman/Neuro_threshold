@@ -183,12 +183,55 @@ with TemporaryDirectory() as directory:
     close()
 ''')
 
+    def test_polygon_switch_preview_batch_and_undo(self):
+        self.run_case(r'''
+with TemporaryDirectory() as directory:
+    paths = setup(directory, 2)
+    load(paths)
+    owner.auto_model = BoxModel()
+    sam, unet = owner.sam_panel.kind, owner.unet_panel.kind
+    sam.setCurrentIndex(sam.findData('obb'))
+    unet.setCurrentIndex(unet.findData('detect'))
+    assert not owner.chk_auto_to_polygon.isChecked()
+    owner.chk_auto_to_bbox.setChecked(True)
+    owner.chk_auto_to_polygon.setChecked(True)
+    assert not owner.chk_auto_to_bbox.isChecked()
+    for combo in (sam, unet):
+        assert combo.currentData() == 'segment' and not combo.isEnabled()
+    shared.preview_yolo()
+    wait(lambda: not shared.busy)
+    expected = [('segment', 3, [.375, .375, .625, .375, .625, .625, .375, .625])]
+    assert owner.image_view.prompt_preview == expected, owner.image_view.prompt_preview
+    assert '0.870' in owner.image_view.prompt_preview_labels[0]
+    shared.accept_yolo()
+    assert owner.current_annotations == expected
+    owner.undo_annotation()
+    assert owner.current_annotations == []
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+        shared.batch_yolo()
+    wait(lambda: not shared.busy)
+    assert owner.all_annotations == [expected, expected], owner.all_annotations
+    owner.chk_auto_to_bbox.setChecked(True)
+    assert not owner.chk_auto_to_polygon.isChecked()
+    assert (sam.currentData(), unet.currentData()) == ('obb', 'detect')
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), patch.object(QMessageBox, 'information'):
+        owner.save_all_annotations()
+    from ui.auto_label import read_existing
+    for i, path in enumerate(paths):
+        saved = read_existing(Path(path).with_suffix('.txt'), (64+i*8, 48+i*4))
+        assert len(saved) == 1 and saved[0][:2] == ('segment', 3), saved
+    close()
+''')
+
     def test_unet_and_sam_batch_with_real_editor_storage(self):
         self.run_case(r'''
 with TemporaryDirectory() as directory:
     paths = setup(directory)
     load(paths)
     owner.auto_backend_combo.setCurrentText('U-Net')
+    for combo in (owner.unet_panel.kind, owner.sam_panel.kind):
+        combo.setCurrentIndex(combo.findData('detect'))
+    owner.chk_auto_to_polygon.setChecked(True)
     class Unet:
         metadata = dict(num_classes=2, model_type='U-Net', foreground_class_id=5)
         def predict_result(self, image, threshold):
@@ -206,7 +249,7 @@ with TemporaryDirectory() as directory:
         shared.batch_unet()
     wait(lambda: not shared.busy)
     assert _annotation_signature(owner.all_annotations[0]) == preview
-    assert all(row and row[0][1] == 5 for row in owner.all_annotations)
+    assert all(row and row[0][:2] == ('segment', 5) for row in owner.all_annotations)
     owner.auto_backend_combo.setCurrentText('SAM')
     controller = owner.sam_controller
     seen = []
@@ -227,7 +270,7 @@ with TemporaryDirectory() as directory:
     assert len(seen) == 3
     for box, w, h in seen:
         assert np.allclose(box, [.1*w, .1*h, .9*w, .9*h])
-    assert all(row and row[0][1] == 7 for row in owner.all_annotations)
+    assert all(row and row[0][:2] == ('segment', 7) for row in owner.all_annotations)
     with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), patch.object(QMessageBox, 'information'):
         owner.save_all_annotations()
     assert all(Path(path).with_suffix('.txt').exists() for path in paths)
@@ -306,12 +349,13 @@ with TemporaryDirectory() as directory:
     calls=[]
     def fake_refine(image, rows, indices, **kwargs):
         calls.append((image.shape,image.dtype,int(image.max()),kwargs['smooth_contour']))
-        assert indices==[1]
+        assert indices==[0,1]
+        unchanged=dict(index=0,replacement=None,status='unchanged')
         old=rows[1]
         if image.dtype==np.uint16:
             new=('segment',old[1],[.21,.21,.39,.21,.44,.30,.39,.39,.21,.39,.16,.30])
-            return [dict(index=1,replacement=new,status='refined')]
-        return [dict(index=1,replacement=None,status='review')]
+            return [unchanged,dict(index=1,replacement=new,status='refined')]
+        return [unchanged,dict(index=1,replacement=None,status='review')]
     def open_dataset():
         dialog=next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog))
         assert dialog.scope.currentData()=='dataset'
@@ -327,7 +371,7 @@ with TemporaryDirectory() as directory:
     assert calls[0]==((1100,1200),np.dtype('uint16'),32000,False),calls
     assert len(calls)==2
     assert shared.stats['refined']==1 and shared.stats['review']==1,shared.stats
-    assert shared.stats['no_segments']==1 and shared.stats['error']==1,shared.stats
+    assert shared.stats['no_objects']==1 and shared.stats['error']==1,shared.stats
     assert shared.stats['ok']==1 and shared.stats['skip']==2,shared.stats
     original=read_existing(Path(paths[1]).with_suffix('.txt'),(1200,1100))
     assert owner.all_annotations[1][0]==original[0]

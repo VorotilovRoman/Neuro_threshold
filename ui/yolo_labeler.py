@@ -21,7 +21,8 @@ def yolo_proposals(model, image, settings, cancel, progress=None, *, with_scores
     if cancel.is_set():
         raise CancelledError()
     scores = [] if with_scores else None
-    anns, kind = decode_results(results, image.shape[:2], settings['to_bbox'], settings['convex_hull'], scores=scores)
+    anns, kind = decode_results(results, image.shape[:2], settings['to_bbox'], settings['convex_hull'],
+                                to_polygon=settings.get('to_polygon', False), scores=scores)
     return (anns, kind, scores) if with_scores else (anns, kind)
 
 
@@ -38,7 +39,26 @@ def _record_score(scores, source, index):
     scores.append(value)
 
 
-def decode_results(results, shape, to_bbox, convex_hull, *, scores=None):
+def decode_results(results, shape, to_bbox, convex_hull, *, to_polygon=False, scores=None):
+    """Select a single output type without losing masks, rotated corners or score order."""
+    if to_bbox and to_polygon:
+        raise ValueError("Одновременно выбраны BBox и полигоны.")
+    rows, kind = _decode_native_results(results, shape, to_bbox, convex_hull, scores=scores)
+    if not to_polygon or kind not in ('detect', 'obb'):
+        return rows, kind
+    from utils_new.annotations import ImageSize, from_legacy, to_legacy
+    from utils_new.annotations.geometry import convert_annotation
+    size = ImageSize(int(shape[1]), int(shape[0]))
+    polygons = []
+    for row in rows:
+        ann = convert_annotation(from_legacy(row, size), 'segment')
+        # Recovering corners from center/size can introduce sub-pixel roundoff at the frame.
+        points = np.clip(ann.points_px, 0, [size.width, size.height])
+        polygons.append(to_legacy(ann.with_points(points), size))
+    return polygons, 'segment'
+
+
+def _decode_native_results(results, shape, to_bbox, convex_hull, *, scores=None):
     if not results:
         return [], "unknown"
 

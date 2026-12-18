@@ -58,6 +58,42 @@ class AutoLabelBatchTests(unittest.TestCase):
         self.assertEqual(anns[0][1], 3)
         self.assertEqual(scores, [.64])
 
+    def test_polygon_output_preserves_rotated_corners_and_mask(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import numpy as np
+        from ui.yolo_labeler import decode_results
+        from utils_new.annotations import ImageSize, from_legacy
+        from utils_new.import_export.yolo_labels import decode_yolo_row, serialize_yolo_labels
+        from utils_new.annotations.bga_refinement import _force_ellipse
+
+        corners = np.array([[50,10], [70,30], [50,50], [30,30]])
+        boxes = MagicMock()
+        boxes.__len__.return_value = 1
+        boxes.xyxyxyxy.cpu.return_value.numpy.return_value = corners[None]
+        boxes.cls.cpu.return_value.numpy.return_value = np.array([7])
+        boxes.conf = [.83]
+        scores = []
+        rows, kind = decode_results([SimpleNamespace(obb=boxes)], (60,100), False, False,
+                                    to_polygon=True, scores=scores)
+        self.assertEqual((kind, rows[0][:2], scores), ('segment', ('segment', 7), [.83]))
+        points = np.array(rows[0][2]).reshape(-1,2) * [100,60]
+        self.assertEqual(set(map(tuple, points.round(5))), set(map(tuple, corners)))
+        size = ImageSize(100,60)
+        text = serialize_yolo_labels([from_legacy(rows[0], size)], size)
+        self.assertEqual(len(text.split()), 11)  # avoid ambiguous four-corner OBB on reload
+        loaded = decode_yolo_row(text, size)
+        self.assertEqual(loaded[:2], ('segment', 7))
+        reloaded = from_legacy(loaded, size).points_px
+        for strength in (.5, 1.):
+            np.testing.assert_allclose(_force_ellipse(reloaded, (100, 60), strength),
+                                       _force_ellipse(points, (100, 60), strength), atol=.0001)
+        mask = np.insert(corners, 1, [52,26], axis=0)
+        result = SimpleNamespace(boxes=boxes, masks=SimpleNamespace(xy=[mask]))
+        rows, kind = decode_results([result], (60,100), False, False, to_polygon=True)
+        self.assertEqual(kind, 'segment')
+        np.testing.assert_allclose(np.array(rows[0][2]).reshape(-1,2) * [100,60], mask)
+
     def test_prompt_near_right_edge_stays_valid_float32(self):
         from ui.auto_label import scaled_prompt
         from utils_new.segmentation.backends.sam import SamPrompt

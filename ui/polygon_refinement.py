@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWid
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
     QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget)
 from ui.segmentation.jobs import BackgroundTask
+from utils_new.annotations.adapters import is_geometry_row
 
 
 REASONS = {
@@ -102,8 +103,8 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
 
     if cancel.is_set():
         raise CancelledError()
-    indices = [i for i, ann in enumerate(annotations) if ann and ann[0] == 'segment']
-    counts = dict(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_segments=int(not indices))
+    indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
+    counts = dict(refined=0, smoothed=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
     if not indices:
         return BatchProposal(updated, refinement_counts=counts)
@@ -143,7 +144,7 @@ def manual_review_replacement(record, annotations, image_shape):
         return None
     try:
         index = record['index']
-        if not 0 <= index < len(annotations) or annotations[index][0] != 'segment':
+        if not 0 <= index < len(annotations) or not is_geometry_row(annotations[index]):
             return None
         h, w = image_shape[:2]
         points = np.asarray(record['candidate'], dtype=np.float64)
@@ -207,7 +208,7 @@ class PolygonRefinementDialog(QDialog):
         self.expected_size = expected_size
         from utils_new.images.processing import validate_image_preprocessing
         self.histogram_options = validate_image_preprocessing(histogram_options)
-        self.indices = [i for i,a in enumerate(annotations) if a and a[0] == 'segment']
+        self.indices = [i for i,a in enumerate(annotations) if is_geometry_row(a)]
         self.selected = selected if selected in self.indices else None
         self.job = None
         self.image = None
@@ -217,7 +218,7 @@ class PolygonRefinementDialog(QDialog):
         self.manual_replacements = {}
         self.forced_indices = set()
         self.dataset_parameters = None
-        self.setWindowTitle('Уточнение полигонов БГА')
+        self.setWindowTitle('Уточнение границ БГА → полигон')
         available = (parent or self).screen().availableGeometry()
         self.resize(min(1456, available.width() - 16), min(962, available.height() - 48))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -234,15 +235,18 @@ class PolygonRefinementDialog(QDialog):
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.scope = QComboBox()
         if self.selected is not None:
-            self.scope.addItem('Выбранный полигон', 'selected')
-        self.scope.addItem('Все Segment текущего снимка', 'all')
+            self.scope.addItem('Выбранный объект', 'selected')
+        self.scope.addItem('Все объекты текущего снимка', 'all')
         if dataset_count:
-            self.scope.addItem(f'Все Segment всего датасета ({dataset_count} снимков)', 'dataset')
+            self.scope.addItem(f'Все объекты датасета ({dataset_count} снимков)', 'dataset')
             if not self.indices:
                 self.scope.setCurrentIndex(self.scope.findData('dataset'))
         form.addRow('Область:', self.scope)
+        hint = QLabel('BBox, OBB и Segment → полигон. Если уточнение не принято, сохраняется исходная разметка.')
+        hint.setWordWrap(True)
+        form.addRow(hint)
         self.margin = self._spin(.1, 1., .40, .05,
-            'Отступ от габаритов исходного полигона для поиска границы.')
+            'Отступ от габаритов исходного объекта для поиска границы.')
         self.support = self._spin(.5, 1., .72, .02,
             'Минимальная доля радиальных направлений с подтверждённой границей.')
         self.iou = self._spin(.3, 1., .50, .05,
@@ -273,7 +277,7 @@ class PolygonRefinementDialog(QDialog):
         self.histogram_mode.addItem('С учётом постпроцессинга', 'processed')
         self.histogram_mode.addItem('Обобщение результатов', 'combined')
         self.histogram_mode.setToolTip('Два независимых поиска в комбинированном режиме. '
-            'Для каждого полигона выбирается подтверждённая граница; при существенном '
+            'Для каждого объекта выбирается подтверждённая граница; при существенном '
             'расхождении двух подтверждённых кандидатов требуется ручная проверка. '
             'Активный постпроцессинг использует 8-битные интенсивности без resize.')
         form.addRow('Изображение:', self.histogram_mode)
@@ -372,7 +376,7 @@ class PolygonRefinementDialog(QDialog):
         self.method_hint.setText({
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
-            'smooth_fallback': 'Если поиск не предложит новую границу, сглаживается исходный полигон.',
+            'smooth_fallback': 'Если поиск не предложит новую границу, сглаживается исходный контур.',
             'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
         }[method])
         for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
@@ -390,11 +394,11 @@ class PolygonRefinementDialog(QDialog):
         self.force_button.setVisible(not dataset)
         if dataset:
             self.summary.setText('Пакетная обработка всех загруженных снимков')
-            self.preview.setText('Все полигоны Segment будут обработаны без индивидуального просмотра.\n\n'
+            self.preview.setText('BBox, OBB и Segment будут обработаны без предпросмотра. Уточнённые объекты станут полигонами.\n\n'
                                  'Изменения останутся в памяти редактора. Перед Save All проверьте результат.')
         else:
             self.summary.setText('Выберите параметры и нажмите «Предпросмотр».' if self.indices
-                                 else 'На снимке нет полигонов Segment.')
+                                 else 'На снимке нет BBox, OBB или Segment.')
             self.preview.setText('Здесь появится сравнение контуров')
 
     @staticmethod
@@ -491,7 +495,7 @@ class PolygonRefinementDialog(QDialog):
                 status = {'refined':'Уточнён', 'review':'Проверить', 'unchanged':'Без изменений'}.get(record['status'], record['status'])
                 if record['reason'] == 'geometry_only':
                     status = 'Округлён' if record.get('oval_applied') else 'Сглажен'
-                item = QListWidgetItem(f"#{record['index']+1} — {status}")
+                item = QListWidgetItem(self._row_text(record, status))
                 if record['replacement'] is not None:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                     item.setCheckState(Qt.Unchecked if record['reason'] == 'geometry_only' and not record.get('oval_applied') else Qt.Checked)
@@ -518,6 +522,11 @@ class PolygonRefinementDialog(QDialog):
         self.options.setEnabled(True)
         self.start_button.setEnabled(bool(self.indices))
         self.update_apply()
+
+    def _row_text(self, record, status):
+        index = record['index']
+        kind = {'detect': 'BBox', 'obb': 'OBB', 'segment': 'Segment'}[self.annotations[index][0]]
+        return f"#{index+1} · {kind} — {status}"
 
     def show_preview(self, row):
         self.force_button.setEnabled(False)
@@ -594,7 +603,7 @@ class PolygonRefinementDialog(QDialog):
         row, record, replacement = selected
         self.manual_replacements[record['index']] = replacement
         item = self.list.item(row)
-        item.setText(f"#{record['index']+1} — Разрешён вручную")
+        item.setText(self._row_text(record, 'Разрешён вручную'))
         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
         item.setCheckState(Qt.Checked)
         self.show_preview(row)
