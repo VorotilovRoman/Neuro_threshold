@@ -2,8 +2,9 @@
 from concurrent.futures import CancelledError
 from collections import Counter
 
-from PyQt5.QtCore import QSettings, Qt
-from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
+from PyQt5.QtCore import QSettings, Qt, QTimer
+from PyQt5.QtGui import QColor, QPen
+from PyQt5.QtWidgets import (QApplication, QToolTip, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
     QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget)
 from ui.segmentation.jobs import BackgroundTask
@@ -476,8 +477,8 @@ class PolygonRefinementDialog(QDialog):
             'расхождении двух подтверждённых кандидатов требуется ручная проверка. '
             'Активный постпроцессинг использует 8-битные интенсивности без resize.')
         form.addRow('Изображение:', self.histogram_mode)
-        names = {'logarithm': 'Логарифм', 'auto_minmax': 'Авто min–max', 'invert': 'Инверсия'}
-        active = [names[k] for k, enabled in self.histogram_options.items() if enabled]
+        self.tone_names = {'logarithm': 'Логарифм', 'auto_minmax': 'Авто min–max', 'invert': 'Инверсия'}
+        active = [self.tone_names[k] for k, enabled in self.histogram_options.items() if enabled]
         self.histogram_hint = QLabel('Текущие настройки: ' + (', '.join(active) if active else 'все выключены'))
         self.histogram_hint.setWordWrap(True)
         form.addRow(self.histogram_hint)
@@ -504,6 +505,11 @@ class PolygonRefinementDialog(QDialog):
         self.allow_outside_reviews.setToolTip(
             'Принять допустимые контуры без ряда или сетки, включая конфликтующие метки. Возможны дубли.')
         left.addWidget(self.allow_outside_reviews)
+        self.copy_button = QPushButton('Скопировать параметры в TXT')
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.setToolTip('Скопировать настройки в буфер обмена. Вставьте текст в любой редактор с помощью Ctrl+V.')
+        self.copy_button.clicked.connect(self.copy_parameters)
+        left.addWidget(self.copy_button)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
         left.addWidget(self.start_button)
@@ -536,12 +542,24 @@ class PolygonRefinementDialog(QDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         right.addWidget(self.summary)
-        self.overview_image = None
-        self.overview = _ContourPreview()
-        self.overview.setAlignment(Qt.AlignCenter)
-        self.overview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        from ui.annotation_review_view import DatasetReviewGraphicsView
+        self.overview = DatasetReviewGraphicsView()
+        self.overview.selection_enabled = False
+        self.overview.setContextMenuPolicy(Qt.NoContextMenu)
+        self.overview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.overview.setBackgroundBrush(QColor('#202935'))
+        self.overview.setToolTip(
+            'Колесо — масштаб под курсором, перетаскивание ЛКМ — перемещение, нажатие колеса — весь снимок.\n'
+            'Синие границы показывают выбранные корпуса. Голубые крестики — ожидаемые позиции, '
+            'красные — неподтверждённые пропуски. Красные контуры — вне структуры. '
+            'Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
+        pen = QPen(Qt.yellow, 2)
+        pen.setCosmetic(True)
+        self.overview_marker = self.overview.scene.addRect(0, 0, 0, 0, pen)
+        self.overview_marker.setAcceptedMouseButtons(Qt.NoButton)
+        self.overview_marker.hide()
         self.overview.hide()
-        right.addWidget(self.overview,1)
+        right.addWidget(self.overview, 1)
         self.preview = _ContourPreview()
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumSize(180, 120)
@@ -687,11 +705,59 @@ class PolygonRefinementDialog(QDialog):
         spin.setToolTip(tip)
         return spin
 
+    def parameters_text(self):
+        """Use the form captions, units and special values, including saved inactive settings."""
+        sections = []
+        inactive = []
+
+        def add_section(title, entries):
+            if entries:
+                sections.append('[' + title + ']\n' + '\n'.join(entries))
+
+        def yes_no(checked):
+            return 'да' if checked else 'нет'
+
+        for title, container in (('Уточнение границ', self.options), ('Ряды и сетка', self.layout_options)):
+            entries = []
+            form = container.layout()
+            for i in range(form.count()):
+                control = form.itemAt(i).widget()
+                if isinstance(control, QCheckBox):
+                    name, value = control.text(), yes_no(control.isChecked())
+                elif isinstance(control, (QComboBox, QDoubleSpinBox)):
+                    name = form.labelForField(control).text().rstrip(':')
+                    value = control.currentText() if isinstance(control, QComboBox) else control.text()
+                else:
+                    continue
+                active = control.isVisibleTo(self) and control.isEnabledTo(self.options)
+                (entries if active else inactive).append(f'{name} = {value}')
+            add_section(title, entries)
+
+        tone = [f'{name} = {yes_no(self.histogram_options.get(key, False))}'
+                for key, name in self.tone_names.items()]
+        if self.histogram_mode.currentData() == 'raw' or not self.histogram_mode.isEnabledTo(self.options):
+            inactive.extend(tone)
+        else:
+            add_section('Обработка снимка', tone)
+        batch = []
+        for control in (self.allow_all_reviews, self.allow_outside_reviews):
+            active = control.isVisibleTo(self) and control.isEnabled()
+            (batch if active else inactive).append(f'{control.text()} = {yes_no(control.isChecked())}')
+        add_section('Пакетная обработка', batch)
+        add_section('Неактивные параметры', inactive)
+        return '\n\n'.join(sections) + '\n'
+
+    def copy_parameters(self):
+        QApplication.clipboard().setText(self.parameters_text())
+        QToolTip.showText(self.copy_button.mapToGlobal(self.copy_button.rect().bottomLeft()),
+                          'Параметры скопированы. Вставьте текст с помощью Ctrl+V.', self.copy_button)
+
     def clear_preview(self, *_):
         self.rows = []
         self.next_lead_button.hide()
         self.overview.hide()
-        self.overview_image = None
+        self.overview_marker.hide()
+        self.overview.set_pixmap(None)
         self.image = None
         self.processed_image = None
         self.pending_reviews.clear()
@@ -782,9 +848,10 @@ class PolygonRefinementDialog(QDialog):
             from utils_new.annotations.component_refinement import overview
             from ui.image_view import numpy_to_qpixmap
             self.overview.show()
-            self.overview_image = overview(self.image,self.rows)
-            self.overview.display(numpy_to_qpixmap(self.overview_image))
-            self.overview.setToolTip('Синие границы показывают выбранные корпуса. Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
+            self.overview.set_image_data(*self.image.shape[1::-1])
+            self.overview.set_pixmap(numpy_to_qpixmap(overview(self.image, self.rows)), preserve_view=False)
+            # The summary, details and preview initially share a changing layout.
+            QTimer.singleShot(0, self.overview.reset_view)
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -904,23 +971,23 @@ class PolygonRefinementDialog(QDialog):
     def show_preview(self, row):
         self.force_button.setEnabled(False)
         if not 0 <= row < len(self.rows) or self.image is None:
+            self.overview_marker.hide()
             self.preview.setText('Нет предпросмотра')
             self.detail.clear()
             return
         from utils_new.annotations.bga_refinement import refinement_preview
         from ui.image_view import numpy_to_qpixmap
         record = self.rows[row]
-        if self.overview_image is not None:
-            import cv2
-            import numpy as np
-            canvas = self.overview_image.copy()
+        if not self.overview.isHidden():
             points = record['candidate'] if record['candidate'] is not None else record['original']
+            self.overview_marker.setVisible(points is not None)
             if points is not None:
-                scale = np.array(canvas.shape[1::-1])/self.image.shape[1::-1]
-                corners = np.asarray(points)*scale
-                cv2.rectangle(canvas,tuple(corners.min(axis=0).astype(int)-4),
-                              tuple(corners.max(axis=0).astype(int)+4),(0,255,255),2)
-            self.overview.display(numpy_to_qpixmap(canvas))
+                import numpy as np
+                # The viewer maps the bounded overview back to source pixel coordinates.
+                corners = np.asarray(points)
+                x0, y0 = corners.min(axis=0) - 4
+                x1, y1 = corners.max(axis=0) + 4
+                self.overview_marker.setRect(x0, y0, x1-x0, y1-y0)
         source = self.processed_image if (self.processed_image is not None and record.get('input_source') == 'processed') else self.image
         image = refinement_preview(source, record)
         if image is None:

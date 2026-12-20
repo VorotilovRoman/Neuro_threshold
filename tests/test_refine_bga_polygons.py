@@ -221,6 +221,82 @@ class EditorRefinementTests(unittest.TestCase):
         self.assertTrue(all(row[4]['reason']=='joint_overlap' for row in rows))
         self.assertTrue(all('candidate_px' in row[4] for row in rows))
 
+    def test_overview_navigation_and_parameter_clipboard(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code = r"""
+from PyQt5.QtCore import Qt, QPoint, QPointF
+from PyQt5.QtGui import QWheelEvent
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication
+from test_refine_bga_polygons import ArrayRefinementTests
+from ui.polygon_refinement import PolygonRefinementDialog
+from utils_new.annotations.bga_refinement import refine_annotations
+
+app = QApplication([])
+d = PolygonRefinementDialog('private.png', [], None, None, dataset_count=3,
+                            histogram_options={'invert':True})
+d.resize(1180,800)
+d.show()
+d.method.setCurrentIndex(d.method.findData('leads'))
+d.output_kind.setCurrentIndex(d.output_kind.findData('detect'))
+d.layout_options.controls['chip_count'].setValue(2)
+d.layout_options.controls['offset'].setValue(23)
+d.histogram_mode.setCurrentIndex(d.histogram_mode.findData('combined'))
+d.allow_all_reviews.setChecked(True)
+d.copy_button.click()
+text = app.clipboard().text()
+active, inactive = text.split('[Неактивные параметры]')
+for field in ('Метод = Ножки — расширенный поиск','Количество микросхем на снимке = 2',
+              'Допуск позиции = 23%', 'Шаг X = Авто', 'Результат = Рамка (BBox)',
+              'Инверсия = да', 'Разрешить все в структуре = да', 'Геометрия = Снимок и соседи'):
+    assert field in active, (field,text)
+assert 'Количество БГА' in inactive and 'private.png' not in text
+assert not d.job and d.dataset_parameters is None and d.isVisible()
+
+d.scope.setCurrentIndex(d.scope.findData('all'))
+d.method.setCurrentIndex(d.method.findData('balls'))
+image = ArrayRefinementTests.board()
+d.finished((image,refine_annotations(image,[],[],ball=True,layout={})))
+QTest.qWait(40)
+view = d.overview
+assert view.isVisible() and d.overview_marker.isVisible()
+scale = view.transform().m11()
+pos = view.viewport().rect().center()
+anchor = view.mapToScene(pos)
+wheel = QWheelEvent(QPointF(pos),QPointF(view.viewport().mapToGlobal(pos)),
+                    QPoint(),QPoint(0,120),Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)
+app.sendEvent(view.viewport(),wheel)
+assert abs(view.transform().m11()-scale*1.25)<1e-6
+assert (view.mapFromScene(anchor)-pos).manhattanLength()<=2
+start = view.viewport().mapTo(d,pos)
+end = start+QPoint(35,20)
+QTest.mousePress(d.windowHandle(),Qt.LeftButton,Qt.NoModifier,start)
+QTest.mouseMove(d.windowHandle(),end,30)
+QTest.mouseRelease(d.windowHandle(),Qt.LeftButton,Qt.NoModifier,end)
+app.processEvents()
+assert (view.mapFromScene(anchor)-pos).manhattanLength()>20
+camera = view.viewportTransform()
+marker = d.overview_marker.rect()
+d.list.setCurrentRow(1)
+d.copy_button.click()
+app.processEvents()
+assert d.overview_marker.rect()!=marker and view.viewportTransform()==camera
+assert 'Метод = Шарики БГА' in app.clipboard().text()
+assert not d.replacements and d.list.currentRow()==1
+QTest.mouseClick(view.viewport(),Qt.MiddleButton)
+assert abs(view.transform().m11()-scale)<1e-6
+d.method.setCurrentIndex(d.method.findData('smooth'))
+assert view.isHidden() and view.pixmap_item.pixmap().isNull()
+d.reject()
+"""
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
+                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_dialog_preview_cancel_and_accept_checked(self):
         import os
         if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
