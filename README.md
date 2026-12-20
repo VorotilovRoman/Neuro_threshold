@@ -117,7 +117,7 @@ python dependency_health.py --load --extra all
 | [Традиционные методы ML](docs/traditional_ml.md) | Кластеризация и обучение классификаторов |
 | [Deep Learning](docs/deep_learning.md) | YOLO, U-Net, DeepLab, SegFormer, ONNX/NCNN и SAM/SAM2/SAM3 |
 | [Анализ отчётов](docs/reports.md) | Сравнение методов с ручной разметкой и независимая проверка на TRAIN / VAL / TEST |
-| [Добавить аннотации](docs/labeler.md) | BBox/OBB/Segment, семь примитивов (включая свободную толстую линию), Pose, Classification; авторазметка YOLO и SAM |
+| [Добавить аннотации](docs/labeler.md) | BBox/OBB/Segment, семь примитивов (включая свободную толстую линию), Pose, Classification. Авторазметка YOLO, U-Net и SAM. [Уточнение шаров БГА и ножек МК](docs/bga_lead_refinement.md) |
 | [Просмотр аннотаций](docs/test.md) | Просмотр геометрии, Pose и классов снимка; удаление меток и сохранение; маски и дубли |
 | [Подготовка датасета](docs/dataset.md) | Отбор, аугментации объектов, split Pose/Classification и экспорт |
 | [Анализ датасета](docs/dataset_analysis.md) | Качество, классы, повторы и утечки |
