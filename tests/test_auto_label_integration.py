@@ -494,6 +494,7 @@ with TemporaryDirectory() as directory:
         d.scope.setCurrentIndex(d.scope.findData('all'))
         d.method.setCurrentIndex(d.method.findData('balls'))
         d.layout_options.controls['discover'].setChecked(False)
+        d.layout_options.controls['bga_count'].setValue(0)
         assert d.layout_options.outside.currentData()=='review'
         d.start()
         def accept():
@@ -523,6 +524,7 @@ with TemporaryDirectory() as directory:
     assert owner.current_annotations==original
     d = PolygonRefinementDialog(paths[0],original,0,None,owner,dataset_count=2)
     d.scope.setCurrentIndex(d.scope.findData('dataset'))
+    assert d.layout_options.controls['bga_count'].value()==0
     assert not d.allow_outside_reviews.isHidden() and not d.allow_outside_reviews.isChecked()
     d.allow_outside_reviews.click()
     d.start()
@@ -564,9 +566,11 @@ with TemporaryDirectory() as directory:
         d.scope.setCurrentIndex(d.scope.findData('all'))
         d.method.setCurrentIndex(d.method.findData('balls'))
         multi = d.layout_options.controls['multi_grid']
+        count = d.layout_options.controls['bga_count']
+        assert count.value()==1 and not count.isHidden()
         assert multi.isChecked() and not multi.isHidden()
         d.method.setCurrentIndex(d.method.findData('leads'))
-        assert multi.isHidden()
+        assert multi.isHidden() and count.isHidden()
         d.method.setCurrentIndex(d.method.findData('balls'))
         multi.click()
         assert not d.layout_options.values()['multi_grid']
@@ -579,6 +583,7 @@ with TemporaryDirectory() as directory:
                 QTimer.singleShot(15,accept)
                 return
             assert len(d.rows)==9 and not d.overview.isHidden(), d.summary.text()
+            assert 'БГА в обработке: 1 из 1' in d.summary.text() and 'БГА 1' in d.list.item(0).text()
             d.list.item(0).setCheckState(Qt.Unchecked)
             d.accept_checked()
         QTimer.singleShot(15,accept)

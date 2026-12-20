@@ -629,6 +629,64 @@ class ArrayRefinementTests(unittest.TestCase):
                     cv2.circle(image,(x,y),12,14000,-1)
         return cv2.warpAffine(image,cv2.getRotationMatrix2D((150,150),angle,1),(300,300),borderValue=42000)
 
+    def test_package_limit_keeps_different_angles_and_sizes_separate(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        image = np.full((255,520),205,np.uint8)
+        # The larger field has fewer balls. An isolated speck between fields
+        # must not be accepted even with explicit off-grid review consent.
+        for center, side, step, radius, angle in [
+                ((123,126),4,51,14,14), ((390,125),5,23,7,-19)]:
+            rot = cv2.getRotationMatrix2D(center, angle, 1)
+            for i in range(side):
+                for j in range(side):
+                    point = np.array(center) + (np.array([i,j]) - (side-1)/2)*step
+                    xy = (rot @ [*point,1]).round().astype(int)
+                    cv2.circle(image,tuple(xy),radius,35,-1)
+        cv2.circle(image,(269,37),9,35,-1)
+        for count, expected in ((1,16),(2,41),(5,41)):
+            layout = {} if count == 1 else dict(bga_count=count)
+            parameters = dict(ball=True,layout=layout)
+            _, records = run_refinement(image,[],[],parameters,Event())
+            self.assertEqual(len(records),expected)
+            self.assertEqual(sum(r['package']==1 for r in records),16)
+            self.assertTrue(all((r['package']==1) == (r['candidate'][:,0].mean()<250) for r in records))
+            self.assertTrue(all(r['expected'] is not None for r in records))
+            batch = refine_dataset_frame(image,[],dict(parameters,allow_outside_reviews=True),Event())
+            self.assertEqual(batch.refinement_counts['packages'],min(count,2))
+            self.assertEqual(batch.refinement_counts['added'],expected)
+
+    def test_limited_search_skips_unselected_labels_even_on_delete(self):
+        from threading import Event
+        from unittest.mock import patch
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations import component_refinement as cr
+        image = np.full((200,400),205,np.uint8)
+        rows = []
+        for x0,side in ((265,3),(35,4)):
+            for i in range(side):
+                for j in range(side):
+                    x,y = x0+i*40,35+j*40
+                    cv2.circle(image,(x,y),11,35,-1)
+                    rows.append(('detect',3,(x+.5)/400,(y+.5)/200,24/400,24/200))
+        # Confirm that neither the initial scan nor the boundary solver
+        # searches the smaller labelled package once the larger one is known.
+        with patch.object(cr,'_scan',wraps=cr._scan) as scan, patch.object(cr,'refine_ball',wraps=cr.refine_ball) as solve:
+            result = refine_dataset_frame(image,rows,dict(ball=True,layout=dict(outside='delete'),
+                                          allow_all_reviews=True,allow_outside_reviews=True),Event())
+            self.assertEqual(scan.call_count,1)
+            self.assertLess(scan.call_args.args[0].shape[1],250)
+            self.assertEqual(solve.call_count,16)
+        self.assertEqual(result.annotations[:9],rows[:9])
+        self.assertEqual(result.refinement_counts['outside_packages'],9)
+        self.assertEqual(result.refinement_counts['deleted'],0)
+        self.assertEqual(result.refinement_counts['refined'],16)
+        for n in (1,2):
+            result = refine_dataset_frame(image,rows,dict(ball=True,layout=dict(discover=False,bga_count=n)),Event())
+            self.assertEqual(result.refinement_counts['refined'],16 if n==1 else 25)
+        with self.assertRaises(ValueError):
+            refine_dataset_frame(image,rows,dict(ball=True,layout=dict(bga_count=-1)),Event())
+
     def test_nested_and_staggered_bga_patterns_on_rotated_image(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame, run_refinement
@@ -680,7 +738,7 @@ class ArrayRefinementTests(unittest.TestCase):
         for x,y in coords:
             cv2.circle(image,(x,y),8,40,-1)
             rows.append(('detect',2,(x+.5)/390,(y+.5)/160,18/390,18/160))
-        params = dict(ball=True,layout=dict(discover=False,orient=False,outside='delete'))
+        params = dict(ball=True,layout=dict(bga_count=0,discover=False,orient=False,outside='delete'))
         _, records = run_refinement(image,rows,range(len(rows)),params,Event())
         for record, pos in zip(records[:-2],coords[:-2]):
             np.testing.assert_allclose(record['expected'],np.array(pos)+.5,atol=.01)
@@ -733,7 +791,7 @@ class ArrayRefinementTests(unittest.TestCase):
                             (16 if lead else 26)/300,(50 if lead else 26)/300)
                 extra = box(262,150)
                 rows = [extra] + [box(70+i*40,70) for i in range(5)] + [box(34,33,7)]
-                params = dict(lead=lead,ball=not lead,layout=dict(discover=False,class_id=2))
+                params = dict(lead=lead,ball=not lead,layout=dict(bga_count=0,discover=False,class_id=2))
                 _, records = run_refinement(image,rows,range(len(rows)),params,Event())
                 self.assertTrue(records[0]['outside'] and records[0]['deletable'])
                 self.assertAlmostEqual(records[0]['distance'],np.hypot(32,80),delta=3)
@@ -784,7 +842,10 @@ class ArrayRefinementTests(unittest.TestCase):
         image = np.full((200,200),200,np.uint8)
         for x,y in [(35+40*i,35+40*j) for i in range(3) for j in range(3)]+[(165,167)]:
             cv2.circle(image,(x,y),10,40,-1)
-        params = dict(ball=True,layout={},allow_all_reviews=True)
+        limited = refine_dataset_frame(image,[],dict(ball=True,layout={},allow_outside_reviews=True),Event())
+        self.assertEqual(limited.refinement_counts['outside'],0)
+        self.assertEqual(len(limited.annotations),9)
+        params = dict(ball=True,layout=dict(bga_count=0),allow_all_reviews=True)
         batch = refine_dataset_frame(image,[],params,Event())
         self.assertEqual(batch.refinement_counts['outside'],1)
         self.assertEqual(len(batch.annotations),9)

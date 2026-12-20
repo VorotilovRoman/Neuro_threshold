@@ -108,6 +108,7 @@ class Site:
     distance: float | None = None
     conflict: bool = False
     near_end: bool = False
+    package: int = 0
 
 
 def _scan(image, lead, config, checkpoint):
@@ -400,6 +401,104 @@ def _classify_sites(sites, gaps, config):
             site.conflict = True
 
 
+@dataclass
+class _BgaRegion:
+    outline: np.ndarray
+    typical: np.ndarray
+
+    def contains(self, center):
+        return cv2.pointPolygonTest(self.outline, tuple(map(float, center)), False) >= 0
+
+
+def _bga_regions(sites, config, checkpoint):
+    """Rank visible ball fields by area, independently of the local grid periods."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    if len(sites) < max(3, config['min_count']):
+        return []
+    xy = np.array([s.center for s in sites])
+    width = np.array([s.dims[1] for s in sites])
+    # Bound the neighbour graph even for repeated annotations at one position.
+    distances, ids = cKDTree(xy).query(xy, k=min(len(sites), 13))
+    # Thin balls can be more than 2.55 diameters apart. Let a repeated
+    # local spacing extend the radius, but do not let a lone speck bridge fields.
+    spacing = np.minimum(distances[:, 2] * 1.15, width * 4.1)
+    radii = np.maximum(width * 2.55, spacing)
+    limit = np.maximum(
+        np.minimum(radii[:, None], radii[ids]), max(config['pitch_x'], config['pitch_y']) * 1.15
+    )
+    rows, cols = np.nonzero((distances <= limit) & (distances > 0.0))
+    graph = coo_matrix((np.ones(len(rows)), (rows, ids[rows, cols])), shape=(len(sites), len(sites)))
+    _, labels = connected_components(graph, directed=False)
+    components = {}
+    for i, label in enumerate(labels):
+        components.setdefault(label, []).append(i)
+
+    regions = []
+    # An explicitly labelled single row may contain gaps longer than our
+    # connectivity radius. Keep interpolation available for that narrow crop.
+    original_ids = [i for i, site in enumerate(sites) if site.index >= 0]
+    single_row = (
+        len(original_ids) >= config['min_count']
+        and min(cv2.minAreaRect(np.float32(xy[original_ids]))[1]) < np.median(width[original_ids]) * 0.85
+    )
+    groups = [(members, False) for members in components.values() if len(members) >= 4]
+    if single_row:
+        groups.append((original_ids, True))
+    for members, row_only in groups:
+        checkpoint()
+        if row_only and regions:
+            break
+        # Fit temporary sites: unselected packages must not influence the final
+        # angle, pitch, conflict detection, or missing-node search.
+        group = [Site(sites[i].center, sites[i].dims, sites[i].angle) for i in members]
+        _layout(group, False, config, checkpoint)
+        supported = [s for s in group if s.expected is not None]
+        if len(supported) < (config['min_count'] if row_only else 4) or len(supported) < 0.4 * len(group):
+            continue
+        centers = np.float32([s.center for s in supported])
+        typical = np.median([s.dims for s in supported], axis=0)
+        if not row_only and min(cv2.minAreaRect(centers)[1]) < typical[1] * 0.85:
+            continue
+        # Use the hull of supported rows, padded by a ball radius. A rotated
+        # package must not admit detections in the corners of its bounding box.
+        hull = cv2.convexHull(centers).reshape(-1, 2)
+        offsets = _ellipse(np.zeros(2), typical * 1.2, 0)[::4]
+        outline = cv2.convexHull(np.float32(hull[:, None] + offsets).reshape(-1, 2)).reshape(-1, 2)
+        regions.append(_BgaRegion(outline, typical))
+
+    regions.sort(key=lambda r: (-cv2.contourArea(r.outline), *r.outline.min(axis=0)[::-1]))
+    selected = []
+    for region in regions:
+        # An inner island separated from the perimeter by empty rows is part
+        # of the same package, even with different pitch or orientation.
+        if any(r.contains(region.outline.mean(axis=0)) for r in selected):
+            continue
+        selected.append(region)
+        if len(selected) >= config['bga_count']:
+            break
+    return selected
+
+
+def _package_seeds(image, regions, config, checkpoint):
+    """With sufficient labelled fields, run discovery only in the selected crops."""
+    if not regions:
+        return _scan(image, False, config, checkpoint)
+    seeds = []
+    for region in regions:
+        checkpoint()
+        margin = max(4, int(region.typical[0]))
+        lo = np.maximum(0, np.floor(region.outline.min(axis=0)).astype(int) - margin)
+        hi = np.minimum(image.shape[1::-1], np.ceil(region.outline.max(axis=0)).astype(int) + margin)
+        crop = image[lo[1] : hi[1], lo[0] : hi[0]]
+        for seed in _scan(crop, False, config, checkpoint):
+            seed.center += lo
+            if region.contains(seed.center):
+                seeds.append(seed)
+    return seeds
+
+
 OUTSIDE_POLICIES = {
     'review': 'Отправлять на проверку',
     'keep': 'Сохранить без изменений',
@@ -409,6 +508,7 @@ OUTSIDE_POLICIES = {
 
 
 DEFAULTS = dict(
+    bga_count=1,
     multi_grid=True,
     discover=True,
     adaptive=True,
@@ -488,13 +588,23 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     if cfg['class_id'] < 0 and len(classes) > 1 and (cfg['discover'] or cfg['missing'] or policy == 'delete'):
         raise ValueError('Несколько классов объектов. Укажите ID класса для поиска.')
     checkpoint()
+    count = 0 if lead else cfg['bga_count']
+    if not 0 <= count <= 5000 or count != int(count):
+        raise ValueError('Количество БГА должно быть целым числом от 0 до 5000')
+    if len(sites) > 5000:
+        raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
+    regions = _bga_regions(sites, cfg, checkpoint) if count else []
+    scan_all = len(regions) < count and cfg['discover']
     seeds = []
     if cfg['discover']:
         for source in (image, alternate):
             if source is not None:
-                seeds.extend(_scan(source, lead, cfg, checkpoint))
+                if count:
+                    seeds.extend(_package_seeds(source, [] if scan_all else regions, cfg, checkpoint))
+                else:
+                    seeds.extend(_scan(source, lead, cfg, checkpoint))
     refs = sites or seeds
-    if refs:
+    if refs and not count:
         typical = np.median([s.dims for s in refs], axis=0)
         seeds = [
             s
@@ -521,8 +631,49 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     merge(seeds)
     if len(sites) > 5000:
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
-    gaps = _layout(sites, lead, cfg, checkpoint)
-    _classify_sites(sites, gaps, cfg)
+    if scan_all and seeds:
+        regions = _bga_regions(sites, cfg, checkpoint)
+    if count:
+        groups = [[] for _ in regions]
+        for i, site in enumerate(sites):
+            if i % 64 == 0:
+                checkpoint()
+            for number, region in enumerate(regions, 1):
+                if not region.contains(site.center):
+                    continue
+                if site.index < 0 and np.any(
+                    np.abs(site.dims / region.typical - 1)
+                    > [max(0.42, cfg['length']), max(0.42, cfg['width'])]
+                ):
+                    continue
+                site.package = number
+                groups[number - 1].append(site)
+                break
+            if not site.package and site.index >= 0:
+                results.append(
+                    dict(
+                        index=site.index,
+                        original=rows[site.index][1],
+                        replacement=None,
+                        candidate=None,
+                        bounds=None,
+                        status='unchanged',
+                        reason='outside_package' if regions else 'no_package',
+                    )
+                )
+        sites = [s for group in groups for s in group]
+    else:
+        groups = [sites]
+    gaps = []
+    for group in groups:
+        local_gaps = _layout(group, lead, cfg, checkpoint)
+        _classify_sites(group, local_gaps, cfg)
+        if regions and group:
+            number = group[0].package
+            local_gaps = [g for g in local_gaps if regions[number - 1].contains(g.center)]
+            for gap in local_gaps:
+                gap.package = number
+        gaps.extend(local_gaps)
     if cfg['missing']:
         merge(gaps)
     if len(sites) > 8000:
@@ -543,7 +694,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         center, dims, angle = site.center, site.dims, site.angle
         cid, original = (new_class, None) if new else rows[site.index]
         detail = site.label
-        flags = {}
+        flags = dict(package=site.package)
         if not fitted:
             outside = site.distance is not None
             reason = 'isolated_site' if outside else 'no_layout'
@@ -556,7 +707,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             protected = not new and site.near_end and not site.conflict
             if protected:
                 detail += ' · У края участка сетки. Массовое удаление отключено'
-            flags = dict(
+            flags.update(
                 protected=protected,
                 outside=outside,
                 conflict=site.conflict,
@@ -629,6 +780,8 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         if candidate is not None:
             candidate = np.asarray(candidate)
             actual, measured_dims, measured_angle = _box(candidate)
+            if new and site.package and not regions[site.package - 1].contains(actual):
+                continue
             if fitted:
                 delta = actual - site.expected
                 detail += f'ΔX {delta[0]:+.1f}, ΔY {delta[1]:+.1f} px'
@@ -696,6 +849,8 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                 expected=site.expected,
             )
         )
+    if count and results:
+        results[0]['package_outlines'] = [region.outline for region in regions]
     if results and empty_nodes:
         results[0]['empty_nodes'] = empty_nodes
     return results
@@ -713,7 +868,24 @@ def overview(image, records):
         if value is not None
         else np.zeros((*small.shape[:2], 3), np.uint8)
     )
+    for row in records:
+        for number, outline in enumerate(row.get('package_outlines', []), 1):
+            hull = np.rint(outline * scale).astype(np.int32)
+            cv2.polylines(canvas, [hull], True, (255, 175, 0), 2)
+            x, y = hull.min(axis=0)
+            cv2.putText(
+                canvas,
+                f'BGA {number}',
+                (max(0, x), max(16, y - 5)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (255, 175, 0),
+                2,
+                cv2.LINE_AA,
+            )
     for row in sorted(records, key=lambda r: bool(r.get('outside'))):
+        if row.get('reason') == 'outside_package':
+            continue
         tint = (50, 210, 50) if row['replacement'] is not None else (220, 50, 240)
         for p, color in ((row['original'], (0, 140, 255)), (row['candidate'], tint)):
             if p is not None:

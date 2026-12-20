@@ -13,6 +13,8 @@ from utils_new.annotations.adapters import is_geometry_row
 REASONS = {
     'low_iou': 'Недостаточное совпадение с исходной меткой',
     'ball_shape': 'Не удалось подтвердить форму шарика',
+    'outside_package': 'Вне выбранных БГА. Исходная метка сохранена',
+    'no_package': 'Область БГА не определена. Исходная метка сохранена',
     'excluded_site': 'Пропущен по размеру, форме или классу',
     'layout_outlier': 'Размер, угол или положение отличаются от ряда',
     'isolated_site': 'Объект вне структуры',
@@ -113,7 +115,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
-    counts = dict(added=0, gaps=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
+    counts = dict(added=0, gaps=0, packages=0, outside_packages=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
                   refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
     if not indices and parameters.get("layout") is None:
@@ -126,7 +128,10 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     _, records = run_refinement(image, annotations, indices, solver_params, cancel)
     if cancel.is_set():
         raise CancelledError()
-    counts['no_layout'] = int(any(r.get('unassigned') and not r.get('outside') for r in records))
+    counts['packages'] = sum(len(r.get('package_outlines', ())) for r in records)
+    counts['outside_packages'] = sum(r.get('reason') == 'outside_package' for r in records)
+    counts['no_layout'] = int(any(r.get('reason') == 'no_package' or
+                                  (r.get('unassigned') and not r.get('outside')) for r in records))
     counts['gaps'] = sum(len(r.get('empty_nodes', [])) for r in records)
     additions = [r for r in records if r.get('addition')]
     if additions:
@@ -301,6 +306,7 @@ class _LayoutOptions(QWidget):
             form.addRow(control)
             self.controls[key] = control
         for key, text, low, high, unit in [
+                ('bga_count','Количество БГА на снимке',0,5000,''),
                 ('class_id','ID класса',-1,1000000,''),
                 ('minimum','Мин. ширина',5,10000,' px'), ('maximum','Макс. ширина',5,10000,' px'),
                 ('min_count','Мин. объектов в ряду',2,100,''), ('angle','Угол рядов',-90,90,'°'), ('pitch_x','Шаг X',0,10000,' px'),
@@ -314,6 +320,11 @@ class _LayoutOptions(QWidget):
             control.setValue(DEFAULTS[key]*(100 if unit=='%' else 1))
             if key.startswith('pitch'):
                 control.setSpecialValueText('Авто')
+            if key == 'bga_count':
+                control.setSpecialValueText('Без ограничения')
+                control.setToolTip('1 — только самая крупная видимая область. Для нескольких корпусов укажите '
+                                   'их число. Пояса внутри одного корпуса считаются вместе. '
+                                   '0 — прежний поиск без ограничения области.')
             if key=='class_id':
                 control.setSpecialValueText('Авто (пусто → 0)')
                 control.setToolTip('ID для фильтрации исходных меток и добавления новых. Авто — один класс снимка или 0 без разметки.')
@@ -325,6 +336,9 @@ class _LayoutOptions(QWidget):
 
     def configure(self, lead):
         self.controls['multi_grid'].setVisible(not lead)
+        self.controls['bga_count'].setVisible(not lead)
+        self.layout().labelForField(self.controls['bga_count']).setVisible(not lead)
+        self.controls['discover'].setText('Искать новые шарики' if not lead else 'Искать по всему снимку')
         for key in ('tips','flanks','profile','tilt'):
             control = self.controls[key]
             control.setVisible(lead)
@@ -344,6 +358,7 @@ class _LayoutOptions(QWidget):
             else:
                 result[key] = control.value() / 100 if control.suffix()=='%' else control.value()
         result['class_id'] = int(result['class_id'])
+        result['bga_count'] = int(result['bga_count'])
         return result
 
 
@@ -727,7 +742,9 @@ class PolygonRefinementDialog(QDialog):
             self.image = images
             self.processed_image = None
         if not self.rows:
-            self.summary.setText('Объекты не найдены. Проверьте размеры и параметры поиска.')
+            self.summary.setText('БГА не найдены. Проверьте размеры, шаг и минимальное число объектов в ряду.'
+                                 if self.method.currentData() == 'balls' and self.layout_options.controls['bga_count'].value()
+                                 else 'Объекты не найдены. Проверьте размеры и параметры поиска.')
             self.preview.setText('Нет предложений')
             return
         if self.method.currentData() in ('leads','balls'):
@@ -736,7 +753,7 @@ class PolygonRefinementDialog(QDialog):
             self.overview.show()
             self.overview_image = overview(self.image,self.rows)
             self.overview.display(numpy_to_qpixmap(self.overview_image))
-            self.overview.setToolTip('Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
+            self.overview.setToolTip('Синие границы BGA — области поиска. Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -767,7 +784,7 @@ class PolygonRefinementDialog(QDialog):
         if any(r.get('delete') for r in self.rows):
             self.stage_deletions()
         if self.rows:
-            self.list.setCurrentRow(0)
+            self.list.setCurrentRow(next((i for i, r in enumerate(self.rows) if r.get('package') == 1), 0))
         self.update_apply()
 
     def _update_summary(self):
@@ -782,7 +799,13 @@ class PolygonRefinementDialog(QDialog):
         unstructured = any(r.get('unassigned') and not r.get('outside') for r in self.rows)
         manual = len(self.manual_replacements)
         added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
-        self.summary.setText(f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
+        prefix = ''
+        limit = int(self.layout_options.controls['bga_count'].value())
+        if self.method.currentData() == 'balls' and limit:
+            packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
+            skipped = sum(r.get('reason') == 'outside_package' for r in self.rows)
+            prefix = f'БГА в обработке: {packages} из {limit} · Меток вне областей: {skipped}\n'
+        self.summary.setText(prefix + f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
                              + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
                                 if self.method.currentData() in ('balls','leads') else "")
@@ -810,6 +833,10 @@ class PolygonRefinementDialog(QDialog):
 
     def _row_text(self, record, status):
         index = record['index']
+        if record.get('package'):
+            status = f"БГА {record['package']} · {status}"
+        elif record['reason'] in ('no_package','outside_package'):
+            status = 'БГА не найдена' if record['reason'] == 'no_package' else 'Вне выбранных БГА'
         if record.get('outside'):
             if record.get('protected'):
                 status += ' · край сетки, защищён'
