@@ -340,7 +340,8 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     return result, info, bounds
 
 
-def refine_lead(image, points, neighbors, *, margin, min_support, min_iou):
+def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
+                tips=True, flanks=True, profile=True):
     """Trace two opposing edges across an elongated IC lead in its local frame."""
     from scipy.ndimage import median_filter
     from shapely.geometry import Polygon
@@ -421,6 +422,8 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou):
     right = min(visible[-1], int(np.ceil(n+length/2))-1)
     if right-left < .35*length:
         return reject('lead_edges_missing')
+    if not tips:
+        left, right = int(np.floor(n-length/2)), int(np.ceil(n+length/2))-1
     columns = np.arange(left, right+1)
     valid = np.flatnonzero(paired & stable)
     if not valid.size:
@@ -433,6 +436,10 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou):
         # Interpolate short interruptions and suppress spikes without fitting an oval.
         d = np.interp(columns, valid, distance[valid])
         d = gaussian_filter1d(median_filter(d, size=span), sigma*.7)
+        if not profile:
+            d.fill(np.median(d))
+        if not flanks:
+            d.fill(width/2)
         return center + along[:,None]*axis + side*d[:,None]*normal
 
     contour = np.vstack((flank(upper,-1), flank(lower,1)[::-1]))
@@ -660,7 +667,7 @@ def _remove_retraced_edges(points):
 
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
                        min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False, oval_strength=1.,
-                       lead=False, alternate_image=None, cancel=None, progress=lambda done, total: None):
+                       lead=False, ball=False, layout=None, alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected BBox, OBB and Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -682,7 +689,10 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         raise ValueError('Для ножек микросхем сглаживание БГА и округление недоступны')
     search = refine_lead if lead else refine
     options = dict(margin=margin, min_support=min_support, min_iou=min_iou)
-    if not lead:
+    if ball:
+        from .component_refinement import refine_ball
+        search = refine_ball
+    if not lead and not ball:
         options['smooth_contour'] = smooth_contour or smooth_fallback
     size = ImageSize(w, h)
     rows = {}
@@ -737,6 +747,8 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                           *np.minimum([w, h], np.ceil(points.max(axis=0)+8)).astype(int))
             invalid.append(dict(index=index, status='review', reason='invalid_source_polygon',
                                 original=points, geometry_error=message, candidate=None, replacement=None, bounds=region))
+        elif layout is not None:
+            continue
         else:
             cid, p = rows[index]
             neighbors = [q for j, (_, q) in rows.items() if j != index]
@@ -760,6 +772,11 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             proposed.append([index, cid, p, new, info, bounds])
         progress(done, len(targets))
     checkpoint()
+    if layout is not None:
+        from .component_refinement import refine_array
+        records = refine_array(image, rows, targets, layout, lead, options, alternate_image,
+                               checkpoint, progress, len(annotations))
+        return sorted(invalid+records, key=lambda row: row['index'])
     reject_joint_overlaps(proposed)
     checkpoint()
     result = invalid

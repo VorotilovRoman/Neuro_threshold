@@ -247,7 +247,7 @@ with TemporaryDirectory() as tmp:
         assert d.method.currentData() == 'smooth' and d.method.findData('lead') >= 0
         d.resize(750, 440)
         if mode == 'fallback':
-            d.method.setCurrentIndex(d.method.findData('smooth_fallback'))
+            d.fallback.setChecked(True)
         if mode == 'smooth':
             d.method.setCurrentIndex(d.method.findData('smooth_only'))
             assert not d.histogram_mode.isEnabled()
@@ -615,6 +615,97 @@ class SmoothContourTests(unittest.TestCase):
                         [50,30],[10,30]],dtype=np.float32)
         self.assertIsNone(clip_visible_contour(shape,(0,0,60,40)))
 
+
+class ArrayRefinementTests(unittest.TestCase):
+    @staticmethod
+    def board(lead=False, angle=0):
+        image = np.full((300,300), 42000, np.uint16)
+        for i in range(5):
+            for j in range(2 if lead else 5):
+                x,y = 70+i*40, 70+j*(160 if lead else 40)
+                if lead:
+                    cv2.rectangle(image,(x-7,y-24),(x+7,y+24),14000,-1)
+                else:
+                    cv2.circle(image,(x,y),12,14000,-1)
+        return cv2.warpAffine(image,cv2.getRotationMatrix2D((150,150),angle,1),(300,300),borderValue=42000)
+
+    def test_unlabelled_rotated_board_and_batch(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        for lead in (True, False):
+            for angle in (0,31,69):
+                with self.subTest(lead=lead,angle=angle):
+                    image = self.board(lead,angle)
+                    params = dict(lead=lead,ball=not lead,layout=dict(class_id=4),
+                                  histogram_mode='combined',histogram_preprocessing=dict(invert=True))
+                    _, records = run_refinement(image,[],[],params,Event())
+                    self.assertEqual(len(records),10 if lead else 25)
+                    self.assertTrue(all(r['expected'] is not None and r['addition'] for r in records))
+                    batch = refine_dataset_frame(image,[],params,Event())
+                    self.assertEqual(batch.refinement_counts['added'],len(records))
+                    self.assertEqual(batch.annotations,[r['replacement'] for r in records])
+                    self.assertTrue(all(a[:2]==('segment',4) for a in batch.annotations))
+
+    def test_empty_layout_options_use_default_search(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        result = refine_dataset_frame(self.board(), [], dict(ball=True, layout={}), Event())
+        self.assertEqual(result.refinement_counts['added'],25)
+        self.assertTrue(all(row[:2] == ('segment',0) for row in result.annotations))
+
+    def test_four_rows_do_not_include_central_pad(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.full((340,340),210,np.uint8)
+        for i in range(5):
+            x = i*35+100
+            for a in (50,290):
+                cv2.rectangle(image,(x-8,a-29),(x+8,a+29),70,-1)
+                cv2.rectangle(image,(a-29,x-8),(a+29,x+8),70,-1)
+        cv2.rectangle(image,(106,106),(234,234),100,-1)
+        image = cv2.warpAffine(image,cv2.getRotationMatrix2D((170,170),24,1),
+                               (340,340),borderValue=210)
+        records = refine_annotations(image,[],[],lead=True,layout={})
+        self.assertEqual(len(records),20)
+        for side in ('Слева','Справа','Верх','Низ'):
+            self.assertEqual(sum(r['layout_detail'].startswith(side) for r in records),5)
+
+    def test_missing_requires_image_support(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        for lead in (False,True):
+            image = self.board(lead)
+            rows = [('detect',2,(70.5+i*40)/300,70.5/300,
+                     (16 if lead else 26)/300,(50 if lead else 26)/300) for i in (0,1,3,4)]
+            params = dict(lead=lead,ball=not lead,layout=dict(discover=False))
+            found = refine_dataset_frame(image,rows,params,Event())
+            self.assertEqual(len(found.annotations),5)
+            self.assertEqual(found.annotations[-1][:2],('segment',2))
+            image[40:101,135:166] = 42000
+            empty = refine_dataset_frame(image,rows,params,Event())
+            self.assertEqual(len(empty.annotations),4)
+            self.assertEqual(empty.refinement_counts["gaps"],1)
+            self.assertTrue(all(r[0]=='detect' for r in rows))
+
+    def test_single_ball_oval_and_rejection(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image,truth,old = example(axes=(35,24),angle=23)
+        row = ('segment',5,(old/[180,160]).ravel().tolist())
+        result = refine_annotations(image,[row],[0],ball=True)[0]
+        self.assertEqual(result['status'],'refined',result['reason'])
+        self.assertGreater(iou(result['candidate'],truth),.88)
+        self.assertIsNone(refine_annotations(image*0,[row],[0],ball=True)[0]['replacement'])
+
+    def test_filtered_class_and_template(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        rows = [('detect',2,(70.5+i*40)/300,70.5/300,.09,.09) for i in range(5)]
+        rows[-1] = ('detect',3,*rows[-1][2:])
+        params = dict(ball=True, layout=dict(discover=False,source='template',class_id=2))
+        result = refine_dataset_frame(self.board(),rows,params,Event())
+        self.assertEqual(result.annotations[-1],rows[-1])
+        self.assertEqual(result.refinement_counts['refined'],4)
+        with self.assertRaises(ValueError):
+            refine_dataset_frame(self.board(),rows,dict(ball=True,layout=dict(discover=True)),Event())
 
 class LeadRefinementTests(unittest.TestCase):
     def test_lead_orientation_polarity_neighbors_and_profile(self):

@@ -471,6 +471,54 @@ with TemporaryDirectory() as directory:
     close()
 ''')
 
+    def test_extended_grid_preview_additions_undo_and_batch(self):
+        self.run_case(r'''
+from PyQt5.QtCore import QTimer,Qt
+from ui.polygon_refinement import PolygonRefinementDialog
+import cv2
+with TemporaryDirectory() as directory:
+    paths = setup(directory,2)
+    for path in paths:
+        image = np.full((150,150),180,np.uint8)
+        for i in range(3):
+            for j in range(3):
+                cv2.circle(image,(35+40*i,35+40*j),11,30,-1)
+        write_image(path,image)
+    load(paths)
+    def open_preview():
+        d = next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog))
+        assert d.method.count()==7
+        d.scope.setCurrentIndex(d.scope.findData('all'))
+        d.method.setCurrentIndex(d.method.findData('balls'))
+        d.layout_options.controls['class_id'].setValue(4)
+        assert d.start_button.isEnabled() and d.round_oval.isHidden()
+        d.start()
+        def accept():
+            if d.job is not None:
+                QTimer.singleShot(15,accept)
+                return
+            assert len(d.rows)==9 and not d.overview.isHidden(), d.summary.text()
+            d.list.item(0).setCheckState(Qt.Unchecked)
+            d.accept_checked()
+        QTimer.singleShot(15,accept)
+    QTimer.singleShot(0,open_preview)
+    owner.refine_polygons()
+    assert len(owner.current_annotations)==8
+    assert all(r[:2]==('segment',4) for r in owner.current_annotations)
+    owner.undo_annotation()
+    assert not owner.current_annotations
+    d = PolygonRefinementDialog(paths[0],[],None,None,dataset_count=2)
+    d.method.setCurrentIndex(d.method.findData('balls'))
+    d.start()
+    with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+        shared.batch_refine_polygons(d.dataset_parameters)
+    wait(lambda:not shared.busy)
+    assert shared.stats['added']==18,shared.stats
+    assert all(len(rows)==9 for rows in owner.all_annotations)
+    assert not any(Path(path).with_suffix('.txt').exists() for path in paths)
+    close()
+''')
+
     def test_bga_batch_smoothing_and_save_all(self):
         for option in ('smooth_only', 'smooth_fallback'):
             with self.subTest(option=option):
@@ -484,7 +532,10 @@ with TemporaryDirectory() as directory:
         label.write_text(original)
     load(paths)
     dialog = PolygonRefinementDialog(paths[0], owner.current_annotations, 0, None, dataset_count=2)
-    dialog.method.setCurrentIndex(dialog.method.findData(option))
+    if option == 'smooth_fallback':
+        dialog.fallback.setChecked(True)
+    else:
+        dialog.method.setCurrentIndex(dialog.method.findData(option))
     dialog.scope.setCurrentIndex(dialog.scope.findData('dataset'))
     dialog.start()
     assert dialog.dataset_parameters[option]

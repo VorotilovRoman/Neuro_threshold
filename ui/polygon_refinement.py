@@ -11,6 +11,11 @@ from utils_new.annotations.adapters import is_geometry_row
 
 
 REASONS = {
+    'low_iou': 'Недостаточное совпадение с исходной меткой',
+    'ball_shape': 'Не удалось подтвердить форму шарика',
+    'excluded_site': 'Пропущен по размеру, форме или классу',
+    'layout_outlier': 'Размер, угол или положение отличаются от ряда',
+    'isolated_site': 'Объект вне подтверждённого ряда',
     'lead_not_elongated': 'Для ножки нужна вытянутая рамка (отношение сторон от 1,35)',
     'lead_edges_missing': 'Не найдены две устойчивые боковые границы ножки',
     'lead_low_iou': 'Недостаточное совпадение с исходной рамкой ножки',
@@ -107,22 +112,40 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
-    counts = dict(refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
+    counts = dict(added=0, gaps=0, refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
-    if not indices:
+    if not indices and parameters.get("layout") is None:
         return BatchProposal(updated, refinement_counts=counts)
     solver_params = dict(parameters)
     allow_reviews = solver_params.pop('allow_all_reviews', False)
     _, records = run_refinement(image, annotations, indices, solver_params, cancel)
     if cancel.is_set():
         raise CancelledError()
-    if sorted(record['index'] for record in records) != indices:
+    counts['gaps'] = sum(len(r.get('empty_nodes', [])) for r in records)
+    additions = [r for r in records if r.get('addition')]
+    if additions:
+        if parameters.get('layout') is None or [r['index'] for r in additions] != list(range(len(annotations),len(annotations)+len(additions))):
+            raise ValueError('Некорректные индексы новых объектов')
+        counts['no_objects'] = 0
+    if sorted(record['index'] for record in records if not record.get('addition')) != indices:
         raise ValueError('Неполный или повторяющийся результат уточнения')
     for record in records:
         if cancel.is_set():
             raise CancelledError()
         index = record['index']
         replacement = record['replacement']
+        if record.get('addition'):
+            if replacement is None and allow_reviews:
+                replacement = manual_review_replacement(record, annotations, image.shape)
+                counts['manual'] += int(replacement is not None)
+            if replacement is None:
+                counts['review'] += 1
+            elif replacement[:2] == ('segment',record['class_id']):
+                updated.append(replacement)
+                counts['added'] += 1
+            else:
+                raise ValueError('Некорректный класс нового объекта')
+            continue
         if replacement is not None:
             if (record['status'] != 'refined' or replacement[0] != 'segment'
                     or replacement[1] != annotations[index][1]):
@@ -158,7 +181,11 @@ def manual_review_replacement(record, annotations, image_shape):
         return None
     try:
         index = record['index']
-        if not 0 <= index < len(annotations) or not is_geometry_row(annotations[index]):
+        if record.get('addition') and index >= len(annotations):
+            cid = record['class_id']
+        elif 0 <= index < len(annotations) and is_geometry_row(annotations[index]):
+            cid = annotations[index][1]
+        else:
             return None
         h, w = image_shape[:2]
         x0, y0, x1, y1 = record['bounds']
@@ -172,7 +199,7 @@ def manual_review_replacement(record, annotations, image_shape):
         polygon = Polygon(points)
         if not polygon.is_valid or polygon.area <= 0:
             return None
-        return ('segment', annotations[index][1], (points / [w, h]).ravel().tolist())
+        return ('segment', cid, (points / [w, h]).ravel().tolist())
     except (ValueError, TypeError, IndexError, KeyError, OverflowError):
         return None
 
@@ -217,6 +244,78 @@ class _ContourPreview(QLabel):
                                                Qt.SmoothTransformation))
 
 
+class _LayoutOptions(QWidget):
+    """Options shared by lead rows and BGA grids."""
+    def __init__(self, changed):
+        super().__init__()
+        from utils_new.annotations.component_refinement import DEFAULTS
+        form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.controls = {}
+        self.source = QComboBox()
+        for label, key in [('Снимок и соседи','neighbors'), ('Только снимок','image'), ('Шаблон ряда / сетки','template')]:
+            self.source.addItem(label,key)
+        self.source.setToolTip('Шаблон заменяет форму и положение по ряду только при наличии границы. Может скрыть реальные смещения.')
+        form.addRow('Геометрия:', self.source)
+        self.source.currentIndexChanged.connect(changed)
+        for key, text in [('discover','Искать по всему снимку'),
+                          ('adaptive','Учитывать локальный контраст'),('missing','Проверять пропуски в рядах'),
+                          ('isolated','Вне ряда — на проверку'),('orient','Определять угол автоматически'),
+                          ('exclude','Контролировать перекрытия'),('tips','Уточнять торцы'),
+                          ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
+            control = QCheckBox(text)
+            control.setChecked(DEFAULTS[key])
+            control.toggled.connect(changed)
+            form.addRow(control)
+            self.controls[key] = control
+        for key, text, low, high, unit in [
+                ('class_id','ID класса',-1,1000000,''),
+                ('minimum','Мин. ширина',5,10000,' px'), ('maximum','Макс. ширина',5,10000,' px'),
+                ('min_count','Мин. объектов в ряду',2,100,''), ('angle','Угол рядов',-90,90,'°'), ('pitch_x','Шаг X',0,10000,' px'),
+                ('pitch_y','Шаг Y',0,10000,' px'), ('max_gap','Пропусков подряд',1,30,''),
+                ('offset','Допуск позиции',1,49,'%'), ('width','Допуск ширины',1,95,'%'),
+                ('length','Допуск длины',1,95,'%'), ('tilt','Допуск угла',1,45,'°')]:
+            control = QDoubleSpinBox()
+            control.setDecimals(1 if key in ('angle','pitch_x','pitch_y') else 0)
+            control.setRange(low,high)
+            control.setSuffix(unit)
+            control.setValue(DEFAULTS[key]*(100 if unit=='%' else 1))
+            if key.startswith('pitch'):
+                control.setSpecialValueText('Авто')
+            if key=='class_id':
+                control.setSpecialValueText('Авто (пусто → 0)')
+                control.setToolTip('ID для фильтрации исходных меток и добавления новых. Авто — один класс снимка или 0 без разметки.')
+            if key=='offset':
+                control.setToolTip('Допустимое отклонение от узла в процентах шага.')
+            control.valueChanged.connect(changed)
+            form.addRow(text+':',control)
+            self.controls[key] = control
+
+    def configure(self, lead):
+        for key in ('tips','flanks','profile','tilt'):
+            control = self.controls[key]
+            control.setVisible(lead)
+            label = self.layout().labelForField(control)
+            if label:
+                label.setVisible(lead)
+        self.controls['profile'].setEnabled(self.controls['flanks'].isChecked())
+        self.controls['angle'].setEnabled(not self.controls['orient'].isChecked())
+        self.controls['max_gap'].setEnabled(self.controls['missing'].isChecked())
+        self.controls['adaptive'].setEnabled(self.controls['discover'].isChecked())
+        self.controls['isolated'].setEnabled(self.controls['discover'].isChecked())
+
+    def values(self):
+        result = dict(source=self.source.currentData())
+        for key, control in self.controls.items():
+            if isinstance(control,QCheckBox):
+                result[key] = control.isChecked()
+            else:
+                result[key] = control.value() / 100 if control.suffix()=='%' else control.value()
+        result['class_id'] = int(result['class_id'])
+        return result
+
+
 class PolygonRefinementDialog(QDialog):
     """Only checked, accepted proposals are returned; no editor/disk writes here."""
     def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None, dataset_count=0, histogram_options=None):
@@ -235,6 +334,7 @@ class PolygonRefinementDialog(QDialog):
         self.pending_reviews = {}  # preview row -> validated Segment
         self.manual_replacements = {}
         self.forced_indices = set()
+        self.addition_indices = set()
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение границ → полигон')
         available = (parent or self).screen().availableGeometry()
@@ -272,15 +372,20 @@ class PolygonRefinementDialog(QDialog):
         self.method = QComboBox()
         self.method.addItem('Поиск границы', 'search')
         self.method.addItem('Гладкий контур', 'smooth')
-        self.method.addItem('Поиск или сглаживание', 'smooth_fallback')
         self.method.addItem('Только сглаживание', 'smooth_only')
-        self.method.addItem('Ножки микросхем', 'lead')
+        self.method.addItem('Ножка микросхемы', 'lead')
+        self.method.addItem('Шарик БГА (овал)', 'ball')
+        self.method.addItem('Ножки — расширенный поиск', 'leads')
+        self.method.addItem('Шарики БГА — расширенный поиск', 'balls')
         self.method.setCurrentIndex(1)
         self.method.currentIndexChanged.connect(self.clear_preview)
         form.addRow('Метод:', self.method)
         self.method_hint = QLabel()
         self.method_hint.setWordWrap(True)
         form.addRow(self.method_hint)
+        self.fallback = QCheckBox('Сгладить, если граница не найдена')
+        self.fallback.toggled.connect(self.clear_preview)
+        form.addRow(self.fallback)
         self.round_oval = QCheckBox('Принудительно округлять')
         self.round_oval.setToolTip('Сдвинуть вершины к эллипсу даже при отказе поиска. Возможны пересечения с соседями.')
         self.round_oval.toggled.connect(self.clear_preview)
@@ -311,6 +416,8 @@ class PolygonRefinementDialog(QDialog):
             combo.setMinimumContentsLength(18)
         self.scope.setToolTip(self.scope.currentText())
         self.scope.currentTextChanged.connect(self.scope.setToolTip)
+        self.layout_options = _LayoutOptions(self.clear_preview)
+        form.addRow(self.layout_options)
         scroll = QScrollArea()
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidgetResizable(True)
@@ -344,6 +451,12 @@ class PolygonRefinementDialog(QDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         right.addWidget(self.summary)
+        self.overview_image = None
+        self.overview = _ContourPreview()
+        self.overview.setAlignment(Qt.AlignCenter)
+        self.overview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        self.overview.hide()
+        right.addWidget(self.overview,1)
         self.preview = _ContourPreview()
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumSize(180, 120)
@@ -378,7 +491,16 @@ class PolygonRefinementDialog(QDialog):
         self.preferences = QSettings("NeuroThreshold", "PolygonRefinement") if parent is not None else None
         self.dropdowns = {'method': self.method, 'scope': self.scope, 'histogram': self.histogram_mode}
         self.numbers = {'margin': self.margin, 'support': self.support, 'iou': self.iou, 'strength': self.oval_strength}
+        self.dropdowns['geometry'] = self.layout_options.source
+        self.checks = {'fallback':self.fallback}
+        for name,control in self.layout_options.controls.items():
+            target = self.checks if isinstance(control,QCheckBox) else self.numbers
+            target['layout_'+name] = control
         if self.preferences is not None:
+            for key,control in self.checks.items():
+                control.setChecked(self.preferences.value(key,control.isChecked(),type=bool))
+            if self.preferences.value('method')=='smooth_fallback':
+                self.fallback.setChecked(True)
             for key, control in self.dropdowns.items():
                 index = control.findData(self.preferences.value(key, control.currentData()))
                 if index >= 0:
@@ -403,12 +525,23 @@ class PolygonRefinementDialog(QDialog):
         dataset = self.scope.currentData() == 'dataset'
         method = self.method.currentData()
         only = method == 'smooth_only'
-        lead = method == 'lead'
+        extended = method in ('leads','balls')
+        generic = method in ('search','smooth','smooth_only')
+        selected = self.scope.findData('selected')
+        if selected >= 0:
+            self.scope.model().item(selected).setEnabled(not extended)
+            if extended and self.scope.currentData()=='selected':
+                self.scope.setCurrentIndex(self.scope.findData('all'))
+        self.fallback.setVisible(method=='smooth')
+        self.layout_options.setVisible(extended)
+        self.layout_options.configure(method=='leads')
         self.method_hint.setText({
             'lead': 'Для вытянутых выводов. Ищет обе стороны в пределах длины рамки. Для наклонных ножек используйте OBB.',
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
-            'smooth_fallback': 'Если поиск не предложит новую границу, сглаживается исходный контур.',
+            'ball': 'Поиск границы отдельного шарика с подгонкой эллипса.',
+            'leads': 'Все ряды выводов снимка. Новые объекты появятся отдельно в списке.',
+            'balls': 'Поиск по всему снимку и проверка узлов сетки БГА. Пустые узлы не заполняются автоматически.',
             'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
         }[method])
         for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
@@ -416,12 +549,12 @@ class PolygonRefinementDialog(QDialog):
             label = self.options.layout().labelForField(control)
             if label:
                 label.setEnabled(not only)
-        self.round_oval.setVisible(not lead)
-        self.oval_strength.setVisible(not lead)
-        self.options.layout().labelForField(self.oval_strength).setVisible(not lead)
-        self.oval_strength.setEnabled(not lead and self.round_oval.isChecked())
+        self.round_oval.setVisible(generic)
+        self.oval_strength.setVisible(generic)
+        self.options.layout().labelForField(self.oval_strength).setVisible(generic)
+        self.oval_strength.setEnabled(generic and self.round_oval.isChecked())
         self.allow_all_reviews.setVisible(dataset)
-        can_review = dataset and not only and not (not lead and self.round_oval.isChecked() and self.oval_strength.value() > 0)
+        can_review = dataset and not only and not (generic and self.round_oval.isChecked() and self.oval_strength.value() > 0)
         self.allow_all_reviews.setEnabled(can_review)
         if not can_review:
             self.allow_all_reviews.setChecked(False)
@@ -431,14 +564,16 @@ class PolygonRefinementDialog(QDialog):
         self.legend.setVisible(not dataset)
         self.apply_button.setVisible(not dataset)
         self.start_button.setText('Уточнить весь датасет' if dataset else 'Предпросмотр')
-        self.start_button.setEnabled(self.job is None and (dataset or bool(self.indices)))
+        self.start_button.setEnabled(self.job is None and (dataset or extended or bool(self.indices)))
         self.force_button.setVisible(not dataset)
         if dataset:
             self.summary.setText('Пакетная обработка всех загруженных снимков')
-            self.preview.setText('BBox, OBB и Segment будут обработаны без предпросмотра. Уточнённые объекты станут полигонами.\n\n'
+            notice = ('Расширенный поиск может добавить новые объекты на снимках без разметки. '
+                      if extended else 'Уточнённые объекты станут полигонами. ')
+            self.preview.setText('Обработка без предпросмотра. ' + notice +
                                  'Изменения останутся в памяти редактора. Перед Save All проверьте результат.')
         else:
-            self.summary.setText('Выберите параметры и нажмите «Предпросмотр».' if self.indices
+            self.summary.setText('Выберите параметры и нажмите «Предпросмотр».' if self.indices or extended
                                  else 'На снимке нет BBox, OBB или Segment.')
             self.preview.setText('Здесь появится сравнение контуров')
 
@@ -454,6 +589,8 @@ class PolygonRefinementDialog(QDialog):
 
     def clear_preview(self, *_):
         self.rows = []
+        self.overview.hide()
+        self.overview_image = None
         self.image = None
         self.processed_image = None
         self.pending_reviews.clear()
@@ -478,10 +615,13 @@ class PolygonRefinementDialog(QDialog):
         only = self.method.currentData() == 'smooth_only'
         if only:
             params = dict(smooth_only=True, min_iou=self.iou.value())
-        elif self.method.currentData() == 'smooth_fallback':
+        elif self.method.currentData() == 'smooth' and self.fallback.isChecked():
             params['smooth_fallback'] = True
-        if self.method.currentData() == 'lead':
-            params.update(lead=True, smooth_contour=False)
+        method = self.method.currentData()
+        if method in ('leads','balls'):
+            params['layout'] = self.layout_options.values()
+        if method in ('lead','leads','ball','balls'):
+            params.update(lead=method in ('lead','leads'), ball=method in ('ball','balls'), smooth_contour=False)
         elif self.round_oval.isChecked():
             params.update(round_oval=self.oval_strength.value() > 0, oval_strength=self.oval_strength.value())
         mode = 'raw' if only else self.histogram_mode.currentData()
@@ -495,7 +635,7 @@ class PolygonRefinementDialog(QDialog):
             self.accept()
             return
         indices = [self.selected] if self.scope.currentData() == 'selected' else self.indices
-        if not indices:
+        if not indices and params.get("layout") is None:
             return
         self.options.setEnabled(False)
         self.start_button.setEnabled(False)
@@ -527,6 +667,17 @@ class PolygonRefinementDialog(QDialog):
         else:
             self.image = images
             self.processed_image = None
+        if not self.rows:
+            self.summary.setText('Объекты не найдены. Проверьте размеры и параметры поиска.')
+            self.preview.setText('Нет предложений')
+            return
+        if self.method.currentData() in ('leads','balls'):
+            from utils_new.annotations.component_refinement import overview
+            from ui.image_view import numpy_to_qpixmap
+            self.overview.show()
+            self.overview_image = overview(self.image,self.rows)
+            self.overview.display(numpy_to_qpixmap(self.overview_image))
+            self.overview.setToolTip('Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -559,9 +710,13 @@ class PolygonRefinementDialog(QDialog):
         rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
         oval_applied = any(row.get('oval_applied') for row in self.rows)
         operation = 'Округлено' if oval_applied else 'Сглажено'
+        empty = sum(len(r.get("empty_nodes", [])) for r in self.rows)
         manual = len(self.manual_replacements)
-        self.summary.setText(f"Уточнено: {counts['refined'] - rounded} · {operation}: {rounded} · "
+        added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
+        self.summary.setText(f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
+                             + (f" · Пустых позиций: {empty}" if empty else "")
+                             + (f" · Новых: {added}" if added else "")
                              + (f" · Разрешено вручную: {manual}" if manual else "")
                              + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
 
@@ -577,11 +732,13 @@ class PolygonRefinementDialog(QDialog):
         job.close()
         self.progress.hide()
         self.options.setEnabled(True)
-        self.start_button.setEnabled(bool(self.indices))
+        self.start_button.setEnabled(bool(self.indices) or self.method.currentData() in ("leads","balls"))
         self.update_apply()
 
     def _row_text(self, record, status):
         index = record['index']
+        if record.get('addition'):
+            return f"Новый #{index+1} · класс {record['class_id']} — {status}"
         kind = {'detect': 'BBox', 'obb': 'OBB', 'segment': 'Segment'}[self.annotations[index][0]]
         return f"#{index+1} · {kind} — {status}"
 
@@ -594,6 +751,17 @@ class PolygonRefinementDialog(QDialog):
         from utils_new.annotations.bga_refinement import refinement_preview
         from ui.image_view import numpy_to_qpixmap
         record = self.rows[row]
+        if self.overview_image is not None:
+            import cv2
+            import numpy as np
+            canvas = self.overview_image.copy()
+            points = record['candidate'] if record['candidate'] is not None else record['original']
+            if points is not None:
+                scale = np.array(canvas.shape[1::-1])/self.image.shape[1::-1]
+                corners = np.asarray(points)*scale
+                cv2.rectangle(canvas,tuple(corners.min(axis=0).astype(int)-4),
+                              tuple(corners.max(axis=0).astype(int)+4),(0,255,255),2)
+            self.overview.display(numpy_to_qpixmap(canvas))
         source = self.processed_image if (self.processed_image is not None and record.get('input_source') == 'processed') else self.image
         image = refinement_preview(source, record)
         if image is None:
@@ -633,6 +801,10 @@ class PolygonRefinementDialog(QDialog):
                 detail += f" · IoU двух контуров: {record['input_agreement']:.3f}"
         elif self.method.currentData() != 'smooth_only' and self.histogram_mode.currentData() != 'raw' and self.histogram_options:
             detail += ' · Обработка гистограммы'
+        if record.get('layout_detail'):
+            detail += ' · ' + record['layout_detail']
+        if record.get('template'):
+            detail += ' · По шаблону'
         self.detail.setText(detail)
         self.update_force()
 
@@ -697,6 +869,8 @@ class PolygonRefinementDialog(QDialog):
                 self.forced_indices.add(index)
             if replacement is not None:
                 self.replacements[index] = replacement
+                if row.get("addition"):
+                    self.addition_indices.add(index)
         if self.replacements:
             self.accept()
 
@@ -706,6 +880,8 @@ class PolygonRefinementDialog(QDialog):
                 self.preferences.setValue(key, control.currentData())
             for key, control in self.numbers.items():
                 self.preferences.setValue(key, control.value())
+            for key,control in self.checks.items():
+                self.preferences.setValue(key,control.isChecked())
             self.preferences.setValue('force', self.round_oval.isChecked())
         job, self.job = self.job, None
         if job is not None:

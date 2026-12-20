@@ -432,7 +432,7 @@ class AutoLabelController(QObject):
                     if self.provider == 'BGA':
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
-                            f"Полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
+                            f"Добавлено новых: {stats['added']}; неподтверждённых пропусков: {stats['gaps']}; полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
                             f"разрешено вручную: {stats['manual']}; на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
                             f"без изменений: {stats['unchanged']}; снимков без объектов: {stats['no_objects']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
@@ -557,6 +557,14 @@ class AutoLabelController(QObject):
                   else 'Применить подтверждённые границы.')
         if params.get('lead'):
             action = 'Ножки микросхем. Поиск двух боковых границ всех вытянутых объектов.'
+        if 'layout' in params:
+            from utils_new.annotations.component_refinement import DEFAULTS
+            cfg = {**DEFAULTS, **params['layout']}
+            action = 'Восстановление рядов ножек.' if params.get('lead') else 'Восстановление сетки БГА.'
+            if cfg['discover'] or cfg['missing']:
+                action += ' Поиск может добавить новые полигоны, включая снимки без меток.'
+            if cfg['source']=='template':
+                action += ' Шаблон может скрыть реальные смещения.'
         if params.get('allow_all_reviews'):
             action += (' Включено «Разрешить вручную все». Допустимые контуры «Проверить» будут приняты '
                        'без просмотра, даже при слабой границе или перекрытии с соседями.')
@@ -606,7 +614,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=0)
+            self.stats.update(added=0, gaps=0, refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
                 for i, path in enumerate(o.image_paths)]
@@ -669,7 +677,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('refined', 'smoothed', 'manual', 'invalid', 'review', 'unchanged', 'no_objects'):
+                for key in ('added', 'gaps', 'refined', 'smoothed', 'manual', 'invalid', 'review', 'unchanged', 'no_objects'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):
                     self.stats['skip'] += 1

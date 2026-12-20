@@ -1385,6 +1385,8 @@ class Labeler(QMainWindow):
                 replacements = dict(dialog.replacements) if accepted else {}
                 parameters = getattr(dialog, 'dataset_parameters', None) if accepted else None
                 forced = getattr(dialog, 'forced_indices', None) if accepted else None
+                additions = getattr(dialog, 'addition_indices', None)
+                additions = additions if isinstance(additions,set) else set()
                 forced_count = len(set(replacements) & forced) if isinstance(forced, set) else 0
             finally:
                 dialog.deleteLater()
@@ -1408,6 +1410,12 @@ class Labeler(QMainWindow):
             return
         updated = list(self.current_annotations)
         for idx, replacement in replacements.items():
+            if idx in additions and idx >= len(self.current_annotations):
+                if replacement[0] != 'segment' or not _validate_unified_annotation(replacement)[0]:
+                    self.log('Уточнение отменено: некорректный новый объект.')
+                    return
+                updated.append(replacement)
+                continue
             if (idx not in indices or replacement[0] != 'segment'
                     or replacement[1] != updated[idx][1] or not _validate_unified_annotation(replacement)[0]):
                 self.log('Уточнение отменено: некорректный результат.')
@@ -1416,13 +1424,13 @@ class Labeler(QMainWindow):
         self.current_annotations = updated
         self._sync_current_annotations_to_storage()
         self.image_view.set_annotations(updated, self.img_w, self.img_h)
-        keep = selected if selected in indices else next(iter(replacements))
+        keep = selected if selected in indices else next((i for i in replacements if i in indices), len(snapshot))
         self._rebuild_object_list(keep_row=keep)
         self.image_view.set_selected_index(keep)
         self.update_image_display()
         self._revalidate_current()
         self.update_navigation_state()
-        self.log(f'Уточнено объектов: {len(replacements)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
+        self.log(f'Уточнено объектов: {len(replacements)-len(additions)}; добавлено: {len(additions)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
 
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):
