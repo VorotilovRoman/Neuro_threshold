@@ -646,6 +646,84 @@ class ArrayRefinementTests(unittest.TestCase):
                     self.assertEqual(batch.annotations,[r['replacement'] for r in records])
                     self.assertTrue(all(a[:2]==('segment',4) for a in batch.annotations))
 
+    def test_outside_policy_review_individual_keep_and_delete(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        from utils_new.annotations.component_refinement import overview
+        for lead in (True, False):
+            with self.subTest(lead=lead):
+                image = self.board(lead)
+                if lead:
+                    cv2.rectangle(image, (255,126), (269,174), 14000, -1)
+                else:
+                    cv2.circle(image, (262,150), 12, 14000, -1)
+                def box(x, y, cid=2):
+                    return ('detect',cid,(x+.5)/300,(y+.5)/300,
+                            (16 if lead else 26)/300,(50 if lead else 26)/300)
+                extra = box(262,150)
+                rows = [extra] + [box(70+i*40,70) for i in range(5)] + [box(34,33,7)]
+                params = dict(lead=lead,ball=not lead,layout=dict(discover=False,class_id=2))
+                _, records = run_refinement(image,rows,range(len(rows)),params,Event())
+                self.assertTrue(records[0]['outside'] and records[0]['deletable'])
+                self.assertAlmostEqual(records[0]['distance'],np.hypot(32,80),delta=3)
+                self.assertEqual(records[0]['status'],'review')
+                self.assertIsNone(records[0]['replacement'])
+                self.assertTrue(np.any(np.all(overview(image,records)==[0,0,255],axis=2)))
+                batch = refine_dataset_frame(image,rows,dict(params,allow_all_reviews=True),Event())
+                self.assertEqual(batch.annotations[0],extra)
+                self.assertEqual(batch.refinement_counts['outside'],1)
+                self.assertEqual(batch.refinement_counts['gaps'],0)
+                batch = refine_dataset_frame(image,rows,dict(params,allow_outside_reviews=True),Event())
+                self.assertEqual(batch.annotations[0][:2],('segment',2))
+                for policy in ('keep','individual','delete'):
+                    params['layout']['outside'] = policy
+                    result = refine_dataset_frame(image,rows,params,Event())
+                    self.assertEqual(result.annotations[-1],rows[-1])
+                    self.assertEqual(result.refinement_counts['deleted'],int(policy=='delete'))
+                    if policy=='keep':
+                        self.assertEqual(result.annotations[0],extra)
+                    elif policy=='individual':
+                        self.assertEqual(result.annotations[0][:2],('segment',2))
+                    else:
+                        self.assertEqual(result.annotations, batch.annotations[1:])
+                # A single object cannot prove that anything is outside a structure.
+                protected = refine_dataset_frame(image,[extra],params,Event())
+                self.assertEqual(protected.annotations,[extra])
+                self.assertEqual(protected.refinement_counts['no_layout'],1)
+                self.assertEqual(protected.refinement_counts['deleted'],0)
+
+    def test_competing_grid_labels_keep_one_and_recover_missing_ball(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        rows = [('detect',2,(70.5+i*40)/300,70.5/300,.09,.09) for i in (0,1,3,4)]
+        rows.insert(0,rows[1])
+        params = dict(ball=True,layout=dict(discover=False,outside='delete'))
+        batch = refine_dataset_frame(self.board(),rows,params,Event())
+        self.assertEqual(batch.refinement_counts['conflicts'],1)
+        self.assertEqual(batch.refinement_counts['deleted'],1)
+        self.assertEqual(batch.refinement_counts['added'],1)
+        self.assertEqual(len(batch.annotations),5)
+        self.assertTrue(all(a[0]=='segment' for a in batch.annotations))
+        x = sorted(round(np.mean(a[2][::2])*300-.5) for a in batch.annotations)
+        self.assertEqual(x,[70,110,150,190,230])
+
+    def test_unlabelled_outlier_needs_separate_consent(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        image = np.full((200,200),200,np.uint8)
+        for x,y in [(35+40*i,35+40*j) for i in range(3) for j in range(3)]+[(165,167)]:
+            cv2.circle(image,(x,y),10,40,-1)
+        params = dict(ball=True,layout={},allow_all_reviews=True)
+        batch = refine_dataset_frame(image,[],params,Event())
+        self.assertEqual(batch.refinement_counts['outside'],1)
+        self.assertEqual(len(batch.annotations),9)
+        params['allow_outside_reviews'] = True
+        self.assertEqual(len(refine_dataset_frame(image,[],params,Event()).annotations),10)
+        params['layout']['outside'] = 'delete'
+        result = refine_dataset_frame(image,[],params,Event())
+        self.assertEqual(len(result.annotations),9)
+        self.assertEqual(result.refinement_counts['deleted'],0)
+
     def test_empty_layout_options_use_default_search(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame

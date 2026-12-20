@@ -471,6 +471,79 @@ with TemporaryDirectory() as directory:
     close()
 ''')
 
+    def test_outside_grid_delete_preview_undo_and_batch(self):
+        self.run_case(r'''
+from PyQt5.QtCore import QTimer, Qt
+from ui.polygon_refinement import PolygonRefinementDialog
+import cv2
+with TemporaryDirectory() as directory:
+    paths = setup(directory,2)
+    image = np.full((200,200),200,np.uint8)
+    labels = ''
+    for x,y in [(165,167)]+[(35+40*i,35+40*j) for i in range(3) for j in range(3)]:
+        cv2.circle(image,(x,y),10,40,-1)
+        labels += f'2 {(x+.5)/200} {(y+.5)/200} .11 .11\n'
+    for path in paths:
+        write_image(path,image)
+        Path(path).with_suffix('.txt').write_text(labels)
+    load(paths)
+    original = list(owner.current_annotations)
+    assert len(original)==10
+    def open_preview():
+        d = next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog) and w.isVisible())
+        d.scope.setCurrentIndex(d.scope.findData('all'))
+        d.method.setCurrentIndex(d.method.findData('balls'))
+        d.layout_options.controls['discover'].setChecked(False)
+        assert d.layout_options.outside.currentData()=='review'
+        d.start()
+        def accept():
+            if d.job is not None:
+                QTimer.singleShot(15,accept)
+                return
+            assert len(d.rows)==10 and d.rows[0]['outside'], d.summary.text()
+            assert 'узла' in d.detail.text() and 'вне структуры' in d.list.item(0).text()
+            d.force_all()
+            assert 0 in d.pending_reviews and 0 not in d.manual_replacements
+            d.force_selected()
+            assert 0 in d.manual_replacements
+            d._toggle_all(False)
+            d.delete_outside_button.click()
+            assert not d.manual_replacements and d.pending_deletions=={0}
+            assert owner.current_annotations==original
+            d.list.item(0).setCheckState(Qt.Unchecked)
+            assert not d.apply_button.isEnabled()
+            d.list.item(0).setCheckState(Qt.Checked)
+            assert 'удалить 1' in d.apply_button.text()
+            d.accept_checked()
+        QTimer.singleShot(15,accept)
+    QTimer.singleShot(0,open_preview)
+    owner.refine_polygons()
+    assert owner.current_annotations==original[1:]
+    owner.undo_annotation()
+    assert owner.current_annotations==original
+    d = PolygonRefinementDialog(paths[0],original,0,None,owner,dataset_count=2)
+    d.scope.setCurrentIndex(d.scope.findData('dataset'))
+    assert not d.allow_outside_reviews.isHidden() and not d.allow_outside_reviews.isChecked()
+    d.allow_outside_reviews.click()
+    d.start()
+    assert d.dataset_parameters.get('allow_outside_reviews')
+    assert not d.dataset_parameters.get('allow_all_reviews')
+    d = PolygonRefinementDialog(paths[0],original,0,None,owner,dataset_count=2)
+    assert not d.allow_outside_reviews.isChecked()
+    policy = d.layout_options.outside
+    policy.setCurrentIndex(policy.findData('delete'))
+    assert d.allow_outside_reviews.isHidden()
+    d.start()
+    assert d.preferences.value('outside')=='review'
+    with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+        shared.batch_refine_polygons(d.dataset_parameters)
+    wait(lambda:not shared.busy)
+    assert shared.stats['deleted']==2 and shared.stats['outside']==2,shared.stats
+    assert all(len(rows)==9 for rows in owner.all_annotations)
+    assert all(Path(path).with_suffix('.txt').read_text()==labels for path in paths)
+    close()
+''')
+
     def test_extended_grid_preview_additions_undo_and_batch(self):
         self.run_case(r'''
 from PyQt5.QtCore import QTimer,Qt

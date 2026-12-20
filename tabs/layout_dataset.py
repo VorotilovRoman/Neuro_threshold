@@ -1385,6 +1385,8 @@ class Labeler(QMainWindow):
                 replacements = dict(dialog.replacements) if accepted else {}
                 parameters = getattr(dialog, 'dataset_parameters', None) if accepted else None
                 forced = getattr(dialog, 'forced_indices', None) if accepted else None
+                deleted = getattr(dialog, 'deletion_indices', None) if accepted else None
+                deleted = deleted if isinstance(deleted, set) else set()
                 additions = getattr(dialog, 'addition_indices', None)
                 additions = additions if isinstance(additions,set) else set()
                 forced_count = len(set(replacements) & forced) if isinstance(forced, set) else 0
@@ -1398,7 +1400,10 @@ class Labeler(QMainWindow):
                 return
             self.auto_label_controller.batch_refine_polygons(parameters)
             return
-        if not replacements:
+        if not replacements and not deleted:
+            return
+        if not deleted.issubset(indices) or not deleted.isdisjoint(replacements):
+            self.log('Уточнение отменено. Некорректный список удаляемых меток.')
             return
         if (not self._current_frame_ready() or self._lazy_cache is not cache
                 or self.current_index != index or self.image_paths[index] != path
@@ -1421,16 +1426,19 @@ class Labeler(QMainWindow):
                 self.log('Уточнение отменено: некорректный результат.')
                 return
             updated[idx] = replacement
+        if deleted:
+            updated = [ann for i, ann in enumerate(updated) if i not in deleted]
         self.current_annotations = updated
         self._sync_current_annotations_to_storage()
         self.image_view.set_annotations(updated, self.img_w, self.img_h)
         keep = selected if selected in indices else next((i for i in replacements if i in indices), len(snapshot))
+        keep = min(keep - sum(i < keep for i in deleted), len(updated) - 1)
         self._rebuild_object_list(keep_row=keep)
         self.image_view.set_selected_index(keep)
         self.update_image_display()
         self._revalidate_current()
         self.update_navigation_state()
-        self.log(f'Уточнено объектов: {len(replacements)-len(additions)}; добавлено: {len(additions)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
+        self.log(f'Уточнено объектов: {len(replacements)-len(additions)}; добавлено: {len(additions)}; удалено: {len(deleted)}; вручную подтверждено: {forced_count}. Для записи TXT сохраните разметку.')
 
     def on_annotation_modified(self, idx, new_ann):
         if idx < 0 or idx >= len(self.current_annotations):

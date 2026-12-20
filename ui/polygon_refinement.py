@@ -15,7 +15,8 @@ REASONS = {
     'ball_shape': 'Не удалось подтвердить форму шарика',
     'excluded_site': 'Пропущен по размеру, форме или классу',
     'layout_outlier': 'Размер, угол или положение отличаются от ряда',
-    'isolated_site': 'Объект вне подтверждённого ряда',
+    'isolated_site': 'Объект вне структуры',
+    'no_layout': 'Структура не определена',
     'lead_not_elongated': 'Для ножки нужна вытянутая рамка (отношение сторон от 1,35)',
     'lead_edges_missing': 'Не найдены две устойчивые боковые границы ножки',
     'lead_low_iou': 'Недостаточное совпадение с исходной рамкой ножки',
@@ -112,15 +113,20 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
-    counts = dict(added=0, gaps=0, refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
+    counts = dict(added=0, gaps=0, outside=0, conflicts=0, deleted=0, no_layout=0,
+                  refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
     if not indices and parameters.get("layout") is None:
         return BatchProposal(updated, refinement_counts=counts)
     solver_params = dict(parameters)
-    allow_reviews = solver_params.pop('allow_all_reviews', False)
+    allow_regular = solver_params.pop('allow_all_reviews', False)
+    allow_outside = solver_params.pop('allow_outside_reviews', False)
+    delete_outside = (parameters.get('layout') or {}).get('outside') == 'delete'
+    removed = set()
     _, records = run_refinement(image, annotations, indices, solver_params, cancel)
     if cancel.is_set():
         raise CancelledError()
+    counts['no_layout'] = int(any(r.get('unassigned') and not r.get('outside') for r in records))
     counts['gaps'] = sum(len(r.get('empty_nodes', [])) for r in records)
     additions = [r for r in records if r.get('addition')]
     if additions:
@@ -133,6 +139,14 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
         if cancel.is_set():
             raise CancelledError()
         index = record['index']
+        counts['outside'] += int(record.get('outside', False))
+        counts['conflicts'] += int(record.get('conflict', False))
+        allow_reviews = allow_outside if record.get('unassigned') else allow_regular
+        if record.get('delete'):
+            if not (delete_outside and record.get('deletable') and record.get('outside') and index in indices):
+                raise ValueError('Нельзя удалить объект вне структуры')
+            removed.add(index)
+            continue
         replacement = record['replacement']
         if record.get('addition'):
             if replacement is None and allow_reviews:
@@ -163,6 +177,9 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
                 counts['manual'] += 1
         else:
             counts['unchanged'] += 1
+    if removed:
+        counts['deleted'] = len(removed)
+        updated = [ann for i, ann in enumerate(updated) if i not in removed]
     return BatchProposal(updated, refinement_counts=counts)
 
 
@@ -248,7 +265,7 @@ class _LayoutOptions(QWidget):
     """Options shared by lead rows and BGA grids."""
     def __init__(self, changed):
         super().__init__()
-        from utils_new.annotations.component_refinement import DEFAULTS
+        from utils_new.annotations.component_refinement import DEFAULTS, OUTSIDE_POLICIES
         form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -259,9 +276,17 @@ class _LayoutOptions(QWidget):
         self.source.setToolTip('Шаблон заменяет форму и положение по ряду только при наличии границы. Может скрыть реальные смещения.')
         form.addRow('Геометрия:', self.source)
         self.source.currentIndexChanged.connect(changed)
+        self.outside = QComboBox()
+        for key, text in OUTSIDE_POLICIES.items():
+            self.outside.addItem(text, key)
+        self.outside.setToolTip('Для подходящих объектов, не попавших в ряд или сетку. '
+                                'Удаление возможно только при подтверждённом ряде и одном классе. '
+                                'Если у узла несколько меток, приоритет у ближайшей исходной.')
+        form.addRow('Объекты вне структуры:', self.outside)
+        self.outside.currentIndexChanged.connect(changed)
         for key, text in [('discover','Искать по всему снимку'),
                           ('adaptive','Учитывать локальный контраст'),('missing','Проверять пропуски в рядах'),
-                          ('isolated','Вне ряда — на проверку'),('orient','Определять угол автоматически'),
+                          ('orient','Определять угол автоматически'),
                           ('exclude','Контролировать перекрытия'),('tips','Уточнять торцы'),
                           ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
             control = QCheckBox(text)
@@ -303,10 +328,9 @@ class _LayoutOptions(QWidget):
         self.controls['angle'].setEnabled(not self.controls['orient'].isChecked())
         self.controls['max_gap'].setEnabled(self.controls['missing'].isChecked())
         self.controls['adaptive'].setEnabled(self.controls['discover'].isChecked())
-        self.controls['isolated'].setEnabled(self.controls['discover'].isChecked())
 
     def values(self):
-        result = dict(source=self.source.currentData())
+        result = dict(source=self.source.currentData(), outside=self.outside.currentData())
         for key, control in self.controls.items():
             if isinstance(control,QCheckBox):
                 result[key] = control.isChecked()
@@ -335,6 +359,8 @@ class PolygonRefinementDialog(QDialog):
         self.manual_replacements = {}
         self.forced_indices = set()
         self.addition_indices = set()
+        self.pending_deletions = set()
+        self.deletion_indices = set()
         self.dataset_parameters = None
         self.setWindowTitle('Уточнение границ → полигон')
         available = (parent or self).screen().availableGeometry()
@@ -426,9 +452,13 @@ class PolygonRefinementDialog(QDialog):
         left.addWidget(scroll, 6)
         self.allow_all_reviews = QCheckBox('Разрешить вручную все')
         self.allow_all_reviews.setToolTip(
-            'Принять все допустимые контуры «Проверить» без просмотра. Возможны ошибки и перекрытия. '
+            'Принять допустимые контуры «Проверить» без просмотра. В расширенных режимах только внутри структуры. '
             'Без поиска или при принудительном округлении таких контуров нет.')
         left.addWidget(self.allow_all_reviews)
+        self.allow_outside_reviews = QCheckBox('Разрешить контуры вне структуры')
+        self.allow_outside_reviews.setToolTip(
+            'Принять допустимые контуры без ряда или сетки, включая конфликтующие метки. Возможны дубли.')
+        left.addWidget(self.allow_outside_reviews)
         self.start_button = QPushButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
         left.addWidget(self.start_button)
@@ -438,9 +468,15 @@ class PolygonRefinementDialog(QDialog):
         self.force_all_button = QPushButton('Разрешить вручную все')
         self.force_all_button.setEnabled(False)
         self.force_all_button.setToolTip(
-            'Отметить все доступные контуры «Проверить». Снимите лишние отметки перед принятием.')
+            'Отметить доступные контуры «Проверить», кроме объектов вне структуры и без подтверждённого ряда.')
         self.force_all_button.clicked.connect(self.force_all)
         left.addWidget(self.force_all_button)
+        self.delete_outside_button = QPushButton('Удалить все вне структуры')
+        self.delete_outside_button.setToolTip(
+            'Отметить на удаление исходные метки вне сетки или ряда, включая конфликты. '
+            'Снимите лишние отметки перед принятием. Для отмены в редакторе нажмите Ctrl+Z.')
+        self.delete_outside_button.clicked.connect(self.stage_deletions)
+        left.addWidget(self.delete_outside_button)
         self.select_all = QCheckBox('Отметить все предложения')
         self.select_all.clicked.connect(self._toggle_all)
         left.addWidget(self.select_all)
@@ -492,6 +528,7 @@ class PolygonRefinementDialog(QDialog):
         self.dropdowns = {'method': self.method, 'scope': self.scope, 'histogram': self.histogram_mode}
         self.numbers = {'margin': self.margin, 'support': self.support, 'iou': self.iou, 'strength': self.oval_strength}
         self.dropdowns['geometry'] = self.layout_options.source
+        self.dropdowns['outside'] = self.layout_options.outside
         self.checks = {'fallback':self.fallback}
         for name,control in self.layout_options.controls.items():
             target = self.checks if isinstance(control,QCheckBox) else self.numbers
@@ -554,6 +591,14 @@ class PolygonRefinementDialog(QDialog):
         self.options.layout().labelForField(self.oval_strength).setVisible(generic)
         self.oval_strength.setEnabled(generic and self.round_oval.isChecked())
         self.allow_all_reviews.setVisible(dataset)
+        self.allow_all_reviews.setText('Разрешить все в структуре' if extended else 'Разрешить вручную все')
+        self.force_all_button.setText('Разрешить все в структуре' if extended else 'Разрешить вручную все')
+        self.delete_outside_button.hide()
+        policy = self.layout_options.outside.currentData()
+        can_allow_outside = dataset and extended and policy in ('individual', 'review')
+        self.allow_outside_reviews.setVisible(can_allow_outside)
+        if not can_allow_outside:
+            self.allow_outside_reviews.setChecked(False)
         can_review = dataset and not only and not (generic and self.round_oval.isChecked() and self.oval_strength.value() > 0)
         self.allow_all_reviews.setEnabled(can_review)
         if not can_review:
@@ -570,6 +615,8 @@ class PolygonRefinementDialog(QDialog):
             self.summary.setText('Пакетная обработка всех загруженных снимков')
             notice = ('Расширенный поиск может добавить новые объекты на снимках без разметки. '
                       if extended else 'Уточнённые объекты станут полигонами. ')
+            if extended and policy == 'delete':
+                notice += 'ВНИМАНИЕ! Метки вне структуры и дубли узлов будут удалены. '
             self.preview.setText('Обработка без предпросмотра. ' + notice +
                                  'Изменения останутся в памяти редактора. Перед Save All проверьте результат.')
         else:
@@ -594,6 +641,7 @@ class PolygonRefinementDialog(QDialog):
         self.image = None
         self.processed_image = None
         self.pending_reviews.clear()
+        self.pending_deletions.clear()
         self.manual_replacements.clear()
         self.forced_indices.clear()
         self.list.clear()
@@ -631,6 +679,8 @@ class PolygonRefinementDialog(QDialog):
         if self.scope.currentData() == 'dataset':
             if self.allow_all_reviews.isEnabled() and self.allow_all_reviews.isChecked():
                 params['allow_all_reviews'] = True
+            if self.allow_outside_reviews.isChecked():
+                params['allow_outside_reviews'] = True
             self.dataset_parameters = params
             self.accept()
             return
@@ -677,7 +727,7 @@ class PolygonRefinementDialog(QDialog):
             self.overview.show()
             self.overview_image = overview(self.image,self.rows)
             self.overview.display(numpy_to_qpixmap(self.overview_image))
-            self.overview.setToolTip('Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
+            self.overview.setToolTip('Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -693,6 +743,8 @@ class PolygonRefinementDialog(QDialog):
                 if record['reason'] == 'geometry_only':
                     status = 'Округлён' if record.get('oval_applied') else 'Сглажен'
                 item = QListWidgetItem(self._row_text(record, status))
+                if record.get('outside'):
+                    item.setForeground(Qt.red)
                 if record['replacement'] is not None:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                     item.setCheckState(Qt.Unchecked if record['reason'] == 'geometry_only' and not record.get('oval_applied') else Qt.Checked)
@@ -701,21 +753,31 @@ class PolygonRefinementDialog(QDialog):
                 self.list.addItem(item)
         finally:
             self.list.blockSignals(False)
+        if any(r.get('deletable') for r in self.rows):
+            self.delete_outside_button.show()
+        if any(r.get('delete') for r in self.rows):
+            self.stage_deletions()
         if self.rows:
             self.list.setCurrentRow(0)
         self.update_apply()
 
     def _update_summary(self):
-        counts = Counter(record['status'] for record in self.rows)
+        counts = Counter(record['status'] for record in self.rows if record['index'] not in self.pending_deletions)
         rounded = sum(row['reason'] == 'geometry_only' for row in self.rows)
         oval_applied = any(row.get('oval_applied') for row in self.rows)
         operation = 'Округлено' if oval_applied else 'Сглажено'
         empty = sum(len(r.get("empty_nodes", [])) for r in self.rows)
+        outside = sum(bool(r.get('outside')) for r in self.rows)
+        conflicts = sum(bool(r.get('conflict')) for r in self.rows)
+        unstructured = any(r.get('unassigned') and not r.get('outside') for r in self.rows)
         manual = len(self.manual_replacements)
         added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
         self.summary.setText(f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
-                             + (f" · Пустых позиций: {empty}" if empty else "")
+                             + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
+                                if self.method.currentData() in ('balls','leads') else "")
+                             + ("\nСтруктура не определена. Удаление отключено." if unstructured else "")
+                             + (f" · К удалению предложено: {len(self.pending_deletions)}" if self.pending_deletions else "")
                              + (f" · Новых: {added}" if added else "")
                              + (f" · Разрешено вручную: {manual}" if manual else "")
                              + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
@@ -737,6 +799,10 @@ class PolygonRefinementDialog(QDialog):
 
     def _row_text(self, record, status):
         index = record['index']
+        if record.get('outside'):
+            status += ' · конфликт узла' if record.get('conflict') else ' · вне структуры'
+        elif record.get('unassigned'):
+            status += ' · нет ряда'
         if record.get('addition'):
             return f"Новый #{index+1} · класс {record['class_id']} — {status}"
         kind = {'detect': 'BBox', 'obb': 'OBB', 'segment': 'Segment'}[self.annotations[index][0]]
@@ -805,12 +871,15 @@ class PolygonRefinementDialog(QDialog):
             detail += ' · ' + record['layout_detail']
         if record.get('template'):
             detail += ' · По шаблону'
+        if record['index'] in self.pending_deletions:
+            detail += ' · Снимите отметку, чтобы сохранить исходную метку'
         self.detail.setText(detail)
         self.update_force()
 
     def update_force(self):
         ready = self.job is None and self.scope.currentData() != 'dataset' and self.image is not None
-        self.force_all_button.setEnabled(ready and bool(self.pending_reviews))
+        self.force_all_button.setEnabled(ready and any(not self.rows[i].get('unassigned') for i in self.pending_reviews))
+        self.delete_outside_button.setEnabled(ready and any(r.get('deletable') for r in self.rows))
         self.force_button.setEnabled(ready and self.list.currentRow() in self.pending_reviews
                                      and self.preview.pixmap() is not None and not self.preview.pixmap().isNull())
 
@@ -820,7 +889,30 @@ class PolygonRefinementDialog(QDialog):
 
     def force_all(self):
         if self.force_all_button.isEnabled():
-            self._allow_reviews(list(self.pending_reviews))
+            self._allow_reviews([i for i in self.pending_reviews if not self.rows[i].get('unassigned')])
+
+    def stage_deletions(self):
+        # Keep the original indices until all additions and replacements have been applied.
+        self.list.blockSignals(True)
+        try:
+            for i, record in enumerate(self.rows):
+                item = self.list.item(i)
+                if record.get('outside') and record.get('addition') and item.checkState() == Qt.Checked:
+                    item.setCheckState(Qt.Unchecked)
+                if not record.get('deletable'):
+                    continue
+                index = record['index']
+                self.pending_deletions.add(index)
+                self.pending_reviews.pop(i, None)
+                self.manual_replacements.pop(index, None)
+                item.setText(self._row_text(record, 'К удалению'))
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked)
+        finally:
+            self.list.blockSignals(False)
+        self._update_summary()
+        self.show_preview(self.list.currentRow())
+        self.update_apply()
 
     def _allow_reviews(self, rows):
         # Batch the item changes so the selection count is recomputed only once.
@@ -840,17 +932,18 @@ class PolygonRefinementDialog(QDialog):
         self.update_apply()
 
     def update_apply(self, *_):
-        selected = sum(
-            (row['replacement'] is not None or row['index'] in self.manual_replacements)
-            and self.list.item(i).checkState() == Qt.Checked
-            for i,row in enumerate(self.rows) if i < self.list.count())
+        checked = [row['index'] for i, row in enumerate(self.rows)
+                   if i < self.list.count() and self.list.item(i).checkState() == Qt.Checked]
+        selected = len(checked)
+        deleting = len(self.pending_deletions.intersection(checked))
         total = sum(bool(self.list.item(i).flags() & Qt.ItemIsUserCheckable) for i in range(self.list.count()))
         self.select_all.setEnabled(total > 0)
         state = Qt.Unchecked
         if selected:
             state = Qt.Checked if selected == total else Qt.PartiallyChecked
         self.select_all.setCheckState(state)
-        self.apply_button.setText(f'Принять отмеченные ({selected})')
+        self.apply_button.setText(f'Принять отмеченные ({selected})' +
+                                  (f' · удалить {deleting}' if deleting else ''))
         self.apply_button.setEnabled(self.job is None and self.scope.currentData() != 'dataset' and selected > 0)
         self.update_force()
 
@@ -863,6 +956,9 @@ class PolygonRefinementDialog(QDialog):
             if self.list.item(i).checkState() != Qt.Checked:
                 continue
             index = row['index']
+            if index in self.pending_deletions:
+                self.deletion_indices.add(index)
+                continue
             replacement = row['replacement']
             if replacement is None and index in self.manual_replacements:
                 replacement = self.manual_replacements[index]
@@ -871,13 +967,16 @@ class PolygonRefinementDialog(QDialog):
                 self.replacements[index] = replacement
                 if row.get("addition"):
                     self.addition_indices.add(index)
-        if self.replacements:
+        if self.replacements or self.deletion_indices:
             self.accept()
 
     def done(self, result):
         if self.preferences is not None:
             for key, control in self.dropdowns.items():
-                self.preferences.setValue(key, control.currentData())
+                value = control.currentData()
+                if key == 'outside' and value == 'delete':
+                    value = 'review'  # destructive actions require a fresh opt-in
+                self.preferences.setValue(key, value)
             for key, control in self.numbers.items():
                 self.preferences.setValue(key, control.value())
             for key,control in self.checks.items():

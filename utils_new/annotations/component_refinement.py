@@ -105,6 +105,8 @@ class Site:
     label: str = ''
     pitch: float = 0.0
     gap: bool = False
+    distance: float | None = None
+    conflict: bool = False
 
 
 def _scan(image, lead, config, checkpoint):
@@ -161,7 +163,9 @@ def _orientation(sites, lead):
     if lead:
         angles = np.array([s.angle for s in sites])
     else:
-        pts = np.array([s.center for s in sites])
+        pts = np.unique([s.center for s in sites], axis=0)
+        if len(pts) < 2:
+            return 0.0
         _, ids = cKDTree(pts).query(pts, k=2)
         delta = pts[ids[:, 1]] - pts
         angles = np.arctan2(delta[:, 1], delta[:, 0])
@@ -261,8 +265,6 @@ def _layout(sites, lead, config, checkpoint):
                 else:
                     site.expected += np.dot(target - site.expected, axes[0]) * axes[0]
                 site.label += f'{label}, шаг {pitch:.1f} px · '
-            if not config['missing']:
-                continue
             keys = sorted(slots)
             for a, b in zip(keys, keys[1:]):
                 if b - a > config['max_gap'] + 1:
@@ -285,6 +287,46 @@ def _layout(sites, lead, config, checkpoint):
     return gaps
 
 
+def _classify_sites(sites, gaps, config):
+    """Resolve competing assignments across axes before considering any gap fills."""
+    fitted = [s for s in sites if s.expected is not None]
+    if not fitted:
+        return
+    # Two close labels can win different axes at the same intersection.
+    # Prefer original annotations, then the smallest residual and stable input order.
+    fitted.sort(key=lambda s: (s.index < 0, np.linalg.norm(s.center - s.expected)))
+    tree = cKDTree([s.expected for s in fitted])
+    for i, owner in enumerate(fitted):
+        if owner.expected is None:
+            continue
+        for j in tree.query_ball_point(owner.expected, owner.pitch * config['offset']):
+            other = fitted[j]
+            if j <= i or other.expected is None:
+                continue
+            if np.linalg.norm(other.expected - owner.expected) <= other.pitch * config['offset']:
+                other.expected = None
+                other.conflict = True
+
+    nodes = [s for s in fitted if s.expected is not None] + gaps
+    tree = cKDTree([s.expected for s in nodes])
+    for site in sites:
+        if site.expected is not None:
+            continue
+        distance, i = tree.query(site.center)
+        site.distance = float(distance)
+        nearest = nodes[i]
+        if not nearest.gap and distance <= config['offset'] * nearest.pitch:
+            site.conflict = True
+
+
+OUTSIDE_POLICIES = {
+    'review': 'Отправлять на проверку',
+    'keep': 'Сохранить без изменений',
+    'individual': 'Уточнять индивидуально',
+    'delete': 'Удалять из разметки',
+}
+
+
 DEFAULTS = dict(
     discover=True,
     adaptive=True,
@@ -303,7 +345,7 @@ DEFAULTS = dict(
     max_gap=3,
     class_id=-1,
     source='neighbors',
-    isolated=False,
+    outside='review',
     exclude=True,
     tips=True,
     flanks=True,
@@ -320,6 +362,9 @@ def _template(center, dims, angle, lead):
 def refine_array(image, rows, indices, config, lead, options, alternate, checkpoint, progress, next_index):
     """Generate review records for original labels and new, independently measured sites."""
     cfg = {**DEFAULTS, **config}
+    policy = cfg['outside']
+    if policy not in OUTSIDE_POLICIES:
+        raise ValueError('Неизвестное действие для объектов вне структуры')
     h, w = image.shape[:2]
     if cfg['minimum'] > cfg['maximum']:
         raise ValueError('Минимальный размер больше максимального')
@@ -358,7 +403,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             )
     classes = {rows[s.index][0] for s in sites}
     new_class = cfg['class_id'] if cfg['class_id'] >= 0 else next(iter(classes), 0)
-    if cfg['class_id'] < 0 and len(classes) > 1 and (cfg['discover'] or cfg['missing']):
+    if cfg['class_id'] < 0 and len(classes) > 1 and (cfg['discover'] or cfg['missing'] or policy == 'delete'):
         raise ValueError('Несколько классов объектов. Укажите ID класса для поиска.')
     checkpoint()
     seeds = []
@@ -395,7 +440,9 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     if len(sites) > 5000:
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
     gaps = _layout(sites, lead, cfg, checkpoint)
-    merge(gaps)
+    _classify_sites(sites, gaps, cfg)
+    if cfg['missing']:
+        merge(gaps)
     if len(sites) > 8000:
         raise ValueError('Слишком много узлов. Проверьте шаг и размер объектов.')
     if not sites:
@@ -411,10 +458,47 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         progress(order + 1, len(sites))
         new = site.index < 0
         fitted = site.expected is not None
-        if new and not fitted and not cfg['isolated']:
-            continue
         center, dims, angle = site.center, site.dims, site.angle
         cid, original = (new_class, None) if new else rows[site.index]
+        detail = site.label
+        flags = {}
+        if not fitted:
+            outside = site.distance is not None
+            reason = 'isolated_site' if outside else 'no_layout'
+            detail = ''
+            if outside:
+                detail = f'До ближайшего узла {site.distance:.1f} px'
+                if site.conflict:
+                    detail += ' · На этот узел претендуют несколько объектов'
+            # No reliable row means no evidence for deletion. Never remove other classes.
+            flags = dict(
+                outside=outside,
+                conflict=site.conflict,
+                distance=site.distance,
+                unassigned=True,
+                deletable=outside and not new and len(classes) == 1,
+            )
+            if policy in ('keep', 'delete'):
+                if not new:
+                    pad = max(4, dims[0] * options['margin'])
+                    lo = np.maximum(0, np.floor(original.min(axis=0) - pad)).astype(int)
+                    hi = np.minimum([w, h], np.ceil(original.max(axis=0) + pad)).astype(int)
+                    results.append(
+                        dict(
+                            flags,
+                            index=site.index,
+                            original=original,
+                            candidate=None,
+                            replacement=None,
+                            bounds=(*lo, *hi),
+                            layout_detail=detail,
+                            status='unchanged',
+                            reason=reason,
+                            expected=None,
+                            delete=policy == 'delete' and flags['deletable'],
+                        )
+                    )
+                continue
         prior = original
         if fitted and cfg['source'] != 'image':
             # Limit the influence of a loose detection without snapping a misplaced pin to the rail.
@@ -454,7 +538,6 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             if site.gap:
                 empty_nodes.append(site.expected)
             continue
-        detail = site.label
         if fitted:
             detail += f'угол ряда {np.rad2deg(site.direction)-90:.1f}° · '
         if candidate is not None:
@@ -477,9 +560,6 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                 if violation and cfg['source'] != 'image' and contour is not None:
                     contour = None
                     info.update(status='review', reason='layout_outlier')
-            elif new:
-                contour = None
-                info.update(status='review', reason='isolated_site')
             shape = Polygon(candidate)
             if original is not None:
                 old = Polygon(original)
@@ -504,13 +584,21 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                     continue
                 contour = None
                 info.update(status='review', reason='joint_overlap')
-            accepted[order] = shape
+            if fitted or (policy == 'individual' and not site.conflict):
+                accepted[order] = shape
+        if not fitted and (policy == 'review' or site.conflict):
+            contour = None
+            if candidate is not None:
+                info.update(status='review', reason=reason)
+            else:
+                detail = ('Вне структуры' if flags['outside'] else 'Структура не определена') + ' · ' + detail
         index = next_index if new else site.index
         next_index += int(new)
         replacement = None if contour is None else ('segment', cid, (contour / [w, h]).ravel().tolist())
         results.append(
             dict(
                 info,
+                **flags,
                 index=index,
                 original=original,
                 candidate=candidate,
@@ -539,10 +627,12 @@ def overview(image, records):
         if value is not None
         else np.zeros((*small.shape[:2], 3), np.uint8)
     )
-    for row in records:
+    for row in sorted(records, key=lambda r: bool(r.get('outside'))):
         tint = (50, 210, 50) if row['replacement'] is not None else (220, 50, 240)
         for p, color in ((row['original'], (0, 140, 255)), (row['candidate'], tint)):
             if p is not None:
+                if row.get('outside'):
+                    color = (0, 0, 255)
                 cv2.polylines(canvas, [np.rint(np.asarray(p) * scale).astype(np.int32)], True, color, 1)
         for pos in row.get('empty_nodes', []):
             cv2.drawMarker(
