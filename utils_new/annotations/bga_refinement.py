@@ -725,6 +725,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     rows = {}
     retraced_sources = {}
     invalid_geometry = {}
+    lead_footprints = {}
     for index, ann in enumerate(annotations):
         if is_geometry_row(ann):
             p = None
@@ -738,6 +739,12 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
                 if not Polygon(p).is_valid:
                     cleaned = _remove_retraced_edges(p)
                     if len(cleaned) < 3 or not Polygon(cleaned).is_valid:
+                        if layout is not None and lead and ann[0] == 'segment':
+                            # Only the occupied slot is usable. Never substitute the
+                            # hull for the annotation or send it to the edge fitter.
+                            hull = Polygon(p).convex_hull
+                            if hull.geom_type == 'Polygon':
+                                lead_footprints[index] = (canonical.class_id, np.asarray(hull.exterior.coords)[:-1])
                         raise ValueError('Некорректная геометрия полигона')
                     retraced_sources[index] = p
                     p = cleaned
@@ -801,8 +808,11 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     checkpoint()
     if layout is not None:
         from .component_refinement import refine_array
+        review_only = {r['index']: r for r in invalid if r['index'] in lead_footprints}
+        for index in review_only:
+            rows[index] = lead_footprints[index]
         records = refine_array(image, rows, targets, layout, lead, options, alternate_image,
-                               checkpoint, progress, len(annotations))
+                               checkpoint, progress, len(annotations), review_only)
         return _output_geometry(invalid + records, output_kind, size)
     reject_joint_overlaps(proposed)
     checkpoint()

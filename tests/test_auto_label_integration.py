@@ -507,6 +507,7 @@ with TemporaryDirectory() as directory:
                 QTimer.singleShot(15,accept)
                 return
             assert 'Новых ножек: 4' in d.summary.text(),d.summary.text()
+            assert 'Исходных в рядах: 3' in d.summary.text(),d.summary.text()
             assert not d.next_lead_button.isHidden()
             assert d.list.currentRow()==3 and 'Новая ножка' in d.list.currentItem().text()
             assert 'профиль' in d.detail.text()

@@ -339,13 +339,14 @@ class _LayoutOptions(QWidget):
             if key=='class_id':
                 control.setSpecialValueText('Авто (пусто → 0)')
                 control.setToolTip('ID для фильтрации исходных меток и добавления новых. Авто — один класс снимка или 0 без разметки.')
-            if key=='offset':
-                control.setToolTip('Допустимое отклонение от узла в процентах шага.')
             control.valueChanged.connect(changed)
             form.addRow(text+':',control)
             self.controls[key] = control
 
     def configure(self, lead):
+        self.controls['offset'].setToolTip(
+            'Вдоль ряда — процент шага. Смещение центра вдоль размеченной ножки учитывает её длину.'
+            if lead else 'Допустимое отклонение от узла в процентах шага.')
         self.controls['min_count'].setToolTip(
             'При 3 учитываются также две противоположные пары или четыре одиночных вывода '
             'по сторонам корпуса. Для этого укажите количество микросхем больше нуля.'
@@ -927,6 +928,11 @@ class PolygonRefinementDialog(QDialog):
             skipped = sum(r.get('reason') in ('no_package','outside_package','excluded_site') for r in self.rows)
             name = 'Микросхем' if leads else 'БГА'
             prefix += f'{name} в обработке: {packages} из {limit} · Исходных меток: {original_count} · Сохранено вне поиска: {skipped}\n'
+        if leads:
+            sides = Counter(r['lead_side'] for r in self.rows if r.get('lead_side') and not r.get('addition'))
+            if sides:
+                prefix += f"Исходных в рядах: {sum(sides.values())} · " + ' · '.join(
+                    f"{side}: {sides[side]}" for side in ('Верх', 'Низ', 'Слева', 'Справа') if sides[side]) + '\n'
         self.summary.setText(prefix + f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
                              + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
@@ -1013,6 +1019,8 @@ class PolygonRefinementDialog(QDialog):
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
         if record.get('geometry_error'):
             detail += ' · ' + record['geometry_error']
+            if record.get('lead_side'):
+                detail += ' · Учтена только позиция в ряду. Исправьте полигон вручную.'
         if record.get('oval_applied'):
             detail += f" · Степень {record.get('oval_strength', 1):.2f}"
         if record.get('retraced_edges_removed'):

@@ -1090,6 +1090,61 @@ class ArrayRefinementTests(unittest.TestCase):
                     labels.append(('obb',3,(points/420).ravel().tolist()))
         return cv2.warpAffine(image,matrix,(420,420),borderValue=210), labels
 
+    def test_variable_lead_lengths_keep_four_complete_rows(self):
+        from collections import Counter
+        from utils_new.annotations.bga_refinement import refine_annotations
+        # Same pitch, different visible lengths. Partial occlusion moves the
+        # centres along a lead by more than 28% of the pitch.
+        for angle in (0, 13):
+            image = np.full((720,720),205,np.uint8)
+            matrix = cv2.getRotationMatrix2D((360,360),angle,1)
+            labels = []
+            for axis in (0,1):
+                for sign in (-1,1):
+                    for i in range(32):
+                        length = 44 if i>=18 else 66
+                        center = [143+14*i,360+sign*(292-length/2)]
+                        dims = [10,length]
+                        if axis:
+                            center.reverse()
+                            dims.reverse()
+                        corners = cv2.boxPoints((tuple(center),tuple(dims),0))
+                        corners = corners @ matrix[:,:2].T + matrix[:,2]
+                        cv2.fillConvexPoly(image,np.rint(corners).astype(np.int32),40)
+                        labels.append(('obb',0,(corners/720).ravel().tolist()))
+            for discover in (False,True):
+                with self.subTest(angle=angle,discover=discover):
+                    rows = refine_annotations(image,labels,range(128),lead=True,
+                                              layout=dict(discover=discover,outside='keep'))
+                    self.assertEqual(len(rows),128)
+                    self.assertEqual(Counter(r.get('lead_side') for r in rows),
+                                     {'Верх':32,'Низ':32,'Слева':32,'Справа':32})
+                    self.assertTrue(all(r.get('expected') is not None for r in rows))
+                    self.assertFalse(any(r.get('empty_nodes') for r in rows))
+
+    def test_invalid_lead_reserves_slot_without_replacement_or_deletion(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, labels = self.lead_package(4,4)
+        # Two rings connected by a retraced edge, as in a merged mask.
+        x, y = np.mean(np.array(labels[1][2]).reshape(-1,2)*420, axis=0)
+        points = np.array([[-6,-20],[6,-20],[6,12],[-6,12],[-6,-20],
+                           [-6,-23],[6,-23],[6,-22],[-6,-22],[-6,-23]],float) + [x,y]
+        labels[1] = ('segment',3,(points/420).ravel().tolist())
+        params = dict(lead=True,layout=dict(outside='delete'))
+        rows = refine_annotations(image,labels,range(len(labels)),**params)
+        self.assertEqual(len(rows),16)
+        self.assertEqual(rows[1]['reason'],'invalid_source_polygon')
+        self.assertEqual(rows[1]['lead_side'],'Верх')
+        self.assertIsNone(rows[1]['candidate'])
+        self.assertIsNone(rows[1]['replacement'])
+        result = refine_dataset_frame(image,labels,dict(params,allow_all_reviews=True),Event())
+        self.assertEqual(result.annotations[1],labels[1])
+        self.assertEqual(result.refinement_counts['invalid'],1)
+        self.assertEqual(result.refinement_counts['deleted'],0)
+        self.assertEqual(result.refinement_counts['added'],0)
+
     def test_four_sides_independent_pitches_and_short_sides(self):
         from utils_new.annotations.bga_refinement import refine_annotations
         for nx,ny,angle in [(4,4,0),(4,4,17),(5,2,0)]:

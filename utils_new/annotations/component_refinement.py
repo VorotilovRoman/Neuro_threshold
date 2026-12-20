@@ -110,6 +110,7 @@ class Site:
     near_end: bool = False
     package: int = 0
     discovery: str = 'scan'
+    side: str = ''
 
 
 def _split_lead_banks(mask, scale, config, checkpoint):
@@ -424,6 +425,32 @@ def _match_run_ends(sites, ends, config):
         site.label = f'{label}, край участка, шаг {pitch:.1f} px · '
 
 
+def _lead_bands(depth, group, width):
+    """A cropped end moves the centre along a lead without changing its slot."""
+    anchors = np.array([i for i, s in enumerate(group) if s.index >= 0])
+    if len(anchors) < 3:
+        return _bands(depth, 0.75 * width)
+    # Establish the bands from annotations first. A noisy scan on either
+    # edge must not split an existing row into two narrower bands.
+    span = max(0.75 * width, 0.4 * np.median([group[i].dims[0] for i in anchors]))
+    bands = [anchors[b].tolist() for b in _bands(depth[anchors], span)]
+    candidates = np.array([i for i, s in enumerate(group) if s.index < 0], dtype=int)
+    if not len(candidates):
+        return bands
+    centers = np.array([np.median(depth[b]) for b in bands])
+    distances, nearest = cKDTree(centers[:, None]).query(depth[candidates, None])
+    matches = distances <= 0.75 * width
+    for i, j in zip(candidates[matches], nearest[matches]):
+        bands[j].append(i)
+    rest = candidates[~matches]
+    return bands + [rest[b].tolist() for b in _bands(depth[rest], 0.75 * width)]
+
+
+def _lead_position_error(along, depth, pitch, length):
+    """Compare slot spacing to pitch and axial displacement to visible pin length."""
+    return max(abs(along) / pitch, abs(depth) / max(pitch, length))
+
+
 def _layout(sites, lead, config, checkpoint, lead_region=None):
     """Robust row/column assignment in package coordinates; never move measured centers."""
     if len(sites) < 2:
@@ -452,7 +479,11 @@ def _layout(sites, lead, config, checkpoint, lead_region=None):
         axes = basis[[axis, 1 - axis]]
         local = (np.array([s.center for s in group]) - origin) @ axes.T
         if lead_region is None:
-            bands = _bands(local[:, 1], width * (0.36 if multi else 0.65))
+            bands = (
+                _lead_bands(local[:, 1], group, width)
+                if lead
+                else _bands(local[:, 1], width * (0.36 if multi else 0.65))
+            )
             bands = [sorted(b, key=lambda i: local[i, 0]) for b in bands]
         fixed = config['pitch_x' if axis == 0 else 'pitch_y']
         runs = []
@@ -463,10 +494,16 @@ def _layout(sites, lead, config, checkpoint, lead_region=None):
             for side in lead_region.rails:
                 if side.axis != axis:
                     continue
-                ids = [i for i, site in enumerate(group) if lead_region.rail_for(site.center) is side]
+                ids = [
+                    i
+                    for i, site in enumerate(group)
+                    if lead_region.rail_for(site.center, site.index >= 0) is side
+                ]
                 if not ids:
                     continue
-                phase = np.exp(2j * np.pi * local[ids, 0] / side.pitch).mean()
+                anchors = [i for i in ids if group[i].index >= 0]
+                refs = anchors if len(anchors) >= 3 else ids
+                phase = np.exp(2j * np.pi * local[refs, 0] / side.pitch).mean()
                 base = np.angle(phase) * side.pitch / (2 * np.pi)
                 runs.append((ids, side.pitch, base, min(required, side.support)))
         elif multi:
@@ -486,24 +523,34 @@ def _layout(sites, lead, config, checkpoint, lead_region=None):
                     runs.append((ids, pitch, base, required))
         for number, (ids, pitch, base, minimum) in enumerate(runs, 1):
             checkpoint()
-            rail = np.median(local[ids, 1])
+            refs = [i for i in ids if group[i].index >= 0] if lead else []
+            if len(refs) < 3:
+                refs = ids
+            rail = np.median(local[refs, 1])
+            if lead:
+                length = np.median([group[i].dims[0] for i in refs])
             slots = {}
             for i in ids:
                 k = int(round((local[i, 0] - base) / pitch))
-                err = np.linalg.norm(local[i] - [base + k * pitch, rail])
+                delta = local[i] - [base + k * pitch, rail]
+                if lead and group[i].index >= 0:
+                    err = _lead_position_error(*delta, pitch, length)
+                else:
+                    err = np.linalg.norm(delta) / pitch
                 rank = (lead and group[i].index < 0, err)
-                if err <= config['offset'] * pitch and (k not in slots or rank < slots[k][0]):
+                if err <= config['offset'] and (k not in slots or rank < slots[k][0]):
                     slots[k] = rank, i
             if len(slots) < minimum:
                 continue
             dims = np.median([group[i].dims for _, i in slots.values()], axis=0)
             label = ('Ряд' if axis == 0 else 'Столбец') + f' {number}'
             if lead:
-                label = (('Верх', 'Низ') if axis == 0 else ('Слева', 'Справа'))[
-                    int(rail > 0)
-                ] + f' · ряд {number}'
+                side_name = (('Верх', 'Низ') if axis == 0 else ('Слева', 'Справа'))[int(rail > 0)]
+                label = f'{side_name} · ряд {number}'
             for k in sorted(slots):
                 site = group[slots[k][1]]
+                if lead:
+                    site.side = side_name
                 target = origin + np.array([base + k * pitch, rail]) @ axes
                 if site.expected is None:
                     site.expected = target
@@ -589,11 +636,14 @@ class _LeadRegion:
     rails: list
     outline: np.ndarray
 
-    def rail_for(self, center):
+    def rail_for(self, center, annotated=False):
         # The interior of the chip is not a search area for leads.
         xy = center @ self.axes.T
         for r in self.rails:
-            if abs(xy[1 - r.axis] - r.rail) <= 0.75 * r.dims[1] and r.lo <= xy[r.axis] <= r.hi:
+            tolerance = 0.75 * r.dims[1]
+            if annotated:
+                tolerance = max(tolerance, 0.25 * r.dims[0])
+            if abs(xy[1 - r.axis] - r.rail) <= tolerance and r.lo <= xy[r.axis] <= r.hi:
                 return r
         return None
 
@@ -615,7 +665,7 @@ def _lead_rails(sites, theta, config, checkpoint):
         xy = np.array([s.center for s in group]) @ axes[[axis, 1 - axis]].T
         fixed = config['pitch_x' if axis == 0 else 'pitch_y']
         width = np.median([s.dims[1] for s in group])
-        for band in _bands(xy[:, 1], 0.75 * width):
+        for band in _lead_bands(xy[:, 1], group, width):
             checkpoint()
             if len(band) < required:
                 continue
@@ -634,24 +684,33 @@ def _lead_rails(sites, theta, config, checkpoint):
             for run in np.split(ids, cuts):
                 if len(run) < required:
                     continue
+                anchors = [i for i in run if group[i].index >= 0]
+                refs = anchors if len(anchors) >= 3 else run
                 step = fixed or _pitch(np.diff(xy[run, 0]), span * 0.65)
+                if not fixed and len(anchors) >= 4:
+                    measured = _pitch(np.diff(xy[anchors, 0]), span * 0.65)
+                    # Sparse manual labels may skip every other lead.
+                    if measured and (not step or 0.8 * step <= measured <= 1.2 * step):
+                        step = measured
                 if not step:
                     continue
-                phase = np.angle(np.exp(2j * np.pi * xy[run, 0] / step).mean()) * step / (2 * np.pi)
+                phase = np.angle(np.exp(2j * np.pi * xy[refs, 0] / step).mean()) * step / (2 * np.pi)
                 slots = (xy[run, 0] - phase) / step
                 valid = run[np.abs(slots - np.rint(slots)) <= config['offset']]
                 if len(np.unique(np.rint((xy[valid, 0] - phase) / step))) < required:
                     continue
-                dims = np.median([group[i].dims for i in valid], axis=0)
+                anchors = [i for i in valid if group[i].index >= 0]
+                refs = anchors if len(anchors) >= 3 else valid
+                dims = np.median([group[i].dims for i in refs], axis=0)
                 rails.append(
                     _LeadRail(
                         axis,
-                        np.median(xy[valid, 1]),
+                        np.median(xy[refs, 1]),
                         xy[valid[0], 0],
                         xy[valid[-1], 0],
                         step,
                         dims,
-                        sum(group[i].index >= 0 for i in valid),
+                        len(anchors),
                         len(valid),
                     )
                 )
@@ -702,7 +761,8 @@ def _lead_regions(sites, config, checkpoint):
             peak = np.deg2rad(edges[(hist + np.roll(hist, 1) + np.roll(hist, -1)).argmax()] + 1.5)
             near = np.abs(np.angle(np.exp(4j * (angles - peak)))) <= np.deg2rad(4 * max(5, config['tilt']))
             aligned = [s for s, ok in zip(remaining, near) if ok]
-            theta = _orientation(aligned, True)
+            anchors = [s for s in aligned if s.index >= 0]
+            theta = _orientation(anchors if len(anchors) >= 3 else aligned, True)
         else:
             aligned = remaining
             theta = np.deg2rad(config['angle'])
@@ -971,8 +1031,11 @@ def _template(center, dims, angle, lead):
     return cv2.boxPoints((tuple(center), tuple(dims), float(np.rad2deg(angle)))).astype(float)
 
 
-def refine_array(image, rows, indices, config, lead, options, alternate, checkpoint, progress, next_index):
+def refine_array(
+    image, rows, indices, config, lead, options, alternate, checkpoint, progress, next_index, review_only=None
+):
     """Generate review records for original labels and new, independently measured sites."""
+    review_only = review_only or {}
     cfg = {**DEFAULTS, **config}
     policy = cfg['outside']
     if policy not in OUTSIDE_POLICIES:
@@ -1008,7 +1071,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             and (aspect >= 1.35 if lead else aspect <= 1.8)
         ):
             sites.append(site)
-        else:
+        elif index not in review_only:
             results.append(
                 dict(
                     index=index,
@@ -1083,7 +1146,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                 checkpoint()
             for number, region in enumerate(regions, 1):
                 if lead:
-                    side = region.rail_for(site.center)
+                    side = region.rail_for(site.center, site.index >= 0)
                     if side is None:
                         continue
                     typical = side.dims
@@ -1098,7 +1161,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                 site.package = number
                 groups[number - 1].append(site)
                 break
-            if not site.package and site.index >= 0:
+            if not site.package and site.index >= 0 and site.index not in review_only:
                 results.append(
                     dict(
                         index=site.index,
@@ -1141,10 +1204,21 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         progress(order + 1, len(sites))
         new = site.index < 0
         fitted = site.expected is not None
+        if site.index in review_only:
+            if fitted:
+                review_only[site.index].update(
+                    expected=site.expected,
+                    package=site.package,
+                    lead_side=site.side,
+                    layout_detail=site.label.rstrip(' ·'),
+                )
+            continue
         center, dims, angle = site.center, site.dims, site.angle
         cid, original = (new_class, None) if new else rows[site.index]
         detail = site.label
         flags = dict(package=site.package)
+        if lead and fitted:
+            flags['lead_side'] = site.side
         if lead and new:
             flags['discovery'] = 'gap' if site.gap else site.discovery
         if new and lead and count and fitted and not regions[site.package - 1].contains(site.expected):
@@ -1239,8 +1313,13 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             if fitted:
                 delta = actual - site.expected
                 detail += f'ΔX {delta[0]:+.1f}, ΔY {delta[1]:+.1f} px'
+                if lead and not new:
+                    depth, along = _axes(site.direction) @ delta
+                    error = _lead_position_error(along, depth, site.pitch, site.typical[0])
+                else:
+                    error = np.linalg.norm(delta) / site.pitch
                 violation = (
-                    np.linalg.norm(delta) > cfg['offset'] * site.pitch
+                    error > cfg['offset']
                     or np.any(np.abs(measured_dims / site.typical - 1) > [cfg['length'], cfg['width']])
                     or (lead and _angle_difference(measured_angle, site.direction) > np.deg2rad(cfg['tilt']))
                 )
