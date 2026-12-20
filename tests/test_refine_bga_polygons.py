@@ -863,6 +863,62 @@ class ArrayRefinementTests(unittest.TestCase):
         self.assertEqual(result.refinement_counts['added'],25)
         self.assertTrue(all(row[:2] == ('segment',0) for row in result.annotations))
 
+    @staticmethod
+    def shared_pad(angle=0, light=False, absent=()):
+        image = np.full((190,340),32000,np.uint16)
+        tone = 47000 if light else 17000
+        cv2.rectangle(image,(25,35),(305,59),tone,-1)
+        labels = []
+        transform = cv2.getRotationMatrix2D((170,95),angle,1)
+        for i in range(7):
+            x = 60+34*i
+            if i not in absent:
+                cv2.rectangle(image,(x-8,55),(x+8,119),tone,-1)
+            if i in (1,3,5):
+                box = cv2.boxPoints(((x+.5,89.5),(19,64),0)).astype(float)
+                box = box @ transform[:,:2].T + transform[:,2]
+                labels.append(('obb',3,(box/[340,190]).ravel().tolist()))
+        image = cv2.GaussianBlur(image,(5,5),1.2)
+        return cv2.warpAffine(image,transform,(340,190),borderValue=32000), labels
+
+    def test_shared_pad_recovers_interior_and_end_leads(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        for angle, light in [(0,False),(17,True)]:
+            with self.subTest(angle=angle):
+                image, labels = self.shared_pad(angle,light)
+                params = dict(lead=True,layout=dict(missing=False))
+                _, records = run_refinement(image,labels,range(3),params,Event())
+                new = [r for r in records if r.get('addition')]
+                self.assertEqual(len(new),4)
+                self.assertTrue(all(r['discovery']=='profile' for r in new))
+                self.assertTrue(all(r['replacement'][:2]==('segment',3) for r in new))
+                inverse = cv2.getRotationMatrix2D((170,95),-angle,1)
+                centers = [cv2.minAreaRect(np.float32(r['candidate']))[0] for r in new]
+                xs = sorted((inverse @ [*center,1])[0] for center in centers)
+                np.testing.assert_allclose(xs,[60,128,196,264],atol=1.5)
+                batch = refine_dataset_frame(image,labels,params,Event())
+                self.assertEqual(batch.refinement_counts['added'],4)
+                self.assertEqual(batch.annotations,[r['replacement'] for r in records])
+                repeat = refine_dataset_frame(image,batch.annotations,params,Event())
+                self.assertEqual(len(repeat.annotations),7)
+                self.assertEqual(repeat.refinement_counts['added'],0)
+                params['layout']['discover'] = False
+                self.assertEqual(len(refine_dataset_frame(image,labels,params,Event()).annotations),3)
+
+    def test_shared_pad_without_labels_and_blank_slot(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        image, labels = self.shared_pad(absent=(4,))
+        for original in ([],labels):
+            result = refine_dataset_frame(image,original,dict(lead=True,layout=dict(class_id=3)),Event())
+            self.assertEqual(len(result.annotations),6)
+            self.assertEqual(result.refinement_counts['added'],6-len(original))
+            xs = sorted(np.mean(row[2][::2])*340 for row in result.annotations)
+            np.testing.assert_allclose(xs,[60,94,128,162,230,264],atol=1.5)
+        blank = refine_dataset_frame(image*0,labels,dict(lead=True,layout={}),Event())
+        self.assertEqual(blank.annotations,labels)
+
     def test_four_rows_do_not_include_central_pad(self):
         from utils_new.annotations.bga_refinement import refine_annotations
         image = np.full((340,340),210,np.uint8)

@@ -109,6 +109,73 @@ class Site:
     conflict: bool = False
     near_end: bool = False
     package: int = 0
+    discovery: str = 'scan'
+
+
+def _split_lead_banks(mask, scale, config, checkpoint):
+    """Separate narrow protrusions from a common pad, keeping only regular rows."""
+    result = []
+    # Only exterior foreground components. Splitting the background would
+    # mistake the spaces between pins for a second row of opposite polarity.
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    for parent in sorted(contours, key=cv2.contourArea, reverse=True)[:128]:
+        checkpoint()
+        x, y, w, h = cv2.boundingRect(parent)
+        borders = sum((x == 0, y == 0, x + w == mask.shape[1], y + h == mask.shape[0]))
+        if min(w, h) < 12 or w * h > 0.88 * mask.size:
+            continue
+        hull_area = cv2.contourArea(cv2.convexHull(parent))
+        if hull_area < 72 or cv2.contourArea(parent) > 0.94 * hull_area:
+            continue
+        crop = np.zeros((h, w), np.uint8)
+        cv2.drawContours(crop, [parent], -1, 255, cv2.FILLED, offset=(-x, -y))
+        if borders >= 2:
+            border_pixels = np.count_nonzero(crop[[0, -1], :]) + np.count_nonzero(crop[:, [0, -1]])
+            if border_pixels > 0.4 * (w + h):
+                continue
+        best = []
+        for factor in (0.12, 0.18, 0.25, 0.36, 0.5):
+            checkpoint()
+            size = max(5, int(min(w, h) * factor) | 1)
+            if size < config['minimum'] * scale * 0.7:
+                continue
+            opened = cv2.morphologyEx(
+                crop,
+                cv2.MORPH_OPEN,
+                np.ones((size, size), np.uint8),
+                borderType=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+            if not cv2.countNonZero(opened):
+                break
+            parts = cv2.findContours(cv2.subtract(crop, opened), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+                0
+            ]
+            trial = []
+            for part_index, part in enumerate(parts):
+                if part_index % 256 == 0:
+                    checkpoint()
+                area = cv2.contourArea(part)
+                if area < 12:
+                    continue
+                center, dims, angle = _box(part.reshape(-1, 2))
+                dims += 1
+                if (
+                    1.35 <= dims[0] / dims[1] <= 18
+                    and area >= 0.48 * np.prod(dims)
+                    and config['minimum'] <= dims[1] / scale <= config['maximum']
+                ):
+                    trial.append(Site((center + [x + 0.5, y + 0.5]) / scale, dims / scale, angle))
+            if len(trial) < config['min_count'] or len(trial) > 5000:
+                continue
+            _layout(trial, True, config, checkpoint)
+            fitted = [
+                Site(s.center, s.dims, s.angle, discovery='bank') for s in trial if s.expected is not None
+            ]
+            if len(fitted) > len(best):
+                best = fitted
+        result.extend(best)
+    return result
 
 
 def _scan(image, lead, config, checkpoint):
@@ -127,6 +194,9 @@ def _scan(image, lead, config, checkpoint):
     threshold = cv2.threshold(view, 0, 255, cv2.THRESH_OTSU)[1]
     seeds = []
     masks = [threshold, 255 - threshold]
+    if lead:
+        for mask in masks:
+            seeds.extend(_split_lead_banks(mask, scale, config, checkpoint))
     if config['adaptive']:
         # Uneven exposure across a package can defeat a single global threshold.
         for data in (view, 255 - view):
@@ -200,6 +270,78 @@ def _bands(values, tolerance):
             groups.append([])
         groups[-1].append(i)
     return groups
+
+
+def _lead_row_seeds(image, anchors, config, checkpoint):
+    """Search across labelled leads before estimating pitch, even on a shared pad."""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+
+    if not anchors:
+        return []
+    height, width = image.shape[:2]
+    theta = _orientation(anchors, True) if config['orient'] else np.deg2rad(config['angle'])
+    seeds = []
+    for axis in range(2):
+        across, along = _axes(theta)[[axis, 1 - axis]]
+        direction = theta + (1 - axis) * np.pi / 2
+        group = [s for s in anchors if _angle_difference(s.angle, direction) <= np.deg2rad(config['tilt'])]
+        if not group:
+            continue
+        positions = np.array([s.center for s in group])
+        rails = positions @ along
+        for ids in _bands(rails, np.median([s.dims[1] for s in group]) * 0.75):
+            checkpoint()
+            length, span = np.median([group[i].dims for i in ids], axis=0)
+            rail = np.median(rails[ids])
+            refs = positions[ids] @ across
+            # Sample a strip on the native image; do not rotate or copy the full frame.
+            start, stop = -np.inf, np.inf
+            for a, b, size in zip(across, along, (width, height)):
+                if abs(a) > 1e-8:
+                    limits = (-rail * b / a, (size - rail * b) / a)
+                    start, stop = max(start, min(limits)), min(stop, max(limits))
+            step = max(0.75, span / 20, (stop - start) / 32000)
+            x = np.arange(start, stop, step)
+            if len(x) < 4:
+                continue
+            y = rail + np.linspace(-0.34, 0.34, 19)[:, None] * length
+            col = np.clip(x * across[0] + y * along[0], 0, width - 1).astype(int)
+            row = np.clip(x * across[1] + y * along[1], 0, height - 1).astype(int)
+            profile = np.median(gray(image[row, col]), axis=0)
+            if not np.isfinite(profile).all():
+                continue
+            sigma = max(0.9, 0.06 * span / step)
+            gradient = gaussian_filter1d(profile, sigma, order=1)
+            # Learn polarity from annotated centres, so spaces between pins are not pins.
+            side = 0.65 * span
+            contrast = np.median(
+                np.interp(refs, x, profile)
+                - 0.5 * (np.interp(refs - side, x, profile) + np.interp(refs + side, x, profile))
+            )
+            if abs(contrast) < 1.0e-6:
+                continue
+            gradient *= np.sign(contrast)
+            cutoff = max(0.04 * abs(contrast) / sigma, 3 * np.median(np.abs(np.diff(gradient))))
+            window = max(3, int(0.35 * span / step) | 1)
+            rising = np.flatnonzero((gradient >= cutoff) & (gradient == maximum_filter1d(gradient, window)))
+            falling = np.flatnonzero(
+                (-gradient >= cutoff) & (-gradient == maximum_filter1d(-gradient, window))
+            )
+            for i, left in enumerate(rising):
+                if i % 256 == 0:
+                    checkpoint()
+                j = np.searchsorted(falling, left + 0.55 * span / step)
+                if j == len(falling):
+                    break
+                right = falling[j]
+                measured = (right - left) * step
+                if measured > 1.42 * span or not config['minimum'] <= measured <= config['maximum']:
+                    continue
+                center = rail * along + 0.5 * (x[left] + x[right]) * across
+                if len(seeds) >= 12000:
+                    raise ValueError('Слишком много границ ножек. Уточните диапазон ширины или ID класса.')
+                seeds.append(Site(center, np.array([length, measured]), direction, discovery='profile'))
+    return seeds
 
 
 def _local_runs(ids, local, width, fixed, config):
@@ -597,6 +739,10 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     scan_all = len(regions) < count and cfg['discover']
     seeds = []
     if cfg['discover']:
+        if lead:
+            for source in (image, alternate):
+                if source is not None:
+                    seeds.extend(_lead_row_seeds(source, sites, cfg, checkpoint))
         for source in (image, alternate):
             if source is not None:
                 if count:
@@ -695,6 +841,8 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         cid, original = (new_class, None) if new else rows[site.index]
         detail = site.label
         flags = dict(package=site.package)
+        if lead and new:
+            flags['discovery'] = 'gap' if site.gap else site.discovery
         if not fitted:
             outside = site.distance is not None
             reason = 'isolated_site' if outside else 'no_layout'

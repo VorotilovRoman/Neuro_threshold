@@ -338,7 +338,11 @@ class _LayoutOptions(QWidget):
         self.controls['multi_grid'].setVisible(not lead)
         self.controls['bga_count'].setVisible(not lead)
         self.layout().labelForField(self.controls['bga_count']).setVisible(not lead)
-        self.controls['discover'].setText('Искать новые шарики' if not lead else 'Искать по всему снимку')
+        self.controls['discover'].setText('Искать новые ножки' if lead else 'Искать новые шарики')
+        self.controls['discover'].setToolTip(
+            'По всему снимку, включая выводы на общей площадке и за концами размеченного ряда. '
+            'Проверка внутренних пропусков настраивается отдельно.' if lead else
+            'Поиск новых шариков в выбранных областях БГА.')
         for key in ('tips','flanks','profile','tilt'):
             control = self.controls[key]
             control.setVisible(lead)
@@ -501,6 +505,10 @@ class PolygonRefinementDialog(QDialog):
         left.addWidget(self.delete_outside_button)
         self.select_all = QCheckBox('Отметить все предложения')
         self.select_all.clicked.connect(self._toggle_all)
+        self.next_lead_button = QPushButton('К следующей новой ножке')
+        self.next_lead_button.clicked.connect(self.next_lead)
+        self.next_lead_button.hide()
+        left.addWidget(self.next_lead_button)
         left.addWidget(self.select_all)
         self.list = QListWidget()
         self.list.setMinimumHeight(80)
@@ -599,7 +607,9 @@ class PolygonRefinementDialog(QDialog):
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
             'ball': 'Поиск границы отдельного шарика с подгонкой эллипса.',
-            'leads': 'Все ряды выводов снимка. Новые объекты появятся отдельно в списке.',
+            'leads': ('Поиск новых ножек по снимку и поперёк размеченных рядов.'
+                      if self.layout_options.controls['discover'].isChecked() else
+                      'Поиск по снимку выключен. Для поиска крайних выводов включите «Искать новые ножки».'),
             'balls': ('Локальные участки с общим углом. Для разных шагов поясов оставьте X и Y на «Авто».'
                       if self.layout_options.controls['multi_grid'].isChecked() else
                       'Единая сетка БГА. Пустые узлы не заполняются автоматически.'),
@@ -660,6 +670,7 @@ class PolygonRefinementDialog(QDialog):
 
     def clear_preview(self, *_):
         self.rows = []
+        self.next_lead_button.hide()
         self.overview.hide()
         self.overview_image = None
         self.image = None
@@ -783,9 +794,21 @@ class PolygonRefinementDialog(QDialog):
             self.delete_outside_button.show()
         if any(r.get('delete') for r in self.rows):
             self.stage_deletions()
-        if self.rows:
+        if self.method.currentData() == 'leads' and any(r.get('addition') for r in self.rows):
+            self.next_lead_button.show()
+            self.next_lead()
+        elif self.rows:
             self.list.setCurrentRow(next((i for i, r in enumerate(self.rows) if r.get('package') == 1), 0))
         self.update_apply()
+
+    def next_lead(self):
+        start = self.list.currentRow() + 1
+        for offset in range(len(self.rows)):
+            i = (start + offset) % len(self.rows)
+            if self.rows[i].get('addition'):
+                self.list.setCurrentRow(i)
+                self.list.scrollToItem(self.list.item(i))
+                break
 
     def _update_summary(self):
         counts = Counter(record['status'] for record in self.rows if record['index'] not in self.pending_deletions)
@@ -800,6 +823,11 @@ class PolygonRefinementDialog(QDialog):
         manual = len(self.manual_replacements)
         added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
         prefix = ''
+        if self.method.currentData() == 'leads':
+            new = [r for r in self.rows if r.get('addition')]
+            allowed = sum(r['index'] in self.manual_replacements for r in new)
+            prefix = (f'Новых ножек: {len(new)} · Автоматически: {added} · '
+                      f'Вручную: {allowed} · На проверку: {len(new)-added-allowed}\n')
         limit = int(self.layout_options.controls['bga_count'].value())
         if self.method.currentData() == 'balls' and limit:
             packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
@@ -812,7 +840,7 @@ class PolygonRefinementDialog(QDialog):
                              + (f" · Защищено у краёв: {protected}" if protected else "")
                              + ("\nСтруктура не определена. Удаление отключено." if unstructured else "")
                              + (f" · К удалению предложено: {len(self.pending_deletions)}" if self.pending_deletions else "")
-                             + (f" · Новых: {added}" if added else "")
+                             + (f" · Новых: {added}" if added and self.method.currentData() != "leads" else "")
                              + (f" · Разрешено вручную: {manual}" if manual else "")
                              + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
 
@@ -845,7 +873,8 @@ class PolygonRefinementDialog(QDialog):
         elif record.get('unassigned'):
             status += ' · нет ряда'
         if record.get('addition'):
-            return f"Новый #{index+1} · класс {record['class_id']} — {status}"
+            kind = 'Новая ножка' if record.get('discovery') else 'Новый'
+            return f"{kind} #{index+1} · класс {record['class_id']} — {status}"
         kind = {'detect': 'BBox', 'obb': 'OBB', 'segment': 'Segment'}[self.annotations[index][0]]
         return f"#{index+1} · {kind} — {status}"
 
@@ -908,6 +937,10 @@ class PolygonRefinementDialog(QDialog):
                 detail += f" · IoU двух контуров: {record['input_agreement']:.3f}"
         elif self.method.currentData() != 'smooth_only' and self.histogram_mode.currentData() != 'raw' and self.histogram_options:
             detail += ' · Обработка гистограммы'
+        if record.get('discovery'):
+            source = {'profile': 'поперечный профиль ряда', 'bank': 'общая площадка',
+                      'gap': 'пропуск в ряду', 'scan': 'поиск по снимку'}[record['discovery']]
+            detail += ' · Новая ножка, ' + source
         if record.get('layout_detail'):
             detail += ' · ' + record['layout_detail']
         if record.get('template'):

@@ -471,6 +471,61 @@ with TemporaryDirectory() as directory:
     close()
 ''')
 
+    def test_lead_discovery_focus_apply_and_batch(self):
+        self.run_case(r'''
+from PyQt5.QtCore import QTimer,Qt
+from ui.polygon_refinement import PolygonRefinementDialog
+import cv2
+with TemporaryDirectory() as directory:
+    paths = setup(directory,1)
+    image = np.full((190,340),210,np.uint8)
+    cv2.rectangle(image,(25,35),(305,59),40,-1)
+    labels = ''
+    for i in range(7):
+        x = 60+34*i
+        cv2.rectangle(image,(x-8,55),(x+8,119),40,-1)
+        if i in (1,3,5):
+            labels += f'3 {(x+.5)/340} {89.5/190} {19/340} {64/190}\n'
+    write_image(paths[0],cv2.GaussianBlur(image,(5,5),1.2))
+    path = Path(paths[0]).with_suffix('.txt')
+    path.write_text(labels)
+    load(paths)
+    before = list(owner.current_annotations)
+    assert len(before)==3
+    def preview():
+        d = next(w for w in app.topLevelWidgets() if isinstance(w,PolygonRefinementDialog) and w.isVisible())
+        d.method.setCurrentIndex(d.method.findData('leads'))
+        d.scope.setCurrentIndex(d.scope.findData('all'))
+        assert d.layout_options.controls['discover'].isChecked()
+        d.start()
+        def accept():
+            if d.job is not None:
+                QTimer.singleShot(15,accept)
+                return
+            assert 'Новых ножек: 4' in d.summary.text(),d.summary.text()
+            assert not d.next_lead_button.isHidden()
+            assert d.list.currentRow()==3 and 'Новая ножка' in d.list.currentItem().text()
+            assert 'профиль' in d.detail.text()
+            d.next_lead_button.click()
+            assert d.list.currentRow()==4
+            d._toggle_all(False)
+            d.list.currentItem().setCheckState(Qt.Checked)
+            d.accept_checked()
+        QTimer.singleShot(15,accept)
+    QTimer.singleShot(0,preview)
+    owner.refine_polygons()
+    assert owner.current_annotations[:3]==before and len(owner.current_annotations)==4
+    assert owner.current_annotations[-1][:2]==('segment',3)
+    owner.undo_annotation()
+    assert owner.current_annotations==before
+    with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):
+        shared.batch_refine_polygons(dict(lead=True,layout={}))
+    wait(lambda:not shared.busy)
+    assert shared.stats['added']==4 and len(owner.current_annotations)==7,shared.stats
+    assert path.read_text()==labels
+    close()
+''')
+
     def test_outside_grid_delete_preview_undo_and_batch(self):
         self.run_case(r'''
 from PyQt5.QtCore import QTimer, Qt
