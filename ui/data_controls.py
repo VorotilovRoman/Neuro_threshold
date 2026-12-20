@@ -5,7 +5,7 @@ model inference or filesystem writes happen while configuring this component.
 """
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer, QSignalBlocker
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QSpacerItem, QLayout)
+                            QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QLayout)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
 
 TOOLBAR_STYLE = """
@@ -156,14 +156,9 @@ class DataControlsWidget(DatasetSourceWidget):
         self.progress_row_layout.setContentsMargins(0, 0, 0, 0)
         self.progress_row_layout.setSpacing(0)
         self.progress_row.setFixedHeight(self.progress_view.height())
-        self._progress_left = QSpacerItem(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
-        self.progress_row_layout.addItem(self._progress_left)
-        self.progress_row_layout.addStretch(1)
         self.progress_row.hide()
         self._layout.insertWidget(1, self.progress_row)
         self._progress_layout_pending = False
-        self._progress_gap = QSpacerItem(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
-        self.header_layout.insertSpacerItem(self.header_layout.indexOf(self.file_menu_button), self._progress_gap)
         self.progress_view.bind(self.operations)
         self.operations.changed.connect(self._schedule_progress_layout)
 
@@ -178,26 +173,6 @@ class DataControlsWidget(DatasetSourceWidget):
         if not self._disposed and not self._progress_layout_pending:
             self._progress_layout_pending = True
             QTimer.singleShot(0, self._position_progress)
-
-    def _set_progress_gap(self, expanding):
-        self._progress_gap.changeSize(0, 0, QSizePolicy.Expanding if expanding else QSizePolicy.Fixed, QSizePolicy.Minimum)
-        for index in range(self.header_layout.count()):
-            if self.header_layout.itemAt(index).spacerItem() is self._progress_gap:
-                self.header_layout.setStretch(index, int(expanding))
-                break
-
-    def _layout_progress_row(self, view, left):
-        self._set_progress_gap(False)
-        self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
-        self._bar.setMaximumWidth(16777215)
-        if view.parentWidget() is not self.progress_row:
-            self.progress_row_layout.insertWidget(1, view)
-        self._progress_left.changeSize(left, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
-        self.progress_row.show()
-        view.show()
-        self.progress_row_layout.invalidate()
-        self._refresh_progress_geometry()
 
     def _refresh_progress_geometry(self):
         # Re-evaluate the real outer layout, not just its header. On Windows
@@ -232,64 +207,39 @@ class DataControlsWidget(DatasetSourceWidget):
         if self._disposed:
             return
         view = self.progress_view
-        if not self.operations.operations:
-            view.hide()
-            self.progress_row.hide()
-            self._bar.setMaximumWidth(16777215)
-            self._set_progress_gap(False)
-            self._bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 1)
-            self._refresh_progress_geometry()
-            return
-        state = self.operations.operations.get(self.operations.current, {})
-        # Training has an additional action; preserve both buttons and the
-        # progress caption by widening the centered panel when needed.
-        preferred = max(500, view.minimumSizeHint().width()) if state.get('force') is not None else 360
-        width = min(preferred, max(1, self.width() - 8))
-        anchor = getattr(self, 'progress_anchor', self)
-        center = self.mapFromGlobal(anchor.mapToGlobal(anchor.rect().center())).x()
-        left = max(0, min(self.width() - width, center - (width - 1) // 2))
-        visible_right = [self.header_layout.itemAt(i).widget()
-                         for i in range(self.header_layout.indexOf(self._bar) + 1, self.header_layout.count())]
-        visible_right = [w for w in visible_right if w is not None and not w.isHidden()]
-        boundary = self.width() - sum(max(w.sizeHint().width(), w.minimumSizeHint().width(), w.minimumWidth()) + 4
-                                     for w in visible_right)
-        source_min = sum(w.sizeHint().width() for w in self._controls if not w.isHidden()) + self.overflow.sizeHint().width() + 12
-        inline = boundary >= left + width + 4 and (self._bar.isHidden() or left >= source_min + 4)
-        view.setFixedWidth(width)
-        if inline:
-            self._set_progress_gap(True)
-            self._bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-            self.header_layout.setStretch(self.header_layout.indexOf(self._bar), 0)
-            self.progress_row_layout.removeWidget(view)
-            if view.parentWidget() is not self:
-                view.setParent(self)
-            self.progress_row.hide()
-            if not self._bar.isHidden():
-                self._bar.setMaximumWidth(max(0, left - 4))
-            self._refresh_progress_geometry()
-            header = self.header_layout.geometry()
-            y = header.center().y() - (view.height() - 1) // 2
-            # A floating overlay is legal only when the complete rectangle
-            # fits inside the actual header and toolbar after relayout.
-            view.move(left, y)
-            rect = view.geometry()
-            if header.contains(rect) and self.rect().contains(rect):
-                # Check the laid-out controls, not just their size hints.
-                covered = False
-                from PyQt5.QtWidgets import QAbstractButton
-                for button in self.findChildren(QAbstractButton):
-                    if button.isVisible() and button.property('fileActionRole'):
-                        bounds = button.rect()
-                        bounds.moveTopLeft(button.mapTo(self, button.rect().topLeft()))
-                        if rect.intersects(bounds):
-                            covered = True
-                            break
-                if not covered:
-                    view.show()
-                    view.raise_()
-                    return
-        self._layout_progress_row(view, left)
+        active = bool(self.operations.operations)
+        inline = False
+        if active:
+            # Reserve the right-hand actions and the minimum space for the
+            # current operation (including the chooser and force-stop button).
+            # The existing source overflow menu handles narrower toolbars.
+            header = self.header_layout
+            available = self.contentsRect().width() - view.minimumSizeHint().width()
+            for index in range(header.indexOf(self.file_menu_button), header.count()):
+                item = header.itemAt(index)
+                if not item.isEmpty():
+                    available -= item.sizeHint().width() + header.spacing()
+            if self._bar.isHidden():
+                inline = available >= 0
+            else:
+                available -= header.spacing()
+                inline = available >= self._minimum_source_width()
+                if inline:
+                    self._fit_buttons(available)
+
+        # Let Qt allocate all remaining width to the progress view. When
+        # idle or on a separate row the source bar gets its usual space back.
+        policy = QSizePolicy.Maximum if inline else QSizePolicy.Ignored
+        self._bar.setSizePolicy(policy, QSizePolicy.Preferred)
+        # Headers without sources have a spacer in place of the source bar.
+        self.header_layout.setStretch(0 if self.actions else 1, int(not inline))
+        if inline and self.header_layout.indexOf(view) < 0:
+            self.header_layout.insertWidget(self.header_layout.indexOf(self.file_menu_button), view, 1)
+        elif active and not inline and self.progress_row_layout.indexOf(view) < 0:
+            self.progress_row_layout.addWidget(view, 1)
+        self.progress_row.setVisible(active and not inline)
+        view.setVisible(active)
+        self._refresh_progress_geometry()
 
     def _manage_button(self, button, role):
         tag_file_action(button, role)
@@ -847,7 +797,6 @@ class DataControlsSwitcher(QWidget):
 
     def add_controls(self, task, controls):
         controls.setProperty("headerMounted", True)
-        controls.progress_anchor = self
         self.stack.addWidget(controls)
         self.selector.addItem(dict(TASKS)[task], task)
 

@@ -479,13 +479,16 @@ class DatasetSourceWidget(QWidget):
         self.help_button.setToolTip(text)
         self.help_button.setVisible(bool(text))
 
-    def minimumSizeHint(self):
+    def _minimum_source_width(self):
         controls = [c for c in self._controls if not c.isHidden()]
         width = sum(
             c.width() if c.minimumWidth() == c.maximumWidth() else c.sizeHint().width()
             for c in controls
         )
-        width += self.overflow.sizeHint().width() + self._row.spacing() * len(controls)
+        return width + self.overflow.sizeHint().width() + self._row.spacing() * len(controls)
+
+    def minimumSizeHint(self):
+        width = self._minimum_source_width()
         if self._paths is not None:
             width = max(width, self._paths.minimumSize().width())
         return QSize(width, self.sizeHint().height())

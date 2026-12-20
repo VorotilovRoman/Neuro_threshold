@@ -28,6 +28,18 @@ def wait(predicate):
  timer=QElapsedTimer();timer.start()
  while not predicate() and timer.elapsed()<12000:QTest.qWait(10)
  assert predicate(),'timed out'
+def check_width(toolbar):
+ view=toolbar.progress_view
+ if toolbar.progress_row.isVisible():
+  assert view.width()==toolbar.progress_row.width()==toolbar.contentsRect().width()
+  return
+ layout=toolbar.header_layout
+ spacing=layout.spacing()
+ left=0 if toolbar._bar.isHidden() else toolbar._bar.geometry().right()+1+spacing
+ right=next((layout.itemAt(i).geometry().left()-spacing
+             for i in range(layout.indexOf(toolbar.file_menu_button),layout.count())
+             if not layout.itemAt(i).isEmpty()),toolbar.contentsRect().width())
+ assert (view.x(),view.width())==(left,right-left),(view.geometry().getRect(),left,right)
 def close(widget):
  widget.close();widget.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 '''
@@ -57,7 +69,38 @@ hub.finish(new);QTest.qWait(20);assert view.isHidden() and controls.progress_row
 close(root)
 ''')
 
-    def test_every_tab_centres_progress_without_covering_file_actions_or_duplicate_bars(self):
+    def test_progress_expands_between_sources_and_actions_across_resizes(self):
+        self.gui('''
+for actions in ((),('images','folder','labels','yolo_yaml','coco','unet_yaml')):
+ toolbar=DataControlsWidget(actions,navigation=True)
+ toolbar.set_description('Источники')
+ toolbar.add_file_action('Открыть модель',lambda:None)
+ toolbar.log_checkbox.show();toolbar.histogram_checkbox.show()
+ toolbar.resize(2048,80);toolbar.show();QTest.qWait(30)
+ idle=toolbar.file_menu_button.x()
+ hub=toolbar.operations;token=hub.begin('Проверка',lambda:None)
+ QTest.qWait(30);view=toolbar.progress_view
+ assert toolbar.progress_row.isHidden() and view.width()>500
+ check_width(toolbar)
+ if actions:
+  assert view.x()==toolbar.help_button.geometry().right()+1+toolbar.header_layout.spacing()
+ initial=view.bar.width()
+ toolbar.resize(2304,80);QTest.qWait(30);check_width(toolbar)
+ assert view.bar.width()==initial+256
+ training=hub.begin('Обучение',lambda:None,force=lambda:True)
+ hub.update(training,1,2);QTest.qWait(30);check_width(toolbar)
+ assert view.chooser.isVisible() and view.force_button.isVisible()
+ assert view.force_button.geometry().right()==view.width()-1
+ toolbar.resize(800,80);QTest.qWait(40);check_width(toolbar)
+ assert toolbar.progress_row.isVisible() and view.stop_button.isVisible()
+ toolbar.resize(2048,80);hub.finish(training);QTest.qWait(40);check_width(toolbar)
+ assert toolbar.progress_row.isHidden() and view.bar.width()==initial
+ hub.finish(token);QTest.qWait(30)
+ assert toolbar.file_menu_button.x()==idle
+ close(toolbar)
+''')
+
+    def test_every_tab_fills_progress_gap_without_covering_file_actions_or_duplicate_bars(self):
         self.gui('''
 from main import ImagePlayer
 from main_ui import ALL_TABS
@@ -75,8 +118,7 @@ for width in (1280,1600,1920):
    hub=toolbar.operations;token=hub.begin('Проверка качества',lambda:None);hub.update(token,1,4)
    QTest.qWait(30);view=toolbar.progress_view
    assert view.isVisible() and view.stop_button.isEnabled()
-   anchor=getattr(toolbar,'progress_anchor',toolbar)
-   assert abs(view.mapToGlobal(view.rect().center()).x()-anchor.mapToGlobal(anchor.rect().center()).x())<=1,(type(owner).__name__,width,toolbar.width(),view.geometry().getRect(),anchor.width())
+   check_width(toolbar)
    assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight())), (type(owner).__name__, width, toolbar.rect().getRect(), view.geometry().getRect(), view.mapTo(toolbar,view.rect().bottomRight()), view.parentWidget().objectName())
    assert all(bar.objectName()=='activeOperationProgress' for bar in owner.findChildren(QProgressBar) if bar.isVisible())
    for button in toolbar.findChildren(QAbstractButton):
@@ -116,7 +158,7 @@ QTest.qWait(50);view=toolbar.progress_view
 assert view.isVisible() and view.stop_button.isEnabled()
 assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().topLeft()))
 assert toolbar.rect().contains(view.mapTo(toolbar,view.rect().bottomRight()))
-assert abs(view.mapToGlobal(view.rect().center()).x()-toolbar.mapToGlobal(toolbar.rect().center()).x())<=1
+check_width(toolbar)
 for button in toolbar.findChildren(QAbstractButton):
  if button.isVisible() and button.property('fileActionRole'):
   a=button.rect();a.moveTopLeft(button.mapTo(toolbar,button.rect().topLeft()))
