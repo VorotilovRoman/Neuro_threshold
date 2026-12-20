@@ -665,9 +665,34 @@ def _remove_retraced_edges(points):
     return np.array(list(ring), dtype=np.float64)
 
 
+def _output_geometry(records, output_kind, size):
+    """Use the same final geometry for overlays, manual approval and automatic edits."""
+    if output_kind == 'detect':
+        from .adapters import to_legacy
+        from .geometry import convert_annotation
+        from .model import Annotation
+        from shapely.geometry import Polygon
+
+        for row in records:
+            points = row.get('candidate')
+            if points is None:
+                continue
+            # Never turn a malformed review polygon into an approvable rectangle.
+            if not Polygon(points).is_valid:
+                row.update(candidate=None, replacement=None)
+                continue
+            replacement = row.get('replacement')
+            cid = replacement[1] if replacement else row.get('class_id', 0)
+            box = convert_annotation(Annotation('segment', cid, points), 'detect', allow_lossy=True)
+            row.update(candidate=box.points_px, output_kind='detect')
+            if replacement is not None:
+                row['replacement'] = to_legacy(box, size)
+    return sorted(records, key=lambda row: row['index'])
+
+
 def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.72,
                        min_iou=.50, smooth_contour=False, smooth_only=False, smooth_fallback=False, round_oval=False, oval_strength=1.,
-                       lead=False, ball=False, layout=None, alternate_image=None, cancel=None, progress=lambda done, total: None):
+                       lead=False, ball=False, layout=None, output_kind="segment", alternate_image=None, cancel=None, progress=lambda done, total: None):
     """Refine selected BBox, OBB and Segment rows against a detached, original snapshot.
 
     Returns proposal records only; never mutates input or saves files.
@@ -678,6 +703,8 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
     from utils_new.annotations.model import ImageSize, Annotation
     from shapely.geometry import Polygon
 
+    if output_kind not in ('segment', 'detect'):
+        raise ValueError('Ожидается полигон или BBox')
     if not .1 <= margin <= 1 or not .5 <= min_support <= 1 or not .3 <= min_iou <= 1:
         raise ValueError('Invalid refinement parameters')
     h, w = image.shape[:2]
@@ -776,7 +803,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
         from .component_refinement import refine_array
         records = refine_array(image, rows, targets, layout, lead, options, alternate_image,
                                checkpoint, progress, len(annotations))
-        return sorted(invalid+records, key=lambda row: row['index'])
+        return _output_geometry(invalid + records, output_kind, size)
     reject_joint_overlaps(proposed)
     checkpoint()
     result = invalid
@@ -813,7 +840,7 @@ def refine_annotations(image, annotations, indices, *, margin=.40, min_support=.
             diagnostic['retraced_edges_removed'] = True
         result.append(dict(diagnostic, index=index, original=retraced_sources.get(index, old), candidate=candidate,
                            replacement=replacement, bounds=bounds))
-    return sorted(result, key=lambda row: row['index'])
+    return _output_geometry(result, output_kind, size)
 
 
 def refinement_preview(image, record):

@@ -791,7 +791,7 @@ class ArrayRefinementTests(unittest.TestCase):
                             (16 if lead else 26)/300,(50 if lead else 26)/300)
                 extra = box(262,150)
                 rows = [extra] + [box(70+i*40,70) for i in range(5)] + [box(34,33,7)]
-                params = dict(lead=lead,ball=not lead,layout=dict(bga_count=0,discover=False,class_id=2))
+                params = dict(lead=lead,ball=not lead,layout=dict(bga_count=0,chip_count=0,discover=False,class_id=2))
                 _, records = run_refinement(image,rows,range(len(rows)),params,Event())
                 self.assertTrue(records[0]['outside'] and records[0]['deletable'])
                 self.assertAlmostEqual(records[0]['distance'],np.hypot(32,80),delta=3)
@@ -918,6 +918,80 @@ class ArrayRefinementTests(unittest.TestCase):
             np.testing.assert_allclose(xs,[60,94,128,162,230,264],atol=1.5)
         blank = refine_dataset_frame(image*0,labels,dict(lead=True,layout={}),Event())
         self.assertEqual(blank.annotations,labels)
+
+    def test_chip_boundary_stops_corner_extensions_and_preserves_unselected_objects(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        image = np.full((440,460),210,np.uint8)
+        labels = []
+        for x in range(100,346,35):
+            for y in (50,390):
+                cv2.rectangle(image,(x-9,y-21),(x+9,y+21),70,-1)
+                if x != 205:
+                    labels.append(('detect',1,x/460,y/440,19/460,43/440))
+        for y in range(85,360,35):
+            for x in (60,385):
+                cv2.rectangle(image,(x-21,y-9),(x+21,y+9),70,-1)
+                if y < 265:
+                    labels.append(('detect',1,x/460,y/440,43/460,19/440))
+        # Tracks at a corner, on the next pitch outside the housing and inside it.
+        for x,y in [(65,50),(380,390),(415,390),(200,210)]:
+            cv2.rectangle(image,(x-9,y-21),(x+9,y+21),70,-1)
+        params = dict(lead=True,layout={},allow_all_reviews=True,allow_outside_reviews=True)
+        result = refine_dataset_frame(image,labels,params,Event())
+        self.assertEqual(result.refinement_counts['packages'],1)
+        self.assertEqual(result.refinement_counts['added'],6)
+        for row in result.annotations[len(labels):]:
+            x,y = np.mean(np.array(row[2]).reshape(-1,2)*[460,440],axis=0)
+            self.assertTrue(abs(x-205)<3 and min(abs(y-50),abs(y-390))<3 or
+                            min(abs(x-60),abs(x-385))<3 and 290<y<336)
+        outside = ('detect',1,415/460,390/440,19/460,43/440)
+        params['layout']['outside'] = 'delete'
+        protected = refine_dataset_frame(image,labels+[outside],params,Event())
+        self.assertEqual(protected.annotations[len(labels)],outside)
+        self.assertGreaterEqual(protected.refinement_counts['outside_packages'],1)
+
+    def test_chip_count_independent_rotations_and_template_profile(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.full((320,640),42000,np.uint16)
+        image[10:310,:300] = self.board(True)
+        image[10:310,340:] = self.board(True,23)
+        first = refine_annotations(image,[],[],lead=True,layout={})
+        self.assertEqual(len(first),10)
+        self.assertEqual({r['package'] for r in first},{1})
+        cfg = dict(chip_count=2,source='template',class_id=3)
+        both = refine_annotations(image,[],[],lead=True,layout=cfg)
+        self.assertEqual(len(both),20)
+        self.assertEqual({r['package'] for r in both},{1,2})
+        self.assertTrue(all(r.get('template') for r in both))
+        self.assertTrue(any(len(r['candidate'])>4 for r in both))
+        batch = refine_dataset_frame(image,[],dict(lead=True,layout=cfg,output_kind='detect'),Event())
+        self.assertEqual(batch.refinement_counts['added'],20)
+        for record,box in zip(both,batch.annotations):
+            self.assertEqual(box[:2],('detect',3))
+            xy = record['candidate']/[640,320]
+            lo,hi = xy.min(axis=0),xy.max(axis=0)
+            np.testing.assert_allclose(box[2:],np.r_[(lo+hi)/2,hi-lo])
+        with self.assertRaises(ValueError):
+            refine_annotations(image,[],[],lead=True,layout=dict(chip_count=-1))
+
+    def test_bbox_results_include_manual_and_ordinary_refinement(self):
+        from threading import Event
+        from ui.polygon_refinement import manual_review_replacement, refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image, _, old = example()
+        labels = [('segment',7,(old/[180,160]).ravel().tolist())]
+        for opts in ({},dict(smooth_contour=True),dict(ball=True)):
+            params = dict(output_kind='detect',**opts)
+            row = refine_annotations(image,labels,[0],**params)[0]
+            self.assertEqual(row['replacement'][:2],('detect',7))
+            self.assertEqual(row['candidate'].shape,(4,2))
+            manual = manual_review_replacement(dict(row,status='review',replacement=None),labels,image.shape)
+            self.assertEqual(manual,row['replacement'])
+            self.assertEqual(refine_dataset_frame(image,labels,params,Event()).annotations,[manual])
+        self.assertEqual(labels[0][0],'segment')
 
     def test_four_rows_do_not_include_central_pad(self):
         from utils_new.annotations.bga_refinement import refine_annotations

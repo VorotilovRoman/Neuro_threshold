@@ -544,6 +544,190 @@ def _classify_sites(sites, gaps, config):
 
 
 @dataclass
+class _LeadRail:
+    axis: int
+    rail: float
+    lo: float
+    hi: float
+    pitch: float
+    dims: np.ndarray
+    anchors: int
+    support: int
+
+
+@dataclass
+class _LeadRegion:
+    axes: np.ndarray
+    rails: list
+    outline: np.ndarray
+    typical: np.ndarray
+
+    def contains(self, center):
+        # The interior of the chip is not a search area for leads.
+        xy = center @ self.axes.T
+        return any(
+            abs(xy[1 - r.axis] - r.rail) <= 0.75 * r.dims[1] and r.lo <= xy[r.axis] <= r.hi
+            for r in self.rails
+        )
+
+
+def _lead_rails(sites, theta, config, checkpoint):
+    """Split collinear rows at breaks before fitting a package-wide pitch."""
+    axes = _axes(theta)
+    rails = []
+    for axis in (0, 1):
+        direction = theta + (1 - axis) * np.pi / 2
+        group = [s for s in sites if _angle_difference(s.angle, direction) <= np.deg2rad(config['tilt'])]
+        if len(group) < config['min_count']:
+            continue
+        xy = np.array([s.center for s in group]) @ axes[[axis, 1 - axis]].T
+        fixed = config['pitch_x' if axis == 0 else 'pitch_y']
+        width = np.median([s.dims[1] for s in group])
+        for band in _bands(xy[:, 1], 0.75 * width):
+            checkpoint()
+            if len(band) < config['min_count']:
+                continue
+            ids = sorted(band, key=lambda i: xy[i, 0])
+            span = np.median([group[i].dims[1] for i in ids])
+            distances = np.diff(xy[ids, 0])
+            pitch = fixed or _pitch(distances, span * 0.65)
+            if pitch < 0.6 * span or (not fixed and pitch > 5 * span):
+                continue
+            # A long empty stretch must not join two unrelated chips.
+            # A lone annotated end can still bound several missing slots.
+            split = np.arange(1, len(ids))
+            two_runs = np.minimum(split, len(ids) - split) >= config['min_count']
+            max_steps = np.minimum(config['max_gap'] + 1.35, np.where(two_runs, 3.5, 5.5))
+            cuts = np.flatnonzero(distances > max_steps * pitch) + 1
+            for run in np.split(ids, cuts):
+                if len(run) < config['min_count']:
+                    continue
+                step = fixed or _pitch(np.diff(xy[run, 0]), span * 0.65)
+                if not step:
+                    continue
+                phase = np.angle(np.exp(2j * np.pi * xy[run, 0] / step).mean()) * step / (2 * np.pi)
+                slots = (xy[run, 0] - phase) / step
+                valid = run[np.abs(slots - np.rint(slots)) <= config['offset']]
+                if len(np.unique(np.rint((xy[valid, 0] - phase) / step))) < config['min_count']:
+                    continue
+                dims = np.median([group[i].dims for i in valid], axis=0)
+                rails.append(
+                    _LeadRail(
+                        axis,
+                        np.median(xy[valid, 1]),
+                        xy[valid[0], 0],
+                        xy[valid[-1], 0],
+                        step,
+                        dims,
+                        sum(group[i].index >= 0 for i in valid),
+                        len(valid),
+                    )
+                )
+    return rails
+
+
+def _lead_regions(sites, config, checkpoint):
+    """Group up to four sides, limiting extensions at the adjacent rows."""
+    regions = []
+    remaining = sites
+    while len(remaining) >= config['min_count']:
+        checkpoint()
+        if config['orient']:
+            # Orientations differing by 90 degrees describe the same housing.
+            angles = np.array([s.angle for s in remaining])
+            hist, edges = np.histogram(np.rad2deg(angles) % 90, bins=30, range=(0, 90))
+            peak = np.deg2rad(edges[(hist + np.roll(hist, 1) + np.roll(hist, -1)).argmax()] + 1.5)
+            near = np.abs(np.angle(np.exp(4j * (angles - peak)))) <= np.deg2rad(4 * max(5, config['tilt']))
+            theta = _orientation([s for s, ok in zip(remaining, near) if ok], True)
+        else:
+            theta = np.deg2rad(config['angle'])
+        rails = _lead_rails(remaining, theta, config, checkpoint)
+        if not config['orient']:
+            remaining = []
+        else:
+            # Always make progress, also for a cluster of noisy detections.
+            remaining = [
+                s
+                for s, ok in zip(remaining, near)
+                if not ok and abs(np.angle(np.exp(4j * (s.angle - theta)))) > np.deg2rad(4 * config['tilt'])
+            ]
+        axes = _axes(theta)
+        rails.sort(key=lambda r: (r.anchors, r.support, r.hi - r.lo), reverse=True)
+        while rails:
+            checkpoint()
+            first = rails.pop(0)
+            sides = [first]
+
+            # Pair opposite sides by overlap. Then either end of either
+            # side can support a corner, even if a row is only half visible.
+            def compatible(r):
+                return 0.62 <= r.pitch / first.pitch <= 1.6 and 0.55 <= r.dims[1] / first.dims[1] <= 1.8
+
+            opposite = []
+            for r in rails:
+                if r.axis != first.axis or not compatible(r):
+                    continue
+                overlap = min(first.hi, r.hi) - max(first.lo, r.lo)
+                span = max(first.hi - first.lo, r.hi - r.lo)
+                gap = abs(r.rail - first.rail)
+                if overlap < 0.45 * span or not first.dims[0] <= gap <= 3 * (span + first.pitch):
+                    continue
+                opposite.append(
+                    (gap / (span + first.pitch) + 2 * (1 - overlap / span) - min(5, r.anchors) * 0.2, r)
+                )
+            if opposite:
+                side = min(opposite, key=lambda item: item[0])[1]
+                sides.append(side)
+                rails.remove(side)
+            parallel = sides.copy()
+            for sign in (-1, 1):
+                corners = []
+                for r in rails:
+                    if (
+                        r.axis == first.axis
+                        or not compatible(r)
+                        or sign * (r.rail - (first.lo + first.hi) / 2) <= 0
+                    ):
+                        continue
+                    for other in parallel:
+                        dx = abs(r.rail - (other.lo if sign < 0 else other.hi)) / other.pitch
+                        dy = min(abs(other.rail - r.lo), abs(other.rail - r.hi)) / r.pitch
+                        if dx <= 2.6 and dy <= 2.6:
+                            corners.append((dx + dy - 0.2 * min(6, r.anchors), r))
+                if corners:
+                    side = min(corners, key=lambda item: item[0])[1]
+                    sides.append(side)
+                    rails.remove(side)
+            # Stop half a pitch before each perpendicular row. Never let
+            # an apparent lead at a corner extend a row beyond the package.
+            corners = []
+            for r in sides:
+                mid = (r.lo + r.hi) / 2
+                r.lo -= 0.45 * r.pitch
+                r.hi += 0.45 * r.pitch
+                for s in sides:
+                    if s.axis != r.axis:
+                        if s.rail < mid:
+                            r.lo = max(r.lo, s.rail + 0.5 * r.pitch)
+                        else:
+                            r.hi = min(r.hi, s.rail - 0.5 * r.pitch)
+                for x in (r.lo, r.hi):
+                    for y in (r.rail - r.dims[0] / 2, r.rail + r.dims[0] / 2):
+                        corners.append([x, y] @ axes[[r.axis, 1 - r.axis]])
+            outline = cv2.convexHull(np.float32(corners)).reshape(-1, 2)
+            regions.append(_LeadRegion(axes, sides, outline, np.median([r.dims for r in sides], axis=0)))
+    regions.sort(
+        key=lambda r: (
+            sum(s.anchors for s in r.rails),
+            sum(s.support for s in r.rails),
+            cv2.contourArea(r.outline),
+        ),
+        reverse=True,
+    )
+    return regions[: int(config['chip_count'])]
+
+
+@dataclass
 class _BgaRegion:
     outline: np.ndarray
     typical: np.ndarray
@@ -651,6 +835,7 @@ OUTSIDE_POLICIES = {
 
 DEFAULTS = dict(
     bga_count=1,
+    chip_count=1,
     multi_grid=True,
     discover=True,
     adaptive=True,
@@ -730,13 +915,13 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     if cfg['class_id'] < 0 and len(classes) > 1 and (cfg['discover'] or cfg['missing'] or policy == 'delete'):
         raise ValueError('Несколько классов объектов. Укажите ID класса для поиска.')
     checkpoint()
-    count = 0 if lead else cfg['bga_count']
+    count = cfg['chip_count' if lead else 'bga_count']
     if not 0 <= count <= 5000 or count != int(count):
-        raise ValueError('Количество БГА должно быть целым числом от 0 до 5000')
+        raise ValueError('Количество корпусов должно быть целым числом от 0 до 5000')
     if len(sites) > 5000:
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
-    regions = _bga_regions(sites, cfg, checkpoint) if count else []
-    scan_all = len(regions) < count and cfg['discover']
+    regions = _bga_regions(sites, cfg, checkpoint) if count and not lead else []
+    scan_all = not lead and len(regions) < count and cfg['discover']
     seeds = []
     if cfg['discover']:
         if lead:
@@ -745,7 +930,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                     seeds.extend(_lead_row_seeds(source, sites, cfg, checkpoint))
         for source in (image, alternate):
             if source is not None:
-                if count:
+                if count and not lead:
                     seeds.extend(_package_seeds(source, [] if scan_all else regions, cfg, checkpoint))
                 else:
                     seeds.extend(_scan(source, lead, cfg, checkpoint))
@@ -777,7 +962,9 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     merge(seeds)
     if len(sites) > 5000:
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
-    if scan_all and seeds:
+    if count and lead:
+        regions = _lead_regions(sites, cfg, checkpoint)
+    elif scan_all and seeds:
         regions = _bga_regions(sites, cfg, checkpoint)
     if count:
         groups = [[] for _ in regions]
@@ -843,7 +1030,12 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
         flags = dict(package=site.package)
         if lead and new:
             flags['discovery'] = 'gap' if site.gap else site.discovery
+        if new and lead and count and fitted and not regions[site.package - 1].contains(site.expected):
+            continue
         if not fitted:
+            if new and lead and count:
+                # Even manual mass approval cannot add a stray board feature.
+                continue
             outside = site.distance is not None
             reason = 'isolated_site' if outside else 'no_layout'
             detail = ''
@@ -939,7 +1131,18 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                     or (lead and _angle_difference(measured_angle, site.direction) > np.deg2rad(cfg['tilt']))
                 )
                 if cfg['source'] == 'template' and contour is not None:
-                    template = _template(site.expected, site.typical, site.direction if lead else angle, lead)
+                    if lead:
+                        # Keep the measured end and flank profile. Only the pose
+                        # and scale come from the fitted rail, never its box prior.
+                        local = (candidate - actual) @ _axes(measured_angle).T
+                        target_angle = site.direction + np.pi * round(
+                            (measured_angle - site.direction) / np.pi
+                        )
+                        template = site.expected + (local * (site.typical / measured_dims)) @ _axes(
+                            target_angle
+                        )
+                    else:
+                        template = _template(site.expected, site.typical, angle, False)
                     if np.all(template >= 0) and np.all(template <= [w, h]):
                         candidate = template
                         contour = template
@@ -998,6 +1201,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             )
         )
     if count and results:
+        results[0]['package_kind'] = 'IC' if lead else 'BGA'
         results[0]['package_outlines'] = [region.outline for region in regions]
     if results and empty_nodes:
         results[0]['empty_nodes'] = empty_nodes
@@ -1023,7 +1227,7 @@ def overview(image, records):
             x, y = hull.min(axis=0)
             cv2.putText(
                 canvas,
-                f'BGA {number}',
+                f"{row.get('package_kind', 'BGA')} {number}",
                 (max(0, x), max(16, y - 5)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,

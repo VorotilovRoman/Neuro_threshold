@@ -497,6 +497,10 @@ with TemporaryDirectory() as directory:
         d.method.setCurrentIndex(d.method.findData('leads'))
         d.scope.setCurrentIndex(d.scope.findData('all'))
         assert d.layout_options.controls['discover'].isChecked()
+        assert d.layout_options.controls['chip_count'].isVisible()
+        assert d.layout_options.controls['chip_count'].value()==1
+        assert d.layout_options.controls['bga_count'].isHidden()
+        d.output_kind.setCurrentIndex(d.output_kind.findData('detect'))
         d.start()
         def accept():
             if d.job is not None:
@@ -515,7 +519,7 @@ with TemporaryDirectory() as directory:
     QTimer.singleShot(0,preview)
     owner.refine_polygons()
     assert owner.current_annotations[:3]==before and len(owner.current_annotations)==4
-    assert owner.current_annotations[-1][:2]==('segment',3)
+    assert owner.current_annotations[-1][:2]==('detect',3)
     owner.undo_annotation()
     assert owner.current_annotations==before
     with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):

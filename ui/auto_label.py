@@ -432,8 +432,8 @@ class AutoLabelController(QObject):
                     if self.provider == 'BGA':
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
-                            f"Добавлено новых: {stats['added']}; неподтверждённых пропусков: {stats['gaps']}; полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; " +
-                            (f"Областей БГА: {stats['packages']}, меток вне них: {stats['outside_packages']}. "
+                            f"Добавлено новых: {stats['added']}; неподтверждённых пропусков: {stats['gaps']}; объектов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; " +
+                            (f"Корпусов: {stats['packages']}, меток вне них: {stats['outside_packages']}. "
                              if stats['packages'] else '') +
                             f"вне структуры: {stats['outside']} (конфликты: {stats['conflicts']}, защищено у краёв: {stats['protected']}); удалено: {stats['deleted']}; снимков без подтверждённого ряда: {stats['no_layout']}; "
                             f"разрешено вручную: {stats['manual']}; на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
@@ -564,12 +564,14 @@ class AutoLabelController(QObject):
             from utils_new.annotations.component_refinement import DEFAULTS, OUTSIDE_POLICIES
             cfg = {**DEFAULTS, **params['layout']}
             action = 'Восстановление рядов ножек.' if params.get('lead') else 'Восстановление сетки БГА.'
+            if params.get('lead') and cfg['chip_count']:
+                action += f" На снимке до {cfg['chip_count']} микросхем. Метки вне выбранных корпусов сохранятся."
             if not params.get('lead') and cfg['bga_count']:
                 action += f" На каждом снимке до {cfg['bga_count']} крупнейших БГА. Метки вне этих областей сохранятся."
             if not params.get('lead') and cfg['multi_grid']:
                 action += ' Локальные сетки БГА. Спорные метки у краёв участков защищены от удаления.'
             if cfg['discover'] or cfg['missing']:
-                action += ' Поиск может добавить новые полигоны, включая снимки без меток.'
+                action += ' Поиск может добавить новые метки, включая снимки без меток.'
             action += f" Вне структуры — «{OUTSIDE_POLICIES[cfg['outside']]}»."
             if cfg['outside'] == 'delete':
                 action += ' Внимание! Будут удалены и метки, претендующие на занятый узел. Без найденных рядов удаления нет.'
@@ -585,6 +587,7 @@ class AutoLabelController(QObject):
             strength = params.get('oval_strength', 1.)
             action += (f' Сдвинуть вершины на {strength:.0%} пути к эллипсу даже при отказе поиска.'
                        ' Возможны пересечения с соседями.')
+        action += ' Результат — BBox.' if params.get('output_kind') == 'detect' else ' Результат — полигоны.'
         self.start_batch('BGA', lambda image, cancel, index, existing:
                          refine_dataset_frame(image, existing, params, cancel),
                          True, refine=True,
@@ -607,7 +610,6 @@ class AutoLabelController(QObject):
             return
         session = self.session()
         prompt = (f'Уточнить BBox, OBB и Segment всего датасета ({len(o.image_paths)} снимков)?\n'
-                  'Принятые контуры станут полигонами. '
                   'При остановке уже обработанные снимки останутся в памяти.\n'
                   'TXT записываются отдельно через Save All.\n' + note if native else
                   f'Разметить весь датасет ({len(o.image_paths)} снимков)?\n'

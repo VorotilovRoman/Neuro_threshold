@@ -417,7 +417,7 @@ def setup_layout_dataset_ui(parent):
     objects_layout.addLayout(delete_row)
 
     parent.btn_refine_polygons = QPushButton('Уточнить границы…')
-    parent.btn_refine_polygons.setToolTip('Уточнить BBox, OBB или Segment по исходному снимку. Результат — полигон. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
+    parent.btn_refine_polygons.setToolTip('Уточнить BBox, OBB или Segment по исходному снимку. Результат — полигон или BBox. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
     parent.btn_refine_polygons.setEnabled(False)
     objects_layout.addWidget(parent.btn_refine_polygons)
     parent.refinement_status = QLabel()

@@ -1,4 +1,4 @@
-"""Modal, cancellable preview of evidence-gated BGA Segment refinement."""
+"""Modal, cancellable preview of contour and BBox refinement."""
 from concurrent.futures import CancelledError
 from collections import Counter
 
@@ -13,8 +13,8 @@ from utils_new.annotations.adapters import is_geometry_row
 REASONS = {
     'low_iou': 'Недостаточное совпадение с исходной меткой',
     'ball_shape': 'Не удалось подтвердить форму шарика',
-    'outside_package': 'Вне выбранных БГА. Исходная метка сохранена',
-    'no_package': 'Область БГА не определена. Исходная метка сохранена',
+    'outside_package': 'Вне выбранных корпусов. Исходная метка сохранена',
+    'no_package': 'Область корпуса не определена. Исходная метка сохранена',
     'excluded_site': 'Пропущен по размеру, форме или классу',
     'layout_outlier': 'Размер, угол или положение отличаются от ряда',
     'isolated_site': 'Объект вне структуры',
@@ -109,7 +109,7 @@ def compute_refinement(path, annotations, indices, parameters, expected_stamp, c
 
 
 def refine_dataset_frame(image, annotations, parameters, cancel):
-    """Return a full frame with only validated Segment proposals applied."""
+    """Return a full frame with only validated annotation proposals applied."""
     from ui.auto_label import BatchProposal
 
     if cancel.is_set():
@@ -120,6 +120,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     updated = list(annotations)
     if not indices and parameters.get("layout") is None:
         return BatchProposal(updated, refinement_counts=counts)
+    output_kind = parameters.get('output_kind', 'segment')
     solver_params = dict(parameters)
     allow_regular = solver_params.pop('allow_all_reviews', False)
     allow_outside = solver_params.pop('allow_outside_reviews', False)
@@ -160,14 +161,14 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
                 counts['manual'] += int(replacement is not None)
             if replacement is None:
                 counts['review'] += 1
-            elif replacement[:2] == ('segment',record['class_id']):
+            elif replacement[:2] == (output_kind,record['class_id']):
                 updated.append(replacement)
                 counts['added'] += 1
             else:
                 raise ValueError('Некорректный класс нового объекта')
             continue
         if replacement is not None:
-            if (record['status'] != 'refined' or replacement[0] != 'segment'
+            if (record['status'] != 'refined' or replacement[0] != output_kind
                     or replacement[1] != annotations[index][1]):
                 raise ValueError('Некорректный результат уточнения')
             updated[index] = replacement
@@ -190,7 +191,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
 
 
 def manual_review_replacement(record, annotations, image_shape):
-    """Convert only a real, valid review candidate into a manual Segment.
+    """Convert only a real, valid review candidate into a manual annotation.
 
     Selection and explicit batch consent are handled by the caller.
     Never mutate the diagnostic record or its automatic replacement.
@@ -222,6 +223,10 @@ def manual_review_replacement(record, annotations, image_shape):
         polygon = Polygon(points)
         if not polygon.is_valid or polygon.area <= 0:
             return None
+        if record.get('output_kind') == 'detect':
+            from utils_new.annotations.adapters import to_legacy
+            from utils_new.annotations.model import Annotation, ImageSize
+            return to_legacy(Annotation('detect', cid, points), ImageSize(w, h))
         return ('segment', cid, (points / [w, h]).ravel().tolist())
     except (ValueError, TypeError, IndexError, KeyError, OverflowError):
         return None
@@ -279,7 +284,7 @@ class _LayoutOptions(QWidget):
         self.source = QComboBox()
         for label, key in [('Снимок и соседи','neighbors'), ('Только снимок','image'), ('Шаблон ряда / сетки','template')]:
             self.source.addItem(label,key)
-        self.source.setToolTip('Шаблон заменяет форму и положение по ряду только при наличии границы. Может скрыть реальные смещения.')
+        self.source.setToolTip('Шаблон выравнивает положение и размеры. Для ножки сохраняется измеренный профиль, для шарика строится овал. Может скрыть смещение.')
         form.addRow('Геометрия:', self.source)
         self.source.currentIndexChanged.connect(changed)
         self.outside = QComboBox()
@@ -306,6 +311,7 @@ class _LayoutOptions(QWidget):
             form.addRow(control)
             self.controls[key] = control
         for key, text, low, high, unit in [
+                ('chip_count','Количество микросхем на снимке',0,5000,''),
                 ('bga_count','Количество БГА на снимке',0,5000,''),
                 ('class_id','ID класса',-1,1000000,''),
                 ('minimum','Мин. ширина',5,10000,' px'), ('maximum','Макс. ширина',5,10000,' px'),
@@ -320,6 +326,10 @@ class _LayoutOptions(QWidget):
             control.setValue(DEFAULTS[key]*(100 if unit=='%' else 1))
             if key.startswith('pitch'):
                 control.setSpecialValueText('Авто')
+            if key == 'chip_count':
+                control.setSpecialValueText('Без ограничения')
+                control.setToolTip('1 — искать ножки одного корпуса. Ряды разных сторон считаются вместе. '
+                                   'Метки вне выбранных корпусов сохраняются. 0 — поиск без ограничений.')
             if key == 'bga_count':
                 control.setSpecialValueText('Без ограничения')
                 control.setToolTip('1 — только самая крупная видимая область. Для нескольких корпусов укажите '
@@ -336,11 +346,13 @@ class _LayoutOptions(QWidget):
 
     def configure(self, lead):
         self.controls['multi_grid'].setVisible(not lead)
+        self.controls['chip_count'].setVisible(lead)
+        self.layout().labelForField(self.controls['chip_count']).setVisible(lead)
         self.controls['bga_count'].setVisible(not lead)
         self.layout().labelForField(self.controls['bga_count']).setVisible(not lead)
         self.controls['discover'].setText('Искать новые ножки' if lead else 'Искать новые шарики')
         self.controls['discover'].setToolTip(
-            'По всему снимку, включая выводы на общей площадке и за концами размеченного ряда. '
+            'В выбранных рядах, включая выводы на общей площадке и за концами размеченного ряда. '
             'Проверка внутренних пропусков настраивается отдельно.' if lead else
             'Поиск новых шариков в выбранных областях БГА.')
         for key in ('tips','flanks','profile','tilt'):
@@ -362,6 +374,7 @@ class _LayoutOptions(QWidget):
             else:
                 result[key] = control.value() / 100 if control.suffix()=='%' else control.value()
         result['class_id'] = int(result['class_id'])
+        result['chip_count'] = int(result['chip_count'])
         result['bga_count'] = int(result['bga_count'])
         return result
 
@@ -381,14 +394,14 @@ class PolygonRefinementDialog(QDialog):
         self.processed_image = None
         self.rows = []
         self.replacements = {}
-        self.pending_reviews = {}  # preview row -> validated Segment
+        self.pending_reviews = {}  # preview row -> validated annotation
         self.manual_replacements = {}
         self.forced_indices = set()
         self.addition_indices = set()
         self.pending_deletions = set()
         self.deletion_indices = set()
         self.dataset_parameters = None
-        self.setWindowTitle('Уточнение границ → полигон')
+        self.setWindowTitle('Уточнение границ')
         available = (parent or self).screen().availableGeometry()
         self.resize(min(1456, available.width() - 16), min(962, available.height() - 48))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -412,7 +425,13 @@ class PolygonRefinementDialog(QDialog):
             if not self.indices:
                 self.scope.setCurrentIndex(self.scope.findData('dataset'))
         form.addRow('Область:', self.scope)
-        hint = QLabel('BBox, OBB и Segment → полигон. Если уточнение не принято, сохраняется исходная разметка.')
+        self.output_kind = QComboBox()
+        self.output_kind.addItem('Полигон (Segment)', 'segment')
+        self.output_kind.addItem('Рамка (BBox)', 'detect')
+        self.output_kind.setToolTip('BBox охватывает найденный контур по осям снимка. Выбор относится ко всем методам и новым меткам.')
+        self.output_kind.currentIndexChanged.connect(self.clear_preview)
+        form.addRow('Результат:', self.output_kind)
+        hint = QLabel('Вход — BBox, OBB или Segment. Без принятия сохраняется исходная метка.')
         hint.setWordWrap(True)
         form.addRow(hint)
         self.margin = self._spin(.1, 1., .40, .05,
@@ -555,7 +574,7 @@ class PolygonRefinementDialog(QDialog):
             signal = control.currentIndexChanged if control is self.scope else control.valueChanged
             signal.connect(self.clear_preview)
         self.preferences = QSettings("NeuroThreshold", "PolygonRefinement") if parent is not None else None
-        self.dropdowns = {'method': self.method, 'scope': self.scope, 'histogram': self.histogram_mode}
+        self.dropdowns = {'output_kind': self.output_kind, 'method': self.method, 'scope': self.scope, 'histogram': self.histogram_mode}
         self.numbers = {'margin': self.margin, 'support': self.support, 'iou': self.iou, 'strength': self.oval_strength}
         self.dropdowns['geometry'] = self.layout_options.source
         self.dropdowns['outside'] = self.layout_options.outside
@@ -648,7 +667,7 @@ class PolygonRefinementDialog(QDialog):
         if dataset:
             self.summary.setText('Пакетная обработка всех загруженных снимков')
             notice = ('Расширенный поиск может добавить новые объекты на снимках без разметки. '
-                      if extended else 'Уточнённые объекты станут полигонами. ')
+                      if extended else '') + f'Результат — {self.output_kind.currentText()}. '
             if extended and policy == 'delete':
                 notice += 'ВНИМАНИЕ! Метки вне структуры и дубли узлов будут удалены. '
             self.preview.setText('Обработка без предпросмотра. ' + notice +
@@ -708,6 +727,7 @@ class PolygonRefinementDialog(QDialog):
         elif self.round_oval.isChecked():
             params.update(round_oval=self.oval_strength.value() > 0, oval_strength=self.oval_strength.value())
         mode = 'raw' if only else self.histogram_mode.currentData()
+        params['output_kind'] = self.output_kind.currentData()
         params['histogram_mode'] = mode
         if mode != 'raw' and self.histogram_options:
             params['histogram_preprocessing'] = dict(self.histogram_options)
@@ -764,7 +784,7 @@ class PolygonRefinementDialog(QDialog):
             self.overview.show()
             self.overview_image = overview(self.image,self.rows)
             self.overview.display(numpy_to_qpixmap(self.overview_image))
-            self.overview.setToolTip('Синие границы BGA — области поиска. Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
+            self.overview.setToolTip('Синие границы показывают выбранные корпуса. Голубые крестики — ожидаемые позиции, красные — неподтверждённые пропуски. Красные контуры — вне структуры. Оранжевый — исходный контур, зелёный — найденный, пурпурный — проверить.')
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -828,11 +848,13 @@ class PolygonRefinementDialog(QDialog):
             allowed = sum(r['index'] in self.manual_replacements for r in new)
             prefix = (f'Новых ножек: {len(new)} · Автоматически: {added} · '
                       f'Вручную: {allowed} · На проверку: {len(new)-added-allowed}\n')
-        limit = int(self.layout_options.controls['bga_count'].value())
-        if self.method.currentData() == 'balls' and limit:
+        leads = self.method.currentData() == 'leads'
+        limit = int(self.layout_options.controls['chip_count' if leads else 'bga_count'].value())
+        if self.method.currentData() in ('balls', 'leads') and limit:
             packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
             skipped = sum(r.get('reason') == 'outside_package' for r in self.rows)
-            prefix = f'БГА в обработке: {packages} из {limit} · Меток вне областей: {skipped}\n'
+            name = 'Микросхем' if leads else 'БГА'
+            prefix += f'{name} в обработке: {packages} из {limit} · Меток вне областей: {skipped}\n'
         self.summary.setText(prefix + f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
                              + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
@@ -842,7 +864,7 @@ class PolygonRefinementDialog(QDialog):
                              + (f" · К удалению предложено: {len(self.pending_deletions)}" if self.pending_deletions else "")
                              + (f" · Новых: {added}" if added and self.method.currentData() != "leads" else "")
                              + (f" · Разрешено вручную: {manual}" if manual else "")
-                             + ("\nОтметьте нужные сглаженные полигоны." if rounded and not oval_applied else ""))
+                             + ("\nОтметьте нужные сглаженные объекты." if rounded and not oval_applied else ""))
 
     def failed(self, message):
         if self.sender() is self.job:
@@ -862,9 +884,10 @@ class PolygonRefinementDialog(QDialog):
     def _row_text(self, record, status):
         index = record['index']
         if record.get('package'):
-            status = f"БГА {record['package']} · {status}"
+            name = 'Микросхема' if self.method.currentData() == 'leads' else 'БГА'
+            status = f"{name} {record['package']} · {status}"
         elif record['reason'] in ('no_package','outside_package'):
-            status = 'БГА не найдена' if record['reason'] == 'no_package' else 'Вне выбранных БГА'
+            status = 'Корпус не найден' if record['reason'] == 'no_package' else 'Вне выбранных корпусов'
         if record.get('outside'):
             if record.get('protected'):
                 status += ' · край сетки, защищён'

@@ -1416,12 +1416,12 @@ class Labeler(QMainWindow):
         updated = list(self.current_annotations)
         for idx, replacement in replacements.items():
             if idx in additions and idx >= len(self.current_annotations):
-                if replacement[0] != 'segment' or not _validate_unified_annotation(replacement)[0]:
+                if replacement[0] not in ('segment', 'detect') or not _validate_unified_annotation(replacement)[0]:
                     self.log('Уточнение отменено: некорректный новый объект.')
                     return
                 updated.append(replacement)
                 continue
-            if (idx not in indices or replacement[0] != 'segment'
+            if (idx not in indices or replacement[0] not in ('segment', 'detect')
                     or replacement[1] != updated[idx][1] or not _validate_unified_annotation(replacement)[0]):
                 self.log('Уточнение отменено: некорректный результат.')
                 return
