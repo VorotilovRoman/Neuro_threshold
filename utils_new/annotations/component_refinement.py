@@ -107,6 +107,7 @@ class Site:
     gap: bool = False
     distance: float | None = None
     conflict: bool = False
+    near_end: bool = False
 
 
 def _scan(image, lead, config, checkpoint):
@@ -200,6 +201,76 @@ def _bands(values, tolerance):
     return groups
 
 
+def _local_runs(ids, local, width, fixed, config):
+    """Find consecutive runs in one BGA band, including staggered and nested regions."""
+    # Keep competing labels for the slot vote, but measure their spacing only once.
+    groups = []
+    for i in ids:
+        if not groups or local[i, 0] - local[groups[-1][0], 0] > width * 0.55:
+            groups.append([])
+        groups[-1].append(i)
+    if len(groups) < config['min_count']:
+        return
+    x = np.array([np.median(local[g, 0]) for g in groups])
+    intervals = np.diff(x)
+    start = 0
+    while start < len(intervals):
+        step = fixed or intervals[start]
+        if not fixed and not width * 0.6 <= step <= width * 4:
+            start += 1
+            continue
+        # Measure a local period from adjacent centres. A long interval can span a
+        # missing site only when the same period continues on its far side.
+        slots = [0]
+        end = start
+        while end < len(intervals):
+            delta = intervals[end]
+            stride = max(1, round(delta / step))
+            if stride > config['max_gap'] + 1 or abs(delta / step - stride) > 0.13:
+                break
+            if stride > 1 and (
+                end == start or end + 1 == len(intervals) or abs(intervals[end + 1] / step - 1) > 0.13
+            ):
+                break
+            slots.append(slots[-1] + stride)
+            end += 1
+            if not fixed:
+                step = (x[end] - x[start]) / slots[-1]
+        if len(slots) >= config['min_count']:
+            # Fit offset and pitch together to avoid accumulated drift along long rows.
+            k = np.asarray(slots, float)
+            centered = k - k.mean()
+            positions = x[start : end + 1]
+            pitch = fixed or np.dot(centered, positions) / np.dot(centered, centered)
+            base = positions.mean() - k.mean() * pitch
+            yield [i for g in groups[start : end + 1] for i in g], pitch, base
+            start = end + 1
+        else:
+            start += 1
+
+
+def _match_run_ends(sites, ends, config):
+    """Only attach measured centres one step beyond a run. Never create a new gap there."""
+    unmatched = [s for s in sites if s.expected is None]
+    if not unmatched or not ends:
+        return
+    tree = cKDTree([s.center for s in unmatched])
+    matches = {}
+    for last, target, pitch, dims, direction, label in ends:
+        # At the transition to a different pattern an incomplete run is not
+        # evidence of a spurious ball. Protect nearby unmatched labels.
+        for i in tree.query_ball_point(last, 2.4 * dims[1]):
+            unmatched[i].near_end = True
+        distance, i = tree.query(target)
+        if distance <= min(config['offset'], 0.20) * pitch:
+            if i not in matches or distance < matches[i][0]:
+                matches[i] = distance, target, pitch, dims, direction, label
+    for i, (_, target, pitch, dims, direction, label) in matches.items():
+        site = unmatched[i]
+        site.expected, site.typical, site.direction, site.pitch = target, dims, direction, pitch
+        site.label = f'{label}, край участка, шаг {pitch:.1f} px · '
+
+
 def _layout(sites, lead, config, checkpoint):
     """Robust row/column assignment in package coordinates; never move measured centers."""
     if len(sites) < 2:
@@ -209,6 +280,8 @@ def _layout(sites, lead, config, checkpoint):
     origin = np.median([s.center for s in sites], axis=0)
     typical = np.median([s.dims for s in sites], axis=0)
     width = typical[1]
+    multi = not lead and config['multi_grid']
+    ends = []
     gaps = []
     for axis in range(2):
         checkpoint()
@@ -222,25 +295,27 @@ def _layout(sites, lead, config, checkpoint):
             continue
         axes = basis[[axis, 1 - axis]]
         local = (np.array([s.center for s in group]) - origin) @ axes.T
-        bands = _bands(local[:, 1], width * 0.65)
+        bands = _bands(local[:, 1], width * (0.36 if multi else 0.65))
         bands = [sorted(b, key=lambda i: local[i, 0]) for b in bands]
-        pitch = config['pitch_x' if axis == 0 else 'pitch_y'] or _pitch(
-            [d for b in bands for d in np.diff(local[b, 0])], width * 0.65
-        )
-        if pitch < width * 0.6:
-            continue
-        # BGA rows share a phase. Leads on opposite sides may be staggered.
-        phase = np.angle(np.exp(2j * np.pi * local[:, 0] / pitch).mean()) * pitch / (2 * np.pi)
-        for number, ids in enumerate(bands, 1):
-            checkpoint()
-            if len(ids) < 2:
+        fixed = config['pitch_x' if axis == 0 else 'pitch_y']
+        runs = []
+        if multi:
+            for band in bands:
+                checkpoint()
+                runs.extend(_local_runs(band, local, width, fixed, config))
+        else:
+            pitch = fixed or _pitch([d for b in bands for d in np.diff(local[b, 0])], width * 0.65)
+            if pitch < width * 0.6:
                 continue
-            x = local[ids, 0]
-            base = phase
-            if lead:
-                # Robust local phase, independent of which end of a row was found first.
-                base = np.angle(np.exp(2j * np.pi * x / pitch).mean()) * pitch / (2 * np.pi)
-            # A common BGA phase preserves whole-row offsets against the other rows.
+            # BGA rows share a phase. Leads on opposite sides may be staggered.
+            phases = np.exp(2j * np.pi * local[:, 0] / pitch)
+            common = phases.mean()
+            for ids in bands:
+                if len(ids) >= 2:
+                    base = np.angle(phases[ids].mean() if lead else common) * pitch / (2 * np.pi)
+                    runs.append((ids, pitch, base))
+        for number, (ids, pitch, base) in enumerate(runs, 1):
+            checkpoint()
             rail = np.median(local[ids, 1])
             slots = {}
             for i in ids:
@@ -266,6 +341,10 @@ def _layout(sites, lead, config, checkpoint):
                     site.expected += np.dot(target - site.expected, axes[0]) * axes[0]
                 site.label += f'{label}, шаг {pitch:.1f} px · '
             keys = sorted(slots)
+            if multi:
+                for k, sign in ((keys[0], -1), (keys[-1], 1)):
+                    last = origin + np.array([base + k * pitch, rail]) @ axes
+                    ends.append((last, last + sign * pitch * axes[0], pitch, dims, direction, label))
             for a, b in zip(keys, keys[1:]):
                 if b - a > config['max_gap'] + 1:
                     continue
@@ -284,6 +363,8 @@ def _layout(sites, lead, config, checkpoint):
                             pitch=pitch,
                         )
                     )
+    if multi:
+        _match_run_ends(sites, ends, config)
     return gaps
 
 
@@ -328,6 +409,7 @@ OUTSIDE_POLICIES = {
 
 
 DEFAULTS = dict(
+    multi_grid=True,
     discover=True,
     adaptive=True,
     min_count=3,
@@ -471,12 +553,16 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                 if site.conflict:
                     detail += ' · На этот узел претендуют несколько объектов'
             # No reliable row means no evidence for deletion. Never remove other classes.
+            protected = not new and site.near_end and not site.conflict
+            if protected:
+                detail += ' · У края участка сетки. Массовое удаление отключено'
             flags = dict(
+                protected=protected,
                 outside=outside,
                 conflict=site.conflict,
                 distance=site.distance,
                 unassigned=True,
-                deletable=outside and not new and len(classes) == 1,
+                deletable=outside and not protected and not new and len(classes) == 1,
             )
             if policy in ('keep', 'delete'):
                 if not new:

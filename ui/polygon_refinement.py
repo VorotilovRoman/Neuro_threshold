@@ -113,7 +113,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     if cancel.is_set():
         raise CancelledError()
     indices = [i for i, ann in enumerate(annotations) if is_geometry_row(ann)]
-    counts = dict(added=0, gaps=0, outside=0, conflicts=0, deleted=0, no_layout=0,
+    counts = dict(added=0, gaps=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
                   refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=int(not indices))
     updated = list(annotations)
     if not indices and parameters.get("layout") is None:
@@ -141,6 +141,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
         index = record['index']
         counts['outside'] += int(record.get('outside', False))
         counts['conflicts'] += int(record.get('conflict', False))
+        counts['protected'] += int(record.get('protected', False))
         allow_reviews = allow_outside if record.get('unassigned') else allow_regular
         if record.get('delete'):
             if not (delete_outside and record.get('deletable') and record.get('outside') and index in indices):
@@ -284,13 +285,18 @@ class _LayoutOptions(QWidget):
                                 'Если у узла несколько меток, приоритет у ближайшей исходной.')
         form.addRow('Объекты вне структуры:', self.outside)
         self.outside.currentIndexChanged.connect(changed)
-        for key, text in [('discover','Искать по всему снимку'),
+        for key, text in [('multi_grid','Несколько сеток БГА'),
+                          ('discover','Искать по всему снимку'),
                           ('adaptive','Учитывать локальный контраст'),('missing','Проверять пропуски в рядах'),
                           ('orient','Определять угол автоматически'),
                           ('exclude','Контролировать перекрытия'),('tips','Уточнять торцы'),
                           ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
             control = QCheckBox(text)
             control.setChecked(DEFAULTS[key])
+            if key == 'multi_grid':
+                control.setToolTip('Искать участки с разным шагом и смещением, включая внешний пояс и центр. '
+                                   'Для автоматического определения оставьте шаг X и Y на «Авто». '
+                                   'Спорные метки у краёв участков защищены от массового удаления.')
             control.toggled.connect(changed)
             form.addRow(control)
             self.controls[key] = control
@@ -318,6 +324,7 @@ class _LayoutOptions(QWidget):
             self.controls[key] = control
 
     def configure(self, lead):
+        self.controls['multi_grid'].setVisible(not lead)
         for key in ('tips','flanks','profile','tilt'):
             control = self.controls[key]
             control.setVisible(lead)
@@ -578,7 +585,9 @@ class PolygonRefinementDialog(QDialog):
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
             'ball': 'Поиск границы отдельного шарика с подгонкой эллипса.',
             'leads': 'Все ряды выводов снимка. Новые объекты появятся отдельно в списке.',
-            'balls': 'Поиск по всему снимку и проверка узлов сетки БГА. Пустые узлы не заполняются автоматически.',
+            'balls': ('Локальные участки с общим углом. Для разных шагов поясов оставьте X и Y на «Авто».'
+                      if self.layout_options.controls['multi_grid'].isChecked() else
+                      'Единая сетка БГА. Пустые узлы не заполняются автоматически.'),
             'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
         }[method])
         for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
@@ -769,6 +778,7 @@ class PolygonRefinementDialog(QDialog):
         empty = sum(len(r.get("empty_nodes", [])) for r in self.rows)
         outside = sum(bool(r.get('outside')) for r in self.rows)
         conflicts = sum(bool(r.get('conflict')) for r in self.rows)
+        protected = sum(bool(r.get('protected')) for r in self.rows)
         unstructured = any(r.get('unassigned') and not r.get('outside') for r in self.rows)
         manual = len(self.manual_replacements)
         added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
@@ -776,6 +786,7 @@ class PolygonRefinementDialog(QDialog):
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
                              + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
                                 if self.method.currentData() in ('balls','leads') else "")
+                             + (f" · Защищено у краёв: {protected}" if protected else "")
                              + ("\nСтруктура не определена. Удаление отключено." if unstructured else "")
                              + (f" · К удалению предложено: {len(self.pending_deletions)}" if self.pending_deletions else "")
                              + (f" · Новых: {added}" if added else "")
@@ -800,7 +811,10 @@ class PolygonRefinementDialog(QDialog):
     def _row_text(self, record, status):
         index = record['index']
         if record.get('outside'):
-            status += ' · конфликт узла' if record.get('conflict') else ' · вне структуры'
+            if record.get('protected'):
+                status += ' · край сетки, защищён'
+            else:
+                status += ' · конфликт узла' if record.get('conflict') else ' · вне структуры'
         elif record.get('unassigned'):
             status += ' · нет ряда'
         if record.get('addition'):

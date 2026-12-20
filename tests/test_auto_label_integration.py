@@ -563,6 +563,14 @@ with TemporaryDirectory() as directory:
         assert d.method.count()==7
         d.scope.setCurrentIndex(d.scope.findData('all'))
         d.method.setCurrentIndex(d.method.findData('balls'))
+        multi = d.layout_options.controls['multi_grid']
+        assert multi.isChecked() and not multi.isHidden()
+        d.method.setCurrentIndex(d.method.findData('leads'))
+        assert multi.isHidden()
+        d.method.setCurrentIndex(d.method.findData('balls'))
+        multi.click()
+        assert not d.layout_options.values()['multi_grid']
+        multi.click()
         d.layout_options.controls['class_id'].setValue(4)
         assert d.start_button.isEnabled() and d.round_oval.isHidden()
         d.start()

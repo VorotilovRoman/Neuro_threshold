@@ -433,7 +433,7 @@ class AutoLabelController(QObject):
                         self.status('BGA', ('Остановлено. ' if job.cancelled else 'Завершено. ') +
                             f"Снимков изменено: {stats['ok']}; пропущено: {stats['skip']}; ошибок: {stats['error']}. "
                             f"Добавлено новых: {stats['added']}; неподтверждённых пропусков: {stats['gaps']}; полигонов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; "
-                            f"вне структуры: {stats['outside']} (конфликты: {stats['conflicts']}); удалено: {stats['deleted']}; снимков без подтверждённого ряда: {stats['no_layout']}; "
+                            f"вне структуры: {stats['outside']} (конфликты: {stats['conflicts']}, защищено у краёв: {stats['protected']}); удалено: {stats['deleted']}; снимков без подтверждённого ряда: {stats['no_layout']}; "
                             f"разрешено вручную: {stats['manual']}; на проверку: {stats['review']}; пропущено по геометрии: {stats['invalid']}; "
                             f"без изменений: {stats['unchanged']}; снимков без объектов: {stats['no_objects']}. "
                             f"Время: {monotonic() - self.started_at:.1f} с. Изменения в памяти; Save All.")
@@ -562,6 +562,8 @@ class AutoLabelController(QObject):
             from utils_new.annotations.component_refinement import DEFAULTS, OUTSIDE_POLICIES
             cfg = {**DEFAULTS, **params['layout']}
             action = 'Восстановление рядов ножек.' if params.get('lead') else 'Восстановление сетки БГА.'
+            if not params.get('lead') and cfg['multi_grid']:
+                action += ' Локальные сетки БГА. Спорные метки у краёв участков защищены от удаления.'
             if cfg['discover'] or cfg['missing']:
                 action += ' Поиск может добавить новые полигоны, включая снимки без меток.'
             action += f" Вне структуры — «{OUTSIDE_POLICIES[cfg['outside']]}»."
@@ -621,7 +623,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(added=0, gaps=0, outside=0, conflicts=0, deleted=0, no_layout=0,
+            self.stats.update(added=0, gaps=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
                               refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
@@ -685,7 +687,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('added', 'gaps', 'outside', 'conflicts', 'deleted', 'no_layout',
+                for key in ('added', 'gaps', 'outside', 'protected', 'conflicts', 'deleted', 'no_layout',
                             'refined', 'smoothed', 'manual', 'invalid', 'review', 'unchanged', 'no_objects'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):

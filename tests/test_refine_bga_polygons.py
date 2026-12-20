@@ -629,6 +629,77 @@ class ArrayRefinementTests(unittest.TestCase):
                     cv2.circle(image,(x,y),12,14000,-1)
         return cv2.warpAffine(image,cv2.getRotationMatrix2D((150,150),angle,1),(300,300),borderValue=42000)
 
+    def test_nested_and_staggered_bga_patterns_on_rotated_image(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        image = np.full((400,400),200,np.uint8)
+        # Staggered outer rows, two side rails and a dense central block.
+        for y, shift in [(60,0),(90,24),(310,24),(340,0)]:
+            for i in range(6):
+                cv2.circle(image,(68+shift+48*i,y),8,40,-1)
+        for x in (60,90,310,340):
+            for y in range(125,276,30):
+                cv2.circle(image,(x,y),8,40,-1)
+        for i in range(5):
+            for j in range(5):
+                cv2.circle(image,(152+24*i,152+24*j),8,40,-1)
+        image = cv2.warpAffine(image,cv2.getRotationMatrix2D((200,200),17,1),
+                               (400,400),borderValue=200)
+        params = dict(ball=True,layout=dict(class_id=2))
+        _, records = run_refinement(image,[],[],params,Event())
+        self.assertEqual(len(records),73)
+        self.assertTrue(all(row['expected'] is not None for row in records))
+        self.assertFalse(any(row.get('empty_nodes') for row in records))
+        batch = refine_dataset_frame(image,[],params,Event())
+        self.assertEqual(batch.refinement_counts['added'],73)
+        self.assertEqual(batch.annotations,[r['replacement'] for r in records])
+
+    def test_local_run_asymmetric_missing_slots(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        image = np.full((100,240),200,np.uint8)
+        for i in range(7):
+            cv2.circle(image,(30+30*i,50),8,40,-1)
+        rows = [('detect',2,(30.5+30*i)/240,.505,18/240,.18) for i in (0,1,4,5,6)]
+        params = dict(ball=True,layout=dict(discover=False,max_gap=2))
+        result = refine_dataset_frame(image,rows,params,Event())
+        self.assertEqual(result.refinement_counts['added'],2)
+        self.assertEqual(result.refinement_counts['outside'],0)
+        params['layout']['max_gap'] = 1
+        limited = refine_dataset_frame(image,rows,params,Event())
+        self.assertEqual(limited.refinement_counts['added'],0)
+
+    def test_local_pitches_same_band_and_safe_transition(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame, run_refinement
+        image = np.full((160,390),200,np.uint8)
+        # A short irregular transition and a distant isolated label are distinct.
+        coords = [(x,55) for x in (25,55,85,115,161,183,205,227,249,291,321,351)]
+        coords += [(128,76),(366,130)]
+        rows = []
+        for x,y in coords:
+            cv2.circle(image,(x,y),8,40,-1)
+            rows.append(('detect',2,(x+.5)/390,(y+.5)/160,18/390,18/160))
+        params = dict(ball=True,layout=dict(discover=False,orient=False,outside='delete'))
+        _, records = run_refinement(image,rows,range(len(rows)),params,Event())
+        for record, pos in zip(records[:-2],coords[:-2]):
+            np.testing.assert_allclose(record['expected'],np.array(pos)+.5,atol=.01)
+        self.assertIn('30.0 px',records[0]['layout_detail'])
+        self.assertIn('22.0 px',records[5]['layout_detail'])
+        self.assertTrue(records[-2]['protected'] and not records[-2]['deletable'])
+        self.assertTrue(records[-1]['delete'])
+        batch = refine_dataset_frame(image,rows,params,Event())
+        self.assertEqual(batch.refinement_counts['protected'],1)
+        self.assertEqual(batch.refinement_counts['deleted'],1)
+        self.assertEqual(batch.refinement_counts['gaps'],0)
+        self.assertEqual(batch.annotations[-1],rows[-2])
+        params['layout'].update(pitch_x=30)
+        _, forced = run_refinement(image,rows,range(len(rows)),params,Event())
+        self.assertIsNone(forced[6]['expected'])
+        params['layout'].update(multi_grid=False,pitch_x=0)
+        _, single = run_refinement(image,rows,range(len(rows)),params,Event())
+        self.assertTrue(any(r['expected'] is None for r in single[:-2]))
+
     def test_unlabelled_rotated_board_and_batch(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame, run_refinement
