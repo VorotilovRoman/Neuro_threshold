@@ -168,7 +168,17 @@ def _split_lead_banks(mask, scale, config, checkpoint):
                     trial.append(Site((center + [x + 0.5, y + 0.5]) / scale, dims / scale, angle))
             if len(trial) < config['min_count'] or len(trial) > 5000:
                 continue
-            _layout(trial, True, config, checkpoint)
+            # Keep short sides provisionally. The final fit verifies the
+            # package together with the annotations and other detections.
+            if config['chip_count'] and config['min_count'] <= 3 and len(trial) >= 4:
+                _layout(trial, True, dict(config, min_count=2), checkpoint)
+                if len(trial) == 4 and not any(s.expected is not None for s in trial):
+                    theta = _orientation(trial, True) if config['orient'] else np.deg2rad(config['angle'])
+                    if _four_single_leads(trial, theta, config):
+                        for site in trial:
+                            site.expected = site.center
+            else:
+                _layout(trial, True, config, checkpoint)
             fitted = [
                 Site(s.center, s.dims, s.angle, discovery='bank') for s in trial if s.expected is not None
             ]
@@ -414,11 +424,14 @@ def _match_run_ends(sites, ends, config):
         site.label = f'{label}, край участка, шаг {pitch:.1f} px · '
 
 
-def _layout(sites, lead, config, checkpoint):
+def _layout(sites, lead, config, checkpoint, lead_region=None):
     """Robust row/column assignment in package coordinates; never move measured centers."""
     if len(sites) < 2:
         return []
-    theta = _orientation(sites, lead) if config['orient'] else np.deg2rad(config['angle'])
+    if lead_region is not None:
+        theta = np.arctan2(lead_region.axes[0, 1], lead_region.axes[0, 0])
+    else:
+        theta = _orientation(sites, lead) if config['orient'] else np.deg2rad(config['angle'])
     basis = _axes(theta)
     origin = np.median([s.center for s in sites], axis=0)
     typical = np.median([s.dims for s in sites], axis=0)
@@ -438,14 +451,28 @@ def _layout(sites, lead, config, checkpoint):
             continue
         axes = basis[[axis, 1 - axis]]
         local = (np.array([s.center for s in group]) - origin) @ axes.T
-        bands = _bands(local[:, 1], width * (0.36 if multi else 0.65))
-        bands = [sorted(b, key=lambda i: local[i, 0]) for b in bands]
+        if lead_region is None:
+            bands = _bands(local[:, 1], width * (0.36 if multi else 0.65))
+            bands = [sorted(b, key=lambda i: local[i, 0]) for b in bands]
         fixed = config['pitch_x' if axis == 0 else 'pitch_y']
         runs = []
-        if multi:
+        required = config['min_count']
+        if lead_region is not None:
+            # Reuse the selected sides. A second global fit can discard a short
+            # side or apply the pitch of a longer row to the opposite side.
+            for side in lead_region.rails:
+                if side.axis != axis:
+                    continue
+                ids = [i for i, site in enumerate(group) if lead_region.rail_for(site.center) is side]
+                if not ids:
+                    continue
+                phase = np.exp(2j * np.pi * local[ids, 0] / side.pitch).mean()
+                base = np.angle(phase) * side.pitch / (2 * np.pi)
+                runs.append((ids, side.pitch, base, min(required, side.support)))
+        elif multi:
             for band in bands:
                 checkpoint()
-                runs.extend(_local_runs(band, local, width, fixed, config))
+                runs.extend((*run, required) for run in _local_runs(band, local, width, fixed, config))
         else:
             pitch = fixed or _pitch([d for b in bands for d in np.diff(local[b, 0])], width * 0.65)
             if pitch < width * 0.6:
@@ -456,17 +483,18 @@ def _layout(sites, lead, config, checkpoint):
             for ids in bands:
                 if len(ids) >= 2:
                     base = np.angle(phases[ids].mean() if lead else common) * pitch / (2 * np.pi)
-                    runs.append((ids, pitch, base))
-        for number, (ids, pitch, base) in enumerate(runs, 1):
+                    runs.append((ids, pitch, base, required))
+        for number, (ids, pitch, base, minimum) in enumerate(runs, 1):
             checkpoint()
             rail = np.median(local[ids, 1])
             slots = {}
             for i in ids:
                 k = int(round((local[i, 0] - base) / pitch))
                 err = np.linalg.norm(local[i] - [base + k * pitch, rail])
-                if err <= config['offset'] * pitch and (k not in slots or err < slots[k][0]):
-                    slots[k] = err, i
-            if len(slots) < config['min_count']:
+                rank = (lead and group[i].index < 0, err)
+                if err <= config['offset'] * pitch and (k not in slots or rank < slots[k][0]):
+                    slots[k] = rank, i
+            if len(slots) < minimum:
                 continue
             dims = np.median([group[i].dims for _, i in slots.values()], axis=0)
             label = ('Ряд' if axis == 0 else 'Столбец') + f' {number}'
@@ -543,7 +571,7 @@ def _classify_sites(sites, gaps, config):
             site.conflict = True
 
 
-@dataclass
+@dataclass(eq=False)
 class _LeadRail:
     axis: int
     rail: float
@@ -560,47 +588,51 @@ class _LeadRegion:
     axes: np.ndarray
     rails: list
     outline: np.ndarray
-    typical: np.ndarray
 
-    def contains(self, center):
+    def rail_for(self, center):
         # The interior of the chip is not a search area for leads.
         xy = center @ self.axes.T
-        return any(
-            abs(xy[1 - r.axis] - r.rail) <= 0.75 * r.dims[1] and r.lo <= xy[r.axis] <= r.hi
-            for r in self.rails
-        )
+        for r in self.rails:
+            if abs(xy[1 - r.axis] - r.rail) <= 0.75 * r.dims[1] and r.lo <= xy[r.axis] <= r.hi:
+                return r
+        return None
+
+    def contains(self, center):
+        return self.rail_for(center) is not None
 
 
 def _lead_rails(sites, theta, config, checkpoint):
     """Split collinear rows at breaks before fitting a package-wide pitch."""
+    # At the default threshold, a pair is provisional until another side corroborates it.
+    required = 2 if config['min_count'] == 3 else config['min_count']
     axes = _axes(theta)
     rails = []
     for axis in (0, 1):
         direction = theta + (1 - axis) * np.pi / 2
         group = [s for s in sites if _angle_difference(s.angle, direction) <= np.deg2rad(config['tilt'])]
-        if len(group) < config['min_count']:
+        if len(group) < required:
             continue
         xy = np.array([s.center for s in group]) @ axes[[axis, 1 - axis]].T
         fixed = config['pitch_x' if axis == 0 else 'pitch_y']
         width = np.median([s.dims[1] for s in group])
         for band in _bands(xy[:, 1], 0.75 * width):
             checkpoint()
-            if len(band) < config['min_count']:
+            if len(band) < required:
                 continue
             ids = sorted(band, key=lambda i: xy[i, 0])
             span = np.median([group[i].dims[1] for i in ids])
             distances = np.diff(xy[ids, 0])
             pitch = fixed or _pitch(distances, span * 0.65)
-            if pitch < 0.6 * span or (not fixed and pitch > 5 * span):
+            if pitch < 0.6 * span or (not fixed and pitch > 9 * span):
                 continue
             # A long empty stretch must not join two unrelated chips.
             # A lone annotated end can still bound several missing slots.
             split = np.arange(1, len(ids))
-            two_runs = np.minimum(split, len(ids) - split) >= config['min_count']
+            two_runs = np.minimum(split, len(ids) - split) >= required
             max_steps = np.minimum(config['max_gap'] + 1.35, np.where(two_runs, 3.5, 5.5))
             cuts = np.flatnonzero(distances > max_steps * pitch) + 1
             for run in np.split(ids, cuts):
-                if len(run) < config['min_count']:
+                if len(run) < required:
                     continue
                 step = fixed or _pitch(np.diff(xy[run, 0]), span * 0.65)
                 if not step:
@@ -608,7 +640,7 @@ def _lead_rails(sites, theta, config, checkpoint):
                 phase = np.angle(np.exp(2j * np.pi * xy[run, 0] / step).mean()) * step / (2 * np.pi)
                 slots = (xy[run, 0] - phase) / step
                 valid = run[np.abs(slots - np.rint(slots)) <= config['offset']]
-                if len(np.unique(np.rint((xy[valid, 0] - phase) / step))) < config['min_count']:
+                if len(np.unique(np.rint((xy[valid, 0] - phase) / step))) < required:
                     continue
                 dims = np.median([group[i].dims for i in valid], axis=0)
                 rails.append(
@@ -626,6 +658,37 @@ def _lead_rails(sites, theta, config, checkpoint):
     return rails
 
 
+def _four_single_leads(sites, theta, config):
+    """One per side: require two aligned, perpendicular pairs sharing a centre."""
+    if config['min_count'] > 3 or len(sites) != 4:
+        return []
+    axes = _axes(theta)
+    dims = np.array([s.dims for s in sites])
+    if np.any(dims.max(axis=0) > 1.65 * dims.min(axis=0)):
+        return []
+    length, width = np.median(dims, axis=0)
+    centers, rails = [], []
+    for axis in (0, 1):
+        direction = theta + (1 - axis) * np.pi / 2
+        pair = [s for s in sites if _angle_difference(s.angle, direction) <= np.deg2rad(config['tilt'])]
+        if len(pair) != 2:
+            return []
+        xy = np.array([s.center for s in pair]) @ axes.T
+        if (
+            abs(xy[0, axis] - xy[1, axis]) > width
+            or not 1.5 * length <= abs(xy[0, 1 - axis] - xy[1, 1 - axis]) <= 8 * length
+        ):
+            return []
+        centers.append(xy.mean(axis=0))
+        for site, pos in zip(pair, xy):
+            rails.append(
+                _LeadRail(
+                    axis, pos[1 - axis], pos[axis], pos[axis], 2 * width, site.dims, int(site.index >= 0), 1
+                )
+            )
+    return rails if np.linalg.norm(centers[0] - centers[1]) <= width else []
+
+
 def _lead_regions(sites, config, checkpoint):
     """Group up to four sides, limiting extensions at the adjacent rows."""
     regions = []
@@ -638,10 +701,15 @@ def _lead_regions(sites, config, checkpoint):
             hist, edges = np.histogram(np.rad2deg(angles) % 90, bins=30, range=(0, 90))
             peak = np.deg2rad(edges[(hist + np.roll(hist, 1) + np.roll(hist, -1)).argmax()] + 1.5)
             near = np.abs(np.angle(np.exp(4j * (angles - peak)))) <= np.deg2rad(4 * max(5, config['tilt']))
-            theta = _orientation([s for s, ok in zip(remaining, near) if ok], True)
+            aligned = [s for s, ok in zip(remaining, near) if ok]
+            theta = _orientation(aligned, True)
         else:
+            aligned = remaining
             theta = np.deg2rad(config['angle'])
         rails = _lead_rails(remaining, theta, config, checkpoint)
+        if not rails:
+            anchors = [s for s in aligned if s.index >= 0]
+            rails = _four_single_leads(anchors if len(anchors) == 4 else aligned, theta, config)
         if not config['orient']:
             remaining = []
         else:
@@ -652,11 +720,17 @@ def _lead_regions(sites, config, checkpoint):
                 if not ok and abs(np.angle(np.exp(4j * (s.angle - theta)))) > np.deg2rad(4 * config['tilt'])
             ]
         axes = _axes(theta)
-        rails.sort(key=lambda r: (r.anchors, r.support, r.hi - r.lo), reverse=True)
+        rails.sort(
+            key=lambda r: (r.support >= config['min_count'], r.anchors, r.support, r.hi - r.lo), reverse=True
+        )
         while rails:
             checkpoint()
             first = rails.pop(0)
             sides = [first]
+            if first.support == 1:
+                # The cross was already checked as a whole.
+                sides.extend(rails)
+                rails.clear()
 
             # Pair opposite sides by overlap. Then either end of either
             # side can support a corner, even if a row is only half visible.
@@ -670,7 +744,12 @@ def _lead_regions(sites, config, checkpoint):
                 overlap = min(first.hi, r.hi) - max(first.lo, r.lo)
                 span = max(first.hi - first.lo, r.hi - r.lo)
                 gap = abs(r.rail - first.rail)
-                if overlap < 0.45 * span or not first.dims[0] <= gap <= 3 * (span + first.pitch):
+                short = min(r.support, first.support) == 2
+                max_gap = 3 * (span + first.pitch)
+                if overlap >= 0.75 * span:
+                    # Short, centred rows can leave most of each edge clear.
+                    max_gap = max(max_gap, 6 * min(first.dims[0], r.dims[0]))
+                if overlap < (0.75 if short else 0.45) * span or not first.dims[0] <= gap <= max_gap:
                     continue
                 opposite.append(
                     (gap / (span + first.pitch) + 2 * (1 - overlap / span) - min(5, r.anchors) * 0.2, r)
@@ -679,16 +758,32 @@ def _lead_regions(sites, config, checkpoint):
                 side = min(opposite, key=lambda item: item[0])[1]
                 sides.append(side)
                 rails.remove(side)
+            automatic = not config['pitch_x' if first.axis == 0 else 'pitch_y']
+            sparse = automatic and first.pitch > 5 * first.dims[1]
+            if (first.support < config['min_count'] or sparse) and len(sides) == 1:
+                continue
             parallel = sides.copy()
             for sign in (-1, 1):
                 corners = []
                 for r in rails:
                     if (
                         r.axis == first.axis
-                        or not compatible(r)
+                        or not 0.55 <= r.dims[1] / first.dims[1] <= 1.8
                         or sign * (r.rail - (first.lo + first.hi) / 2) <= 0
                     ):
                         continue
+                    # Different axes need not share a pitch. For wide corner
+                    # clearances check the full side against the opposite pair.
+                    if len(parallel) == 2:
+                        low, high = sorted(p.rail for p in parallel)
+                        mid = (low + high) / 2
+                        end = np.mean([p.lo if sign < 0 else p.hi for p in parallel])
+                        clearance = sign * (r.rail - end)
+                        spans_center = low - r.dims[1] <= r.lo < mid < r.hi <= high + r.dims[1]
+                        limit = max(3 * first.pitch, 0.5 * (high - low))
+                        if spans_center and -first.dims[1] <= clearance <= limit:
+                            error = (abs((r.hi + r.lo) / 2 - mid) + abs(clearance)) / (high - low)
+                            corners.append((error - 0.2 * min(6, r.anchors), r))
                     for other in parallel:
                         dx = abs(r.rail - (other.lo if sign < 0 else other.hi)) / other.pitch
                         dy = min(abs(other.rail - r.lo), abs(other.rail - r.hi)) / r.pitch
@@ -698,24 +793,32 @@ def _lead_regions(sites, config, checkpoint):
                     side = min(corners, key=lambda item: item[0])[1]
                     sides.append(side)
                     rails.remove(side)
-            # Stop half a pitch before each perpendicular row. Never let
+            # Stop up to half a pitch before each perpendicular row. Never let
             # an apparent lead at a corner extend a row beyond the package.
             corners = []
+            extents = {side: (side.lo, side.hi) for side in sides}
             for r in sides:
                 mid = (r.lo + r.hi) / 2
                 r.lo -= 0.45 * r.pitch
                 r.hi += 0.45 * r.pitch
                 for s in sides:
                     if s.axis != r.axis:
+                        # Where the adjacent row ends well short of the
+                        # corner, only the physical half-width needs room.
+                        lo, hi = extents[s]
+                        separation = max(lo - r.rail, r.rail - hi)
+                        clearance = min(0.5 * r.pitch, 1.5 * r.dims[1])
+                        if separation > r.dims[0]:
+                            clearance = min(clearance, 0.5 * r.dims[1])
                         if s.rail < mid:
-                            r.lo = max(r.lo, s.rail + 0.5 * r.pitch)
+                            r.lo = max(r.lo, s.rail + clearance)
                         else:
-                            r.hi = min(r.hi, s.rail - 0.5 * r.pitch)
+                            r.hi = min(r.hi, s.rail - clearance)
                 for x in (r.lo, r.hi):
                     for y in (r.rail - r.dims[0] / 2, r.rail + r.dims[0] / 2):
                         corners.append([x, y] @ axes[[r.axis, 1 - r.axis]])
             outline = cv2.convexHull(np.float32(corners)).reshape(-1, 2)
-            regions.append(_LeadRegion(axes, sides, outline, np.median([r.dims for r in sides], axis=0)))
+            regions.append(_LeadRegion(axes, sides, outline))
     regions.sort(
         key=lambda r: (
             sum(s.anchors for s in r.rails),
@@ -883,6 +986,13 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     else:
         options = dict(options)
         options.pop('smooth_contour', None)
+
+    def original_bounds(points, length):
+        pad = max(4, length * options['margin'])
+        lo = np.maximum(0, np.floor(points.min(axis=0) - pad)).astype(int)
+        hi = np.minimum([w, h], np.ceil(points.max(axis=0) + pad)).astype(int)
+        return (*lo, *hi)
+
     originals, sites, results = {}, [], []
     for index in indices:
         if index not in rows:
@@ -906,7 +1016,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                     replacement=None,
                     status='unchanged',
                     reason='excluded_site',
-                    bounds=None,
+                    bounds=original_bounds(points, length),
                     candidate=None,
                 )
             )
@@ -972,11 +1082,17 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             if i % 64 == 0:
                 checkpoint()
             for number, region in enumerate(regions, 1):
-                if not region.contains(site.center):
-                    continue
+                if lead:
+                    side = region.rail_for(site.center)
+                    if side is None:
+                        continue
+                    typical = side.dims
+                else:
+                    if not region.contains(site.center):
+                        continue
+                    typical = region.typical
                 if site.index < 0 and np.any(
-                    np.abs(site.dims / region.typical - 1)
-                    > [max(0.42, cfg['length']), max(0.42, cfg['width'])]
+                    np.abs(site.dims / typical - 1) > [max(0.42, cfg['length']), max(0.42, cfg['width'])]
                 ):
                     continue
                 site.package = number
@@ -989,7 +1105,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                         original=rows[site.index][1],
                         replacement=None,
                         candidate=None,
-                        bounds=None,
+                        bounds=original_bounds(rows[site.index][1], site.dims[0]),
                         status='unchanged',
                         reason='outside_package' if regions else 'no_package',
                     )
@@ -998,8 +1114,9 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
     else:
         groups = [sites]
     gaps = []
-    for group in groups:
-        local_gaps = _layout(group, lead, cfg, checkpoint)
+    for i, group in enumerate(groups):
+        lead_region = regions[i] if lead and regions else None
+        local_gaps = _layout(group, lead, cfg, checkpoint, lead_region)
         _classify_sites(group, local_gaps, cfg)
         if regions and group:
             number = group[0].package
@@ -1057,9 +1174,6 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
             )
             if policy in ('keep', 'delete'):
                 if not new:
-                    pad = max(4, dims[0] * options['margin'])
-                    lo = np.maximum(0, np.floor(original.min(axis=0) - pad)).astype(int)
-                    hi = np.minimum([w, h], np.ceil(original.max(axis=0) + pad)).astype(int)
                     results.append(
                         dict(
                             flags,
@@ -1067,7 +1181,7 @@ def refine_array(image, rows, indices, config, lead, options, alternate, checkpo
                             original=original,
                             candidate=None,
                             replacement=None,
-                            bounds=(*lo, *hi),
+                            bounds=original_bounds(original, dims[0]),
                             layout_detail=detail,
                             status='unchanged',
                             reason=reason,
@@ -1236,8 +1350,6 @@ def overview(image, records):
                 cv2.LINE_AA,
             )
     for row in sorted(records, key=lambda r: bool(r.get('outside'))):
-        if row.get('reason') == 'outside_package':
-            continue
         tint = (50, 210, 50) if row['replacement'] is not None else (220, 50, 240)
         for p, color in ((row['original'], (0, 140, 255)), (row['candidate'], tint)):
             if p is not None:

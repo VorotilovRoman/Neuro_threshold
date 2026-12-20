@@ -346,6 +346,10 @@ class _LayoutOptions(QWidget):
             self.controls[key] = control
 
     def configure(self, lead):
+        self.controls['min_count'].setToolTip(
+            'При 3 учитываются также две противоположные пары или четыре одиночных вывода '
+            'по сторонам корпуса. Для этого укажите количество микросхем больше нуля.'
+            if lead else 'Минимальное число объектов в ряду сетки.')
         self.controls['multi_grid'].setVisible(not lead)
         self.controls['chip_count'].setVisible(lead)
         self.layout().labelForField(self.controls['chip_count']).setVisible(lead)
@@ -919,9 +923,10 @@ class PolygonRefinementDialog(QDialog):
         limit = int(self.layout_options.controls['chip_count' if leads else 'bga_count'].value())
         if self.method.currentData() in ('balls', 'leads') and limit:
             packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
-            skipped = sum(r.get('reason') == 'outside_package' for r in self.rows)
+            original_count = sum(not r.get('addition') for r in self.rows)
+            skipped = sum(r.get('reason') in ('no_package','outside_package','excluded_site') for r in self.rows)
             name = 'Микросхем' if leads else 'БГА'
-            prefix += f'{name} в обработке: {packages} из {limit} · Меток вне областей: {skipped}\n'
+            prefix += f'{name} в обработке: {packages} из {limit} · Исходных меток: {original_count} · Сохранено вне поиска: {skipped}\n'
         self.summary.setText(prefix + f"Уточнено: {counts['refined'] - rounded - added} · {operation}: {rounded} · "
                              f"Проверить: {counts['review'] - manual} · Без изменений: {counts['unchanged']}"
                              + (f" · Пустых позиций: {empty} · Вне структуры (красные): {outside} · Конфликтов: {conflicts}"
@@ -955,6 +960,9 @@ class PolygonRefinementDialog(QDialog):
             status = f"{name} {record['package']} · {status}"
         elif record['reason'] in ('no_package','outside_package'):
             status = 'Корпус не найден' if record['reason'] == 'no_package' else 'Вне выбранных корпусов'
+            status += ' · сохранена'
+        elif record['reason'] == 'excluded_site':
+            status = 'Не прошла фильтр · сохранена'
         if record.get('outside'):
             if record.get('protected'):
                 status += ' · край сетки, защищён'

@@ -1069,6 +1069,96 @@ class ArrayRefinementTests(unittest.TestCase):
             self.assertEqual(refine_dataset_frame(image,labels,params,Event()).annotations,[manual])
         self.assertEqual(labels[0][0],'segment')
 
+    @staticmethod
+    def lead_package(nx, ny, angle=0, shared=False, steps=None):
+        image = np.full((420,420),210,np.uint8)
+        matrix = cv2.getRotationMatrix2D((210,210),angle,1)
+        if shared:
+            cv2.rectangle(image,(96,96),(324,324),40,-1)
+        labels = []
+        dx,dy = steps or (100 if nx==2 else 36,66)
+        for axis, count, step in [(0,nx,dx),(1,ny,dy)]:
+            for sign in (-1,1):
+                for i in range(count):
+                    center = np.array([210+(i-(count-1)/2)*step,210+sign*135],int)
+                    half = np.array([7,23])
+                    if axis:
+                        center,half = center[::-1],half[::-1]
+                    cv2.rectangle(image,tuple(center-half),tuple(center+half),40,-1)
+                    points = cv2.boxPoints((tuple(center+.5),tuple((2*half+1).astype(float)),0))
+                    points = points @ matrix[:,:2].T + matrix[:,2]
+                    labels.append(('obb',3,(points/420).ravel().tolist()))
+        return cv2.warpAffine(image,matrix,(420,420),borderValue=210), labels
+
+    def test_four_sides_independent_pitches_and_short_sides(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for nx,ny,angle in [(4,4,0),(4,4,17),(5,2,0)]:
+            image, labels = self.lead_package(nx,ny,angle)
+            for anchors in ([],labels[:2*nx],labels):
+                with self.subTest(nx=nx,ny=ny,angle=angle,anchors=len(anchors)):
+                    rows = refine_annotations(image,anchors,range(len(anchors)),lead=True,layout={})
+                    self.assertEqual(len(rows),len(labels))
+                    self.assertEqual(sum(bool(r.get('addition')) for r in rows),len(labels)-len(anchors))
+                    self.assertTrue(all(r.get('package')==1 and r.get('replacement') for r in rows))
+                    for side,n in [('Верх',nx),('Низ',nx),('Слева',ny),('Справа',ny)]:
+                        self.assertEqual(sum(r['layout_detail'].startswith(side) for r in rows),n)
+
+    def test_four_sides_wide_and_narrow_corner_clearances(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for steps in [(20,20),(36,84)]:
+            image, labels = self.lead_package(4,4,steps=steps)
+            rows = refine_annotations(image,[],[],lead=True,layout={})
+            self.assertEqual(sum(bool(r.get('replacement')) for r in rows),len(labels),steps)
+
+    def test_shared_pad_short_sides(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for nx,ny in [(5,2),(2,0),(1,1)]:
+            with self.subTest(nx=nx,ny=ny):
+                image, labels = self.lead_package(nx,ny,shared=True)
+                rows = refine_annotations(image,[],[],lead=True,layout={})
+                self.assertEqual(len(rows),len(labels))
+                self.assertTrue(all(r.get('replacement') and r['discovery']=='bank' for r in rows))
+
+    def test_four_leads_require_support_and_preserve_existing_labels(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        from utils_new.annotations.component_refinement import overview
+        for nx,ny,angle in [(2,0,0),(2,0,17),(1,1,0),(1,1,17)]:
+            image, labels = self.lead_package(nx,ny,angle)
+            for anchors in ([],labels[:2],labels):
+                with self.subTest(nx=nx,ny=ny,angle=angle,anchors=len(anchors)):
+                    params = dict(lead=True,layout=dict(class_id=3))
+                    batch = refine_dataset_frame(image,anchors,params,Event())
+                    self.assertEqual(len(batch.annotations),4)
+                    self.assertEqual(batch.refinement_counts['added'],4-len(anchors))
+                    self.assertEqual(batch.refinement_counts['refined'],len(anchors))
+                    again = refine_dataset_frame(image,batch.annotations,params,Event())
+                    self.assertEqual(again.refinement_counts['added'],0)
+                    self.assertEqual(len(again.annotations),4)
+        image, labels = self.lead_package(2,0)
+        image[210:] = 210
+        self.assertEqual(refine_annotations(image,[],[],lead=True,layout={}),[])
+        rows = refine_annotations(image,labels[:2],[0,1],lead=True,layout={})
+        self.assertTrue(all(r['reason']=='no_package' and r['bounds'] for r in rows))
+        image, labels = self.lead_package(4,4)
+        outside = ('detect',3,25/420,25/420,12/420,40/420)
+        excluded = ('detect',6,210/420,210/420,30/420,30/420)
+        anchors = labels[:8]+[outside,excluded]
+        params = dict(lead=True,layout=dict(class_id=3,outside='delete'))
+        rows = refine_annotations(image,anchors,range(len(anchors)),**params)
+        canvas = overview(image,rows)
+        for index, reason in [(8,'outside_package'),(9,'excluded_site')]:
+            row = next(r for r in rows if r['index']==index)
+            self.assertEqual(row['reason'],reason)
+            self.assertIsNotNone(row['bounds'])
+            x,y = np.rint(row['original'][0]).astype(int)
+            np.testing.assert_array_equal(canvas[y,x],[0,140,255])
+        batch = refine_dataset_frame(image,anchors,params,Event())
+        self.assertEqual(batch.annotations[8:10],[outside,excluded])
+        self.assertEqual(batch.refinement_counts['deleted'],0)
+        self.assertEqual(batch.refinement_counts['added'],8)
+
     def test_four_rows_do_not_include_central_pad(self):
         from utils_new.annotations.bga_refinement import refine_annotations
         image = np.full((340,340),210,np.uint8)
