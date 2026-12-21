@@ -111,6 +111,7 @@ class Site:
     package: int = 0
     discovery: str = 'scan'
     side: str = ''
+    row_id: int = 0
 
 
 def _split_lead_banks(mask, scale, config, checkpoint):
@@ -551,6 +552,7 @@ def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
                 site = group[slots[k][1]]
                 if lead:
                     site.side = side_name
+                    site.row_id = number
                 target = origin + np.array([base + k * pitch, rail]) @ axes
                 if site.expected is None:
                     site.expected = target
@@ -581,6 +583,8 @@ def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
                             typical=dims,
                             direction=direction,
                             gap=True,
+                            side=side_name if lead else '',
+                            row_id=number if lead else 0,
                             label=label + ' · пропуск · ',
                             pitch=pitch,
                         )
@@ -1118,6 +1122,8 @@ DEFAULTS = dict(
     pitch_y=0.0,
     offset=0.28,
     tilt=12.0,
+    area_tolerance=0.30,
+    shape_tolerance=0.25,
     width=0.30,
     length=0.30,
     minimum=6.0,
@@ -1226,6 +1232,46 @@ def _grow_packages(sites, regions, cfg, lead, image, alternate, options, checkpo
     return regions, passes
 
 
+def _compare_candidates(records, config, checkpoint):
+    """Compare observed contours before template fitting or axis-aligned box conversion."""
+    groups = {}
+    for row in records:
+        if 'measurement' in row:
+            key = (row['package'], row['class_id'], row.get('lead_side'), row['row_id'])
+            groups.setdefault(key, []).append(row)
+
+    limits = np.array([config['area_tolerance'], config['shape_tolerance'], config['shape_tolerance']])
+    for group in groups.values():
+        checkpoint()
+        if len(group) < 4:
+            continue
+        points = np.array([r['expected'] for r in group])
+        pitches = np.array([r['pitch'] for r in group])
+        values = np.array([r['measurement'] for r in group])
+        # A package can contain several lattices. Bound work and avoid comparing
+        # different pitches or distant sections across an unpopulated region.
+        distances, indices = cKDTree(points).query(points, k=min(25, len(group)))
+        for i, row in enumerate(group):
+            if i % 64 == 0:
+                checkpoint()
+            ids = indices[i]
+            nearby = ids[(ids != i) & (distances[i] <= 5 * pitches[i])
+                         & (np.abs(pitches[ids] / pitches[i] - 1) <= 0.15)][:12]
+            if len(nearby) < 3:
+                continue
+            # All comparisons use the same frozen observations, never the results
+            # of earlier filtering. One anomalous contour cannot set its own norm.
+            typical = np.median(values[nearby], axis=0)
+            delta = values[i] / typical - 1
+            row['candidate_stats'] = dict(neighbors=len(nearby), median=typical.tolist(), delta=delta.tolist())
+            exceeded = (limits > 0) & (np.abs(delta) > limits)
+            if exceeded.any():
+                row['outlier'] = [key for key, flag in zip(('area', 'aspect', 'fill'), exceeded) if flag]
+                if row['status'] == 'review':
+                    row['search_reason'] = row['reason']
+                row.update(status='review', reason='candidate_outlier', replacement=None)
+
+
 def _package_order(record):
     side = record.get('lead_side')
     sequence = {'Верх': 0, 'Справа': 1, 'Низ': 2, 'Слева': 3}
@@ -1241,6 +1287,9 @@ def refine_array(
     """Generate review records for original labels and new, independently measured sites."""
     review_only = review_only or {}
     cfg = {**DEFAULTS, **config}
+    for key in ('area_tolerance', 'shape_tolerance'):
+        if not 0 <= cfg[key] <= 2:
+            raise ValueError('Допуск сравнения кандидатов должен быть от 0 до 200 %')
     policy = cfg['outside']
     if policy not in OUTSIDE_POLICIES:
         raise ValueError('Неизвестное действие для объектов вне структуры')
@@ -1536,6 +1585,11 @@ def refine_array(
             if new and site.package and not regions[site.package - 1].contains(actual):
                 continue
             if fitted:
+                area = cv2.contourArea(candidate.astype(np.float32))
+                length, width = measured_dims
+                if area > 0 and width > 0 and site.pitch > 0:
+                    flags.update(measurement=(area, float(length / width), float(area / (length * width))),
+                                 pitch=site.pitch, row_id=site.row_id)
                 delta = actual - site.expected
                 detail += f'ΔX {delta[0]:+.1f}, ΔY {delta[1]:+.1f} px'
                 if lead and not new:
@@ -1618,6 +1672,7 @@ def refine_array(
                 expected=site.expected,
             )
         )
+    _compare_candidates(results, cfg, checkpoint)
     if count and results:
         if automatic:
             # Keep the order and provisional IDs identical in preview and batch.
@@ -1662,6 +1717,8 @@ def overview(image, records):
             )
     for row in sorted(records, key=lambda r: bool(r.get('outside'))):
         tint = (50, 210, 50) if row['replacement'] is not None else (220, 50, 240)
+        if row.get('outlier'):
+            tint = (0, 0, 255)
         for p, color in ((row['original'], (0, 140, 255)), (row['candidate'], tint)):
             if p is not None:
                 if row.get('outside'):

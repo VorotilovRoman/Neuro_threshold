@@ -243,7 +243,8 @@ app = QApplication([])
 with TemporaryDirectory() as tmp:
     QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tmp)
     for mode, action in [(None,'general'), ('balls','cancel'), ('leads','apply'), ('balls','batch')]:
-        image = ArrayRefinementTests.board(mode=='leads')
+        image = (ArrayRefinementTests.atypical_board(False) if action == 'cancel'
+                 else ArrayRefinementTests.board(mode=='leads'))
         path = str(Path(tmp)/(action+'.png'))
         assert cv2.imwrite(path,image)
         owner = Labeler()
@@ -284,7 +285,18 @@ with TemporaryDirectory() as tmp:
                 assert d.apply_button.isEnabled() and d.passes.value() == 3
                 assert 'Макс. проходов = 3' in d.parameters_text()
                 assert 'Проходов: 1' in d.summary.text()
+                assert 'Допуск площади' in d.parameters_text() and 'Допуск формы' in d.parameters_text()
                 if action=='cancel':
+                    assert 'Отклонений: 1' in d.summary.text(),d.summary.text()
+                    assert d.next_outlier.isVisible()
+                    d.next_outlier.click()
+                    selected = d.list.currentRow()
+                    assert d.rows[selected]['outlier']==['aspect']
+                    assert 'медиана соседей' in d.detail.text()
+                    d.force_all()
+                    assert selected in d.pending_reviews
+                    d.force_button.click()
+                    assert d.list.item(selected).checkState()==Qt.Checked
                     d.reject()
                 elif action=='apply':
                     item = next(i for i,r in enumerate(d.rows) if r['index']==0)
@@ -810,6 +822,66 @@ class ArrayRefinementTests(unittest.TestCase):
                 else:
                     cv2.circle(image,(x,y),12,14000,-1)
         return cv2.warpAffine(image,cv2.getRotationMatrix2D((150,150),angle,1),(300,300),borderValue=42000)
+
+    @classmethod
+    def atypical_board(cls, lead):
+        image = cls.board(lead)
+        cv2.rectangle(image, (130,40), (170,99), 42000, -1)
+        if lead:
+            cv2.rectangle(image, (145,52), (155,88), 14000, -1)
+        else:
+            cv2.ellipse(image, (150,70), (10,13), 0, 0, 360, 14000, -1)
+        return image
+
+    def test_measured_candidate_filter_precedes_template_box_and_batch_consent(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for lead, metric, n in [(True, 'area', 10), (False, 'aspect', 25)]:
+            with self.subTest(lead=lead):
+                image = self.atypical_board(lead)
+                layout = dict(package_search=True, source='template')
+                params = dict(lead=lead, ball=not lead, layout=layout, output_kind='detect')
+                rows = refine_annotations(image, [], [], **params)
+                self.assertEqual(len(rows), n)
+                odd, = [r for r in rows if r.get('outlier')]
+                self.assertEqual(odd['outlier'], [metric])
+                self.assertEqual(odd['candidate_stats']['neighbors'], 4 if lead else 12)
+                self.assertTrue(odd['template'])
+                self.assertIsNone(odd['replacement'])
+                self.assertEqual(odd['status'], 'review')
+                self.assertEqual(len(odd['candidate']), 4)
+                batch = refine_dataset_frame(image, [], dict(params, allow_all_reviews=True), Event())
+                self.assertEqual(batch.refinement_counts['compared'], n)
+                self.assertEqual(batch.refinement_counts['outliers'], 1)
+                self.assertEqual(len(batch.annotations), n-1)
+                layout['area_tolerance' if lead else 'shape_tolerance'] = 0
+                restored = refine_annotations(image, [], [], **params)
+                self.assertTrue(all(r['replacement'] for r in restored))
+
+    def test_atypical_existing_label_is_preserved(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        original = ('detect', 0, .5, 70/300, 21/300, 27/300)
+        batch = refine_dataset_frame(self.atypical_board(False), [original],
+                                     dict(ball=True, layout=dict(package_search=True), allow_all_reviews=True), Event())
+        self.assertEqual(batch.refinement_counts['outliers'], 1)
+        self.assertEqual(batch.annotations[0], original)
+        self.assertEqual(len(batch.annotations), 25)
+
+    def test_candidate_stats_separate_packages_rows_classes_and_pitches(self):
+        from utils_new.annotations.component_refinement import _compare_candidates, DEFAULTS
+        def entry(i, **changes):
+            row = dict(package=1, class_id=0, row_id=1, pitch=20, expected=[20*i, 0],
+                       measurement=(80., 3., .9), status='refined', replacement=True)
+            row.update(changes)
+            return row
+        rows = [entry(i) for i in range(3)] + [entry(3, measurement=(80., 3., .5))]
+        rows.extend([entry(4, package=2), entry(4, row_id=2), entry(4, class_id=1), entry(4, pitch=28)])
+        _compare_candidates(rows, DEFAULTS, lambda: None)
+        self.assertEqual(rows[3]['outlier'], ['fill'])
+        self.assertEqual(rows[3]['candidate_stats']['neighbors'], 3)
+        self.assertTrue(all('candidate_stats' not in r for r in rows[4:]))
 
     def test_package_search_separates_aligned_and_rotated_neighbors(self):
         from utils_new.annotations.bga_refinement import refine_annotations
