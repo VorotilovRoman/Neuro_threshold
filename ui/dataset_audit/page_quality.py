@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -87,7 +88,7 @@ def build_quality(parent):
     parent.quality_canvas.setMinimumHeight(340)
     qc.addWidget(parent.quality_canvas, 1)
 
-    parent.btn_run_quality = QPushButton("Запустить анализ")
+    parent.btn_run_quality = ProcessButton("Запустить анализ")
     parent.btn_stop_quality = QPushButton("⏹ Остановить")
     parent.btn_stop_quality.setEnabled(False)
 

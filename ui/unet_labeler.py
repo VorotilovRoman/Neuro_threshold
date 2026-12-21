@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui import dataset_source
-from ui.workspace_ui import compact_parameters
+from ui.workspace_ui import compact_parameters, ProcessButton
 from ui.operation_progress import track_task
 from ui.segmentation.jobs import BackgroundTask
 from ui.segmentation.preprocessing import calculation_options, signature
@@ -54,7 +54,7 @@ class UnetLabelerPanel(QWidget):
                     ('Порог:', self.threshold), ('Класс:', self.class_id), ('Мин. px²:', self.area)))
         self.replace = QCheckBox('Заменить текущую разметку')
         form.addRow(self.replace)
-        self.run = QPushButton('Предпросмотр')
+        self.run = ProcessButton('Предпросмотр')
         self.accept = QPushButton('Принять разметку')
         buttons = QHBoxLayout()
         buttons.addWidget(self.run)

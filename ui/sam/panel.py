@@ -12,7 +12,7 @@ from ui.segmentation.prompt_tools import PromptTools
 from ui.dataset_source import tag_file_action
 
 
-from ui.workspace_ui import compact_parameters
+from ui.workspace_ui import compact_parameters, ProcessButton
 
 
 class AutoLabelStack(QStackedWidget):
@@ -150,7 +150,7 @@ class SamPanel(QWidget):
                                         ('Оценка:', self.score), ('Мин. px²:', self.area)))
         self.replace = QCheckBox("Заменить все аннотации на снимке")
         form.addRow(self.replace)
-        self.run = QPushButton("Предпросмотр")
+        self.run = ProcessButton("Предпросмотр")
         self.run.setToolTip("Вычислить маски по текущим подсказкам, не изменяя аннотации.")
         self.accept = QPushButton("Принять результат")
         self.accept.setEnabled(False)

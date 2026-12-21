@@ -866,16 +866,11 @@ class DatasetPreparationWindow(DatasetLoaderMixin, QMainWindow):
         self.generator_thread.start()
 
     def _set_generate_button_active(self, active):
+        self.generate_btn.setText("Генерация…" if active else "Создать датасет")
         if active:
             self.generate_btn.setEnabled(False)
-            self.generate_btn.setText("Генерация...")
-            self.generate_btn.setStyleSheet(
-                "background-color: orange; color: black; font-weight: bold;"
-            )
         else:
-            self.generate_btn.setEnabled(True)
-            self.generate_btn.setText("Generate Dataset")
-            self.generate_btn.setStyleSheet("")
+            self.update_generate_button_state()
 
     def on_cancel_generation(self):
         if self.generator_thread and self.generator_thread.isRunning():

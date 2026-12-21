@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 from utils_new.autoreseach_utils.search_space import combination_count
 from utils_new.autoreseach_utils.search import run_search
 from ui.operation_progress import ToolbarProgress
@@ -24,7 +25,7 @@ class AutoResearchPanel(QWidget):
         owner.auto_research_panel = self
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
-        owner.auto_button = QPushButton("Запустить автоподбор")
+        owner.auto_button = ProcessButton("Запустить автоподбор")
         owner.configure_auto_button = QPushButton("Диапазоны автоподбора")
         row.addWidget(owner.auto_button)
         row.addWidget(owner.configure_auto_button)

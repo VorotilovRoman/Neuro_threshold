@@ -5,6 +5,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
                             QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget,
                             QVBoxLayout, QWidget)
+from ui.workspace_ui import ProcessButton
 
 from path_setup import get_project_root
 from ui import dataset_source as sources
@@ -64,7 +65,7 @@ class AutoencoderTrainWidget(BaseTrainWidget):
         self.source_widget.button('folder').clicked.connect(self._choose_folder)
         self.source_widget.button('ae_images_yaml').clicked.connect(self._choose_yaml)
         forms['data'].addRow(self.source_widget)
-        self.check_source = QPushButton('Проверить источники снимков')
+        self.check_source = ProcessButton('Проверить источники снимков')
         forms['data'].addRow(self.check_source)
         self.source_info = self._hint(forms['data'],
             'Маски объектов/TXT не нужны и не читаются. Для калибровки нужны только нормальные снимки. '

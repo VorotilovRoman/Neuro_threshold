@@ -1,6 +1,7 @@
 """Dataset analysis UI page construction."""
 
 from PyQt5.QtWidgets import QCheckBox, QLabel, QPushButton, QTextBrowser, QVBoxLayout, QWidget
+from ui.workspace_ui import ProcessButton
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -48,10 +49,7 @@ def build_report(parent):
     parent.report_summary.setPlainText("После сохранения здесь появятся сводка P0/P1/P2 и рекомендации для подготовки датасета.")
     rc.addWidget(parent.report_summary, 1)
     from ui.dataset_source import tag_file_action
-    parent.btn_generate_report = tag_file_action(QPushButton("💾 Сгенерировать .md отчёт"), "output")
-    parent.btn_generate_report.setStyleSheet(
-        "background-color: #673AB7; color: white; font-weight: bold;"
-    )
+    parent.btn_generate_report = tag_file_action(ProcessButton("💾 Сгенерировать .md отчёт"), "output")
     parent.btn_open_report_folder = QPushButton("📂 Открыть папку отчёта")
     parent.btn_open_report_folder.setToolTip(
         "Открыть папку с последним отчётом (.md) и assets"

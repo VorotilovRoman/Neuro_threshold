@@ -23,6 +23,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui import dataset_source as source_dialogs
 
@@ -186,7 +187,7 @@ class BaseTrainWidget(QWidget):
     def add_buttons(self):
         self.buttons_widget = QWidget()
         btn_layout = QHBoxLayout(self.buttons_widget)
-        self.run_btn = QPushButton("Запустить обучение")
+        self.run_btn = ProcessButton("Запустить обучение")
         self.stop_btn = QPushButton("Остановить обучение")
         self.stop_btn.setEnabled(False)
         self.run_btn.setToolTip("Запустить обучение с параметрами всех страниц и выбранного пресета.")

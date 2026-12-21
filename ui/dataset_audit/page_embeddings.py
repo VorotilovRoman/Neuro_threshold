@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -51,7 +52,7 @@ def build_embeddings(parent):
     parent.cluster_toolbar = NavigationToolbar(parent.cluster_canvas, parent)
     cc.addWidget(parent.cluster_toolbar)
 
-    parent.btn_run_cluster = QPushButton("Кластеризовать эмбеддинги")
+    parent.btn_run_cluster = ProcessButton("Кластеризовать эмбеддинги")
     parent.btn_stop_cluster = QPushButton("⏹ Остановить")
     parent.btn_stop_cluster.setEnabled(False)
 

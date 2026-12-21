@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 
 class AnalysisPages(QWidget):
@@ -103,7 +104,7 @@ def build_overview(owner):
     note.setWordWrap(True)
     layout.addWidget(note)
     actions = QHBoxLayout()
-    owner.btn_run_basic = QPushButton("Запустить базовую проверку")
+    owner.btn_run_basic = ProcessButton("Запустить базовую проверку")
     owner.btn_stop_basic = QPushButton("Остановить")
     owner.btn_stop_basic.setEnabled(False)
     actions.addWidget(owner.btn_run_basic)

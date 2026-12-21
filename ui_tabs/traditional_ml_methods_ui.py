@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ui.morphology_ui import MorphologyWidget
-from ui.workspace_ui import compact_parameters
+from ui.workspace_ui import compact_parameters, ProcessButton
 from ui.segmentation.panels import ResultPanel, begin_layout, finish_layout
 
 
@@ -91,7 +91,7 @@ def setup_traditional_ml_ui(parent):
     # Горизонтальный ряд: комбобокс + кнопка поиска K
     cluster_combo_layout = QHBoxLayout()
     cluster_combo_layout.addWidget(parent.cluster_combo, 1)
-    parent.find_best_k_btn = QPushButton("Оценить K (эвристика локтя)")
+    parent.find_best_k_btn = ProcessButton("Оценить K (эвристика локтя)")
     cluster_combo_layout.addWidget(parent.find_best_k_btn)
 
     cluster_layout.addWidget(parent.cluster_label)
@@ -142,7 +142,7 @@ def setup_traditional_ml_ui(parent):
 
     # Кнопки обучения, загрузки, сохранения
     train_layout = QHBoxLayout()
-    parent.train_button = QPushButton("Обучить модель")
+    parent.train_button = ProcessButton("Обучить модель")
     parent.load_model_button=make_source_button('model_ml')
     parent.save_model_btn = parent.nav_widget.add_output("model", caption="Сохранить модель",
         enabled_when=lambda: getattr(parent, 'model', None) is not None)

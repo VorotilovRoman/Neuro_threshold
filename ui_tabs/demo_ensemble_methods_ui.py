@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.annotation_review_view import DatasetReviewGraphicsView
 from ui.DL_predict_settings import YOLOInferenceSettings
@@ -287,11 +288,8 @@ def setup_demo_ensemble_methods_ui(parent):
 
     # CONTROL BUTTONS
     btn_layout = QHBoxLayout()
-    parent.run_yolo_btn = QPushButton("Запустить YOLO")
-    parent.run_yolo_btn.setStyleSheet(
-        "QPushButton { background-color: #3498db; color: white; font-weight: 600; }"
-    )
-    parent.run_ensemble_btn = QPushButton("Запустить ансамбль")
+    parent.run_yolo_btn = ProcessButton("Запустить YOLO")
+    parent.run_ensemble_btn = ProcessButton("Запустить ансамбль")
     parent.reset_zoom_all_btn = QPushButton("Сбросить масштаб")
     parent.reset_zoom_all_btn.setToolTip("Сбросить масштаб во всех четырёх окнах")
     btn_layout.addWidget(parent.run_yolo_btn)

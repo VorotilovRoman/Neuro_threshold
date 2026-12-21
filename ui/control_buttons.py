@@ -1,6 +1,7 @@
 # widgets/control_buttons.py
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import QHBoxLayout, QPushButton, QWidget
+from ui.workspace_ui import ProcessButton
 
 
 class ControlButtons(QWidget):
@@ -13,7 +14,7 @@ class ControlButtons(QWidget):
         layout = QHBoxLayout(self)
 
         if show_generate:
-            self._generate_btn = generate_button if generate_button is not None else QPushButton("Generate")
+            self._generate_btn = generate_button if generate_button is not None else ProcessButton("Generate")
             self._generate_btn.clicked.connect(self.generate.emit)
             if generate_button is None:
                 layout.addWidget(self._generate_btn)

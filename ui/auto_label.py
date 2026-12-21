@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QMessageBox, QPushButton, QLabel
+from ui.workspace_ui import ProcessButton
 from ui.segmentation.jobs import BackgroundTask
 from ui.segmentation.preprocessing import calculation_options
 from ui.operation_progress import track_task
@@ -172,10 +173,10 @@ class AutoLabelController(QObject):
                        owner.chk_auto_to_bbox.toggled, owner.chk_auto_convex_hull.toggled,
                        owner.chk_auto_replace.toggled, owner.auto_sahi.changed):
             signal.connect(self.invalidate)
-        owner.unet_panel.batch = QPushButton('Разметить весь датасет')
+        owner.unet_panel.batch = ProcessButton('Разметить весь датасет')
         owner.unet_panel.layout().addRow(owner.unet_panel.batch)
         owner.unet_panel.batch.clicked.connect(self.batch_unet)
-        owner.sam_panel.batch = QPushButton('Разметить весь датасет')
+        owner.sam_panel.batch = ProcessButton('Разметить весь датасет')
         owner.sam_panel.controls.layout().addRow(owner.sam_panel.batch)
         owner.sam_panel.batch.clicked.connect(self.batch_sam)
         owner.sam_panel.batch_existing = QCheckBox('Уточнить существующие объекты по их рамкам')

@@ -8,6 +8,7 @@ from PyQt5.QtCore import Qt,QTimer,pyqtSignal
 from PyQt5.QtWidgets import (QWidget,QTabWidget,QVBoxLayout,QFormLayout,QHBoxLayout,QLabel,QComboBox,
     QCheckBox,QSpinBox,QDoubleSpinBox,QLineEdit,QPushButton,QListWidget,QListWidgetItem,
     QAbstractItemView,QTableWidget,QTableWidgetItem,QMessageBox,QScrollArea,QGroupBox)
+from ui.workspace_ui import ProcessButton
 from ui import dataset_source as sources
 from ui.segmentation.jobs import BackgroundTask
 from ui.image_conversion import numpy_to_qpixmap
@@ -57,8 +58,11 @@ class AutoencoderApplication:
         if isinstance(widget,QLineEdit):return widget.text().strip()
         return widget.value()
 
-    def _button(self,form,label,callback):
-        button=QPushButton(label);button.clicked.connect(callback);form.addRow(button);return button
+    def _button(self, form, label, callback, *, process=False):
+        button = ProcessButton(label) if process else QPushButton(label)
+        button.clicked.connect(callback)
+        form.addRow(button)
+        return button
 
     def _section(self,layout,title,*,advanced=False):
         group=QGroupBox(title)
@@ -208,7 +212,7 @@ class AutoencoderApplication:
         self._button(self.forms['reference'],'Применить параметры выбранной строки',self.apply_group)
         self._button(self.forms['reference'],'Экспортировать пресет, выбранный на VAL…',self.export_winner)
         self._button(self.forms['reference'],'Открыть результаты…',self.open_saved)
-        self._button(self.forms['reference'],'Пересчитать сохранённые карты (исследовательский режим)…',self.reprocess)
+        self._button(self.forms['reference'],'Пересчитать сохранённые карты (исследовательский режим)…',self.reprocess, process=True)
         self.field(self.forms['reference'],'result_split','Выборка результатов',[('Все','all'),('TRAIN','train'),('VAL','val'),('TEST','test'),('TEST общий пресет','test_fixed')],'all').currentIndexChanged.connect(self._refresh_summary)
         self.field(self.forms['reference'],'result_model','Модель результатов',[('Все модели','')],'').currentIndexChanged.connect(self._refresh_summary)
         self.cases=QTableWidget(0,6);self.cases.setHorizontalHeaderLabels(['Снимок','Статус','MAE/MSE / причина','FP','FN','Секунды']);self.cases.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -266,9 +270,9 @@ class AutoencoderApplication:
         self._hint(advanced,'split.json обучения AE нужен только для проверки пересечений с TEST; соседний файл обнаруживается автоматически.')
         self._hint(form,'TRAIN подбирает параметры (включая окружность и эллипс), VAL выбирает победителя, TEST оценивает фиксированный пресет.')
         self._hint(advanced,'Без полных метаданных происхождения весов независимость TEST не подтверждена.')
-        self.run_button=self._button(actions,'Пакет: применить текущий пресет',lambda:self.start())
-        self.optimize_button=self._button(actions,'Автооптимизация: TRAIN → VAL → TEST',lambda:self.start(optimize=True))
-        self._button(actions,'Продолжить открытый незавершённый запуск',lambda:self.start(resume=True))
+        self.run_button=self._button(actions,'Пакет: применить текущий пресет',lambda:self.start(), process=True)
+        self.optimize_button=self._button(actions,'Автооптимизация: TRAIN → VAL → TEST',lambda:self.start(optimize=True), process=True)
+        self._button(actions,'Продолжить открытый незавершённый запуск',lambda:self.start(resume=True), process=True)
         update_budget()
 
     def _search_settings(self):

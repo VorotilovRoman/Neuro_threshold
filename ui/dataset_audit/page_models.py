@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -171,10 +172,7 @@ def build_models(parent):
     ac.addWidget(parent.val_table, 1)
 
     val_btn_row = QHBoxLayout()
-    parent.btn_run_validation = QPushButton("▶ Запустить валидацию")
-    parent.btn_run_validation.setStyleSheet(
-        "background-color: #00897B; color: white; font-weight: bold;"
-    )
+    parent.btn_run_validation = ProcessButton("▶ Запустить валидацию")
     parent.btn_stop_validation = QPushButton("⏹ Остановить валидацию")
     parent.btn_stop_validation.setEnabled(False)
     val_btn_row.addWidget(parent.btn_run_validation)
@@ -182,7 +180,7 @@ def build_models(parent):
     val_btn_row.addStretch()
     ac.addLayout(val_btn_row)
 
-    parent.btn_run_audit = QPushButton("Запустить аудит модели")
+    parent.btn_run_audit = ProcessButton("Запустить аудит модели")
     parent.btn_stop_audit = QPushButton("⏹ Остановить")
     parent.btn_stop_audit.setEnabled(False)
 

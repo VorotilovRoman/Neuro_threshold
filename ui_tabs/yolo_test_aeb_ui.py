@@ -40,7 +40,7 @@ from ui.annotation_review_view import DatasetReviewGraphicsView
 from ui.data_controls import DataControlsWidget
 from ui.log_widget import LogWidget
 from ui.morphology_ui import MorphologyWidget
-from ui.workspace_ui import compact_parameters
+from ui.workspace_ui import compact_parameters, ProcessButton
 
 
 def setup_yolo_ae_vae_ui(parent):
@@ -237,7 +237,7 @@ def setup_yolo_ae_vae_ui(parent):
 
     ae_btns = QHBoxLayout()
     parent.btn_clear_ae = QPushButton("Очистить AE/VAE")
-    parent.btn_apply_ae = QPushButton("Применить к снимку")
+    parent.btn_apply_ae = ProcessButton("Применить к снимку")
     ae_btns.addWidget(parent.btn_clear_ae)
     ae_btns.addWidget(parent.btn_apply_ae)
     controls_layout.addLayout(ae_btns)

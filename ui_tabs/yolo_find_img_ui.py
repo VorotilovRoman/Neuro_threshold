@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.data_controls import DataControlsWidget
 from ui.DL_predict_settings import YOLOInferenceSettings
@@ -195,10 +196,7 @@ class setup_yolo_find_img_ui(object):
         )
         progress_layout.addWidget(self.stop_btn)
 
-        self.scan_btn = QPushButton("Начать поиск")
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background-color: #3498db; color: white; font-weight: 600; padding: 6px 18px; }"
-        )
+        self.scan_btn = ProcessButton("Начать поиск")
         progress_layout.addWidget(self.scan_btn)
 
         top_settings_layout.addLayout(progress_layout)

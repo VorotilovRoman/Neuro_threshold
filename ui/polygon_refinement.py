@@ -7,6 +7,7 @@ from PyQt5.QtGui import QColor, QPen
 from PyQt5.QtWidgets import (QApplication, QToolTip, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QDialogButtonBox, QProgressBar, QDoubleSpinBox, QFormLayout,
     QPushButton, QComboBox, QScrollArea, QSizePolicy, QCheckBox, QWidget)
+from ui.workspace_ui import ProcessButton
 from ui.segmentation.jobs import BackgroundTask
 from utils_new.annotations.adapters import is_geometry_row
 
@@ -526,7 +527,7 @@ class PolygonRefinementDialog(QDialog):
         self.copy_button.setToolTip('Скопировать настройки в буфер обмена. Вставьте текст в любой редактор с помощью Ctrl+V.')
         self.copy_button.clicked.connect(self.copy_parameters)
         left.addWidget(self.copy_button)
-        self.start_button = QPushButton('Предпросмотр')
+        self.start_button = ProcessButton('Предпросмотр')
         self.start_button.clicked.connect(self.start)
         left.addWidget(self.start_button)
         self.progress = QProgressBar()

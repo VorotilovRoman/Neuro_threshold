@@ -7,17 +7,18 @@ from PyQt5.QtCore import Qt, pyqtSignal, QSize, QEvent, QTimer, QSignalBlocker
 from PyQt5.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton,
                             QSpinBox, QCheckBox, QComboBox, QStackedWidget, QMenu, QToolButton, QSizePolicy, QMessageBox, QLayout)
 from ui.dataset_source import DatasetSourceWidget, ACTIONS, tag_file_action
+from ui.workspace_ui import GREEN_ACTION, DISABLED_ACTION
 
 TOOLBAR_STYLE = """
 QWidget#dataControls { border-bottom: 1px solid palette(mid); }
 QPushButton[fileActionRole="input"], QToolButton[fileActionRole="input"] {
  background: #1d4ed8; color: white; border: 1px solid #1e40af; border-radius: 4px; padding: 4px 6px; }
 QPushButton[fileActionRole="output"], QToolButton[fileActionRole="output"], QToolButton[fileReady="true"], QPushButton[modelLoaded="true"] {
- background: #15803d; color: white; border: 1px solid #166534; border-radius: 4px; padding: 4px 6px; }
+ """ + GREEN_ACTION + """ }
 QPushButton[fileActionRole]:hover, QToolButton[fileActionRole]:hover { border: 1px solid #f59e0b; }
 QPushButton[fileActionRole]:focus, QToolButton[fileActionRole]:focus { border: 2px solid #f59e0b; }
 QPushButton[fileActionRole]:disabled, QToolButton[fileActionRole]:disabled {
- background: #e5e7eb; color: #4b5563; border: 1px solid #cbd5e1; }
+ """ + DISABLED_ACTION + """ }
 QSpinBox#dataImageIndex { border: 1px solid #64748b; border-radius: 4px; padding: 3px; font-weight: bold; }
 QLabel#dataImageTotal { font-weight: bold; padding: 0px 3px; }
 QPushButton[fileActionRole][compact="true"] { padding: 3px; }

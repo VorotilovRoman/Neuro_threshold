@@ -92,6 +92,7 @@ with TemporaryDirectory() as temporary:
  window.output_folder=str(root/'result');window.slice_size.setValue(64);window.keep_negative.setValue(0)
  window.channels_combo.setCurrentIndex(0);window.update_generate_button_state()
  assert window.btn_generate.isEnabled()
+ assert window.btn_generate.property('fileActionRole')=='output'
  with patch.object(QMessageBox,'information',return_value=QMessageBox.Close),patch.object(QMessageBox,'warning',return_value=QMessageBox.Close) as warning:
   window.on_generate();wait(lambda:window.worker is not None);wait(lambda:not window._is_running())
   wait(window.btn_generate.isEnabled)

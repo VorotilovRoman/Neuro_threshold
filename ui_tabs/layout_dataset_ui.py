@@ -28,7 +28,7 @@ from ui.sam.panel import AutoLabelStack, SamPanel
 from ui.unet_labeler import UnetLabelerPanel
 from ui.segmentation.prompt_view import PromptInputView
 from ui.log_widget import LogWidget
-from ui.workspace_ui import CollapsibleSection, compact_parameters
+from ui.workspace_ui import CollapsibleSection, compact_parameters, ProcessButton
 
 
 def setup_layout_dataset_ui(parent):
@@ -323,9 +323,9 @@ def setup_layout_dataset_ui(parent):
 
     # Кнопки запуска
     auto_btn_row = QHBoxLayout()
-    parent.btn_auto_current = QPushButton("Предпросмотр")
+    parent.btn_auto_current = ProcessButton("Предпросмотр")
     parent.btn_auto_accept = QPushButton("Принять разметку")
-    parent.btn_auto_all = QPushButton("Разметить все")
+    parent.btn_auto_all = ProcessButton("Разметить все")
     auto_btn_row.addWidget(parent.btn_auto_current)
     auto_btn_row.addWidget(parent.btn_auto_accept)
     auto_layout.addLayout(auto_btn_row)
@@ -417,16 +417,17 @@ def setup_layout_dataset_ui(parent):
     objects_layout.addLayout(delete_row)
 
     parent.refinement_controls = QWidget()
-    refinement_layout = QVBoxLayout(parent.refinement_controls)
+    refinement_layout = QHBoxLayout(parent.refinement_controls)
     refinement_layout.setContentsMargins(0, 0, 0, 0)
     refinement_layout.setSpacing(3)
-    parent.btn_refine_polygons = QPushButton('Универсальное уточнение…')
-    parent.btn_refine_bga = QPushButton('Уточнить БГА…')
-    parent.btn_refine_leads = QPushButton('Уточнить ножки микросхем…')
+    parent.btn_refine_polygons = QPushButton('Универсальное\nуточнение…')
+    parent.btn_refine_bga = QPushButton('Уточнить\nБГА…')
+    parent.btn_refine_leads = QPushButton('Уточнить ножки\nмикросхем…')
     parent.btn_refine_polygons.setToolTip('Выбрать метод уточнения границ BBox, OBB или Segment.')
     parent.btn_refine_bga.setToolTip('Найти сетки БГА и уточнить шарики на всём снимке.')
     parent.btn_refine_leads.setToolTip('Найти ряды и уточнить ножки микросхем на всём снимке.')
     for button in (parent.btn_refine_polygons, parent.btn_refine_bga, parent.btn_refine_leads):
+        button.setAccessibleName(button.text().replace('\n', ' '))
         refinement_layout.addWidget(button)
     parent.refinement_controls.setEnabled(False)
     objects_layout.addWidget(parent.refinement_controls)

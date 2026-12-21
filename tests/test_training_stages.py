@@ -57,8 +57,15 @@ with TemporaryDirectory() as directory:
   assert widget.get_params()!=actual,cls.__name__
   received=[];widget.run_training.connect(received.append)
   widget.run_btn.click();assert received and received[0]==widget.get_params(),errors
+  from ui.workspace_ui import ProcessButton
+  assert isinstance(widget.run_btn,ProcessButton) and not isinstance(widget.stop_btn,ProcessButton)
+  def run_color():
+   image=widget.run_btn.grab().toImage()
+   return image.pixelColor(image.width()//2,3).name()
+  assert run_color() in ('#15803d','#166534'),run_color()
   stops=[];widget.stop_training.connect(lambda:stops.append(True))
   widget.set_running(True);assert not widget.settings_tabs.isEnabled() and widget.stop_btn.isEnabled()
+  assert run_color()=='#e5e7eb',run_color()
   widget.stop_btn.click();assert stops
   widget.set_running(False);assert widget.settings_tabs.isEnabled() and widget.run_btn.isEnabled()
   before.close();widget.close();app.processEvents()

@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.data_controls import DataControlsWidget
 
@@ -84,12 +85,7 @@ def setup_sahi_slicer_ui(parent):
         'Также задаёт число PNG-примеров после генерации. 0 отключает примеры.'
     )
     preview_layout.addWidget(parent.visualize_spin)
-    parent.btn_preview = QPushButton('Показать предварительный результат')
-    parent.btn_preview.setStyleSheet(
-        'QPushButton { background: #1d4ed8; color: white; border: 1px solid #1e40af; '
-        'border-radius: 4px; padding: 5px 8px; font-weight: bold; } '
-        'QPushButton:disabled { background: #e5e7eb; color: #4b5563; border-color: #cbd5e1; }'
-    )
+    parent.btn_preview = ProcessButton('Показать предварительный результат')
     parent.btn_preview.clicked.connect(parent.on_preview)
     preview_layout.addWidget(parent.btn_preview)
     preview_layout.addStretch()
@@ -319,10 +315,6 @@ def setup_sahi_slicer_ui(parent):
 
     parent.btn_generate = parent.dataset_source.add_output("dataset", caption="Сгенерировать новый датасет", pinned=True,
         enabled_when=lambda: getattr(parent,'_generation_ready',False))
-    parent.btn_generate.setStyleSheet(
-        "background-color: #4CAF50; color: white; "
-        "font-weight: bold; padding: 10px; font-size: 12pt;"
-    )
     parent.btn_generate.setEnabled(False)
 
     from ui.log_widget import LogWidget

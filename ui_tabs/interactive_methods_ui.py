@@ -5,9 +5,9 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QVBoxLayout,
 )
+from ui.workspace_ui import ProcessButton
 
 from ui.morphology_ui import MorphologyWidget
 from ui.segmentation.prompt_tools import PromptTools
@@ -80,7 +80,7 @@ def setup_interactive_ui(parent):
     input_layout.addWidget(parent.prompt_tools)
 
     row2 = QHBoxLayout()
-    parent.run_seg_btn = QPushButton("Выполнить сегментацию")
+    parent.run_seg_btn = ProcessButton("Выполнить сегментацию")
     row2.addWidget(parent.run_seg_btn)
     input_layout.addLayout(row2)
 

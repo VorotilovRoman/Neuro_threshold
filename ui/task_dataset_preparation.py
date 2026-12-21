@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLa
                             QPushButton, QLineEdit, QSpinBox, QComboBox, QCheckBox,
                             QTableView, QHeaderView, QProgressBar, QStackedWidget,
                             QFileDialog)
+from ui.workspace_ui import ProcessButton
 from ui.data_controls import DataControlsWidget, DataControlsSwitcher
 from ui.dataset_generation import DatasetSplitWidget
 from ui.log_widget import LogWidget
@@ -95,7 +96,7 @@ class TaskPreparationPane(QWidget):
         output.addWidget(self.output, 1); output.addWidget(browse)
         form.addRow('Результат:', output)
         layout.addLayout(form)
-        self.calculate = QPushButton('Рассчитать распределение')
+        self.calculate = ProcessButton('Рассчитать распределение')
         self.calculate.clicked.connect(self.calculate_plan); layout.addWidget(self.calculate)
         self.status = QLabel('Разметка сохраняется в редакторе как проект JSON; разделение выполняется здесь.')
         self.status.setWordWrap(True); self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)

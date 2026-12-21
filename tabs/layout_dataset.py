@@ -1928,11 +1928,11 @@ class Labeler(QMainWindow):
 
         if is_geometry_row(ann):
             menu.addSeparator()
-            refine_action = menu.addAction(self.btn_refine_polygons.text())
+            refine_action = menu.addAction(self.btn_refine_polygons.accessibleName())
             refine_action.setEnabled(self.btn_refine_polygons.isEnabled())
             refine_action.triggered.connect(lambda: self.refine_polygons(idx))
             for button in (self.btn_refine_bga, self.btn_refine_leads):
-                action = menu.addAction(button.text())
+                action = menu.addAction(button.accessibleName())
                 action.setEnabled(button.isEnabled())
                 action.triggered.connect(button.click)
 

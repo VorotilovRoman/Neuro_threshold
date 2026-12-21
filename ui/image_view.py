@@ -96,7 +96,7 @@ def set_fill_color_button_preview(button, color):
     button.setText(f'Цвет: {name}')
     button.setStyleSheet(
         f'QPushButton {{ background-color: {name}; color: {text_color}; '
-        'border: 1px solid #777777; border-radius: 4px; padding: 3px 6px; }}'
+        'border: 1px solid #777777; border-radius: 4px; padding: 3px 6px; }'
     )
 
 

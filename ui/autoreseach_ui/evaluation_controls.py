@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.workspace_ui import ProcessButton
 from ui.data_controls import DataControlsWidget
 from ui.dataset_source import annotation_format_combo
 
@@ -88,7 +89,7 @@ def setup_evaluation_controls(owner, layout):
     owner.lbl_evaluation_status = hint("Выберите ручной эталон и добавьте отчёты.")
     box.addWidget(owner.lbl_evaluation_status)
     row = QHBoxLayout()
-    owner.btn_analyze = QPushButton("Сравнить методы")
+    owner.btn_analyze = ProcessButton("Сравнить методы")
     owner.btn_analyze.setToolTip(
         "Проверить соответствие данных и сравнить каждый полный пресет на всём эталоне. Результат учитывает пропущенные и лишние объекты."
     )
@@ -139,7 +140,7 @@ def setup_evaluation_controls(owner, layout):
     owner.experiment_folder.setReadOnly(True)
     owner.experiment_folder.setPlaceholderText("Пустая папка или журнал прежнего эксперимента")
     owner.btn_experiment_folder = QPushButton("Папка эксперимента…")
-    owner.btn_inspect_reference = QPushButton("Проверить выборки")
+    owner.btn_inspect_reference = ProcessButton("Проверить выборки")
     owner.btn_inspect_reference.setToolTip("Проверить состав YAML, ручные TXT и совпадения между выборками. Прогнозы и рейтинг не рассчитываются.")
     options.addWidget(owner.btn_experiment_folder, 0, 0)
     options.addWidget(owner.experiment_folder, 0, 1, 1, 4)

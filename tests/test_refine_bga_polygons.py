@@ -255,7 +255,12 @@ with TemporaryDirectory() as tmp:
                 break
             QTest.qWait(10)
         assert all(b.isEnabled() and not b.isHidden() and b.menu() is None for b in buttons)
-        assert [b.text() for b in buttons] == [
+        row = owner.refinement_controls
+        row.resize(480, row.sizeHint().height())
+        row.layout().activate()
+        assert len({b.y() for b in buttons}) == 1
+        assert all(a.geometry().right() < b.x() for a,b in zip(buttons,buttons[1:]))
+        assert [' '.join(b.text().split()) for b in buttons] == [
             'Универсальное уточнение…', 'Уточнить БГА…', 'Уточнить ножки микросхем…']
         errors = []
         def inspect():
@@ -302,7 +307,7 @@ with TemporaryDirectory() as tmp:
             with patch.object(QMenu, 'exec_', lambda menu, pos: menus.append(menu.actions())):
                 menus = []
                 owner._show_context_menu_for_index(0, QPoint())
-            assert [a.text() for a in menus[0] if a.text().startswith(('Уточнить', 'Универсальное'))] == [b.text() for b in buttons]
+            assert [a.text() for a in menus[0] if a.text().startswith(('Уточнить', 'Универсальное'))] == [b.accessibleName() for b in buttons]
         elif action == 'batch':
             batch.assert_called_once()
             params = batch.call_args.args[0]

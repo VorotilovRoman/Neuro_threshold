@@ -1,7 +1,25 @@
 """Small shared presentation helpers; processing and action handlers stay in tabs."""
 from PyQt5.QtCore import QObject, QEvent, QSignalBlocker, Qt
-from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QGridLayout, QLabel,
+from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QGridLayout, QLabel, QPushButton,
                              QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+
+
+# Process starters and toolbar output actions share the same contrast and states.
+GREEN_ACTION = "background: #15803d; color: white; border: 1px solid #166534; border-radius: 4px; padding: 4px 6px;"
+DISABLED_ACTION = "background: #e5e7eb; color: #4b5563; border: 1px solid #cbd5e1;"
+
+
+class ProcessButton(QPushButton):
+    """A primary action starting work. Qt controls the disabled state."""
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self.setStyleSheet(
+            "QPushButton { " + GREEN_ACTION + " }"
+            "QPushButton:hover { background: #166534; }"
+            "QPushButton:pressed { background: #14532d; }"
+            "QPushButton:focus { border-color: #f59e0b; }"
+            "QPushButton:disabled { " + DISABLED_ACTION + " }"
+        )
 
 
 def set_panel_visible(button, panel, noun, visible):
