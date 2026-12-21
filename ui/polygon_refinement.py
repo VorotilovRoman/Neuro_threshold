@@ -425,13 +425,6 @@ class PolygonRefinementDialog(QDialog):
         form.setContentsMargins(2, 2, 6, 2)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        if not package_mode:
-            self.find_bga_button = QPushButton('Найти и уточнить все БГА с шариками')
-            self.find_ic_button = QPushButton('Найти и уточнить все микросхемы с ножками')
-            self.find_bga_button.clicked.connect(lambda: self._open_package('balls'))
-            self.find_ic_button.clicked.connect(lambda: self._open_package('leads'))
-            form.addRow(self.find_bga_button)
-            form.addRow(self.find_ic_button)
         self.scope = QComboBox()
         if self.selected is not None:
             self.scope.addItem('Выбранный объект', 'selected')
@@ -657,24 +650,6 @@ class PolygonRefinementDialog(QDialog):
                 control.setValue(self.preferences.value(key, control.value(), type=float))
             self.round_oval.setChecked(self.preferences.value('force', False, type=bool))
         self.update_scope()
-
-    def _open_package(self, mode):
-        if self.job is not None:
-            return
-        dialog = PolygonRefinementDialog(
-            self.path, self.annotations, None, self.stamp, self, expected_size=self.expected_size,
-            dataset_count=self.dataset_count, histogram_options=self.histogram_options, package_mode=mode)
-        try:
-            dialog.start()  # Only a current-image preview. Batch requires a separate explicit action.
-            if dialog.exec_() == QDialog.Accepted:
-                self.replacements = dialog.replacements
-                self.forced_indices = dialog.forced_indices
-                self.addition_indices = dialog.addition_indices
-                self.deletion_indices = dialog.deletion_indices
-                self.dataset_parameters = dialog.dataset_parameters
-                self.accept()
-        finally:
-            dialog.deleteLater()
 
     def _compact_package_options(self):
         options = self.layout_options

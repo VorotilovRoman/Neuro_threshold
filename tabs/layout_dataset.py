@@ -221,7 +221,9 @@ class Labeler(QMainWindow):
         self.btn_auto_all.clicked.connect(lambda: self.run_auto_label(all_images=True))
 
         # --- Список объектов ---
-        self.btn_refine_polygons.clicked.connect(lambda: self.refine_polygons())
+        self.action_refine_general.triggered.connect(lambda: self.refine_polygons())
+        self.action_refine_bga.triggered.connect(lambda: self.refine_polygons(package_mode='balls'))
+        self.action_refine_leads.triggered.connect(lambda: self.refine_polygons(package_mode='leads'))
         self.delete_button.clicked.connect(self.delete_selected_object)
         self.delete_shortcut = DeleteAnnotationAction(self.delete_button, self.object_list, self.image_view)
         self.delete_all_button.clicked.connect(self.delete_all_annotations)
@@ -1344,8 +1346,8 @@ class Labeler(QMainWindow):
     # ----------------------------------------------------------------------
     #  Редактирование аннотаций
     # ----------------------------------------------------------------------
-    def refine_polygons(self, selected=None):
-        """Preview existing BGA objects on the native source; commit only on Accept."""
+    def refine_polygons(self, selected=None, *, package_mode=None):
+        """Preview general or whole-image package refinement on the native source."""
         if not self._current_frame_ready() or not self.image_paths:
             return
         if (self.auto_label_controller.busy or self.sam_controller.job is not None
@@ -1377,10 +1379,12 @@ class Labeler(QMainWindow):
         expected_size = cached.get('source_size', (self.img_w, self.img_h))
         self._refinement_dialog_open = True
         try:
-            dialog = PolygonRefinementDialog(path, snapshot, selected, stamp, self,
+            dialog = PolygonRefinementDialog(path, snapshot, None if package_mode else selected, stamp, self,
                 expected_size=expected_size, dataset_count=len(self.image_paths),
-                histogram_options=self.hist_display_controls.image_options())
+                histogram_options=self.hist_display_controls.image_options(), package_mode=package_mode)
             try:
+                if package_mode:
+                    dialog.start()  # Always preview the current frame before any batch action.
                 accepted = dialog.exec_() == QDialog.Accepted
                 replacements = dict(dialog.replacements) if accepted else {}
                 parameters = getattr(dialog, 'dataset_parameters', None) if accepted else None
@@ -1925,6 +1929,9 @@ class Labeler(QMainWindow):
         if is_geometry_row(ann):
             refine_action = menu.addAction('Уточнить границу…')
             refine_action.triggered.connect(lambda: self.refine_polygons(idx))
+            if self.btn_refine_polygons.isEnabled():
+                menu.addAction(self.action_refine_bga)
+                menu.addAction(self.action_refine_leads)
 
         # Конвертация detect → OBB (только для обычных боксов)
         if ann and ann[0] == "detect":

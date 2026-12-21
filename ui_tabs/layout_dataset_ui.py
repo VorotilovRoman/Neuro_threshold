@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QScrollArea,
@@ -416,8 +417,15 @@ def setup_layout_dataset_ui(parent):
     delete_row.addWidget(parent.delete_all_button)
     objects_layout.addLayout(delete_row)
 
-    parent.btn_refine_polygons = QPushButton('Уточнить границы…')
-    parent.btn_refine_polygons.setToolTip('Уточнить BBox, OBB или Segment по исходному снимку. Результат — полигон или BBox. Предпросмотр текущего снимка или обработка всего датасета; TXT сохраняется отдельно.')
+    parent.btn_refine_polygons = QPushButton('Уточнить границы')
+    parent.btn_refine_polygons.setToolTip(
+        'Выберите универсальное уточнение или поиск всех БГА и ножек микросхем на снимке.')
+    refinement_menu = QMenu(parent.btn_refine_polygons)
+    parent.action_refine_general = refinement_menu.addAction('Универсальное уточнение…')
+    refinement_menu.addSeparator()
+    parent.action_refine_bga = refinement_menu.addAction('Уточнить БГА…')
+    parent.action_refine_leads = refinement_menu.addAction('Уточнить ножки микросхем…')
+    parent.btn_refine_polygons.setMenu(refinement_menu)
     parent.btn_refine_polygons.setEnabled(False)
     objects_layout.addWidget(parent.btn_refine_polygons)
     parent.refinement_status = QLabel()

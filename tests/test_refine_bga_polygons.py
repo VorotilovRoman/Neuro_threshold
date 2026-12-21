@@ -227,32 +227,47 @@ class EditorRefinementTests(unittest.TestCase):
             self.skipTest('GUI tests are opt-in')
         from runtime_test_support import ROOT, run_process
         code = r"""
-from PyQt5.QtWidgets import QApplication, QDialog
-from PyQt5.QtCore import QTimer, Qt, QSettings
+from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton
+from PyQt5.QtCore import QPoint, QTimer, Qt, QSettings
+from PyQt5.QtTest import QTest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from unittest.mock import patch
 import cv2, traceback
+from tabs.layout_dataset import Labeler
 from test_refine_bga_polygons import ArrayRefinementTests
-from ui.polygon_refinement import PolygonRefinementDialog
-from utils_new.import_export.images import file_stat_signature
-from ui.polygon_refinement import refine_dataset_frame
+from ui.polygon_refinement import PolygonRefinementDialog, refine_dataset_frame
 
 app = QApplication([])
 with TemporaryDirectory() as tmp:
     QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tmp)
-    for mode, action in [('balls','cancel'), ('leads','apply'), ('balls','batch')]:
+    for mode, action in [(None,'general'), ('balls','cancel'), ('leads','apply'), ('balls','batch')]:
         image = ArrayRefinementTests.board(mode=='leads')
-        path = str(Path(tmp)/'test.png')
+        path = str(Path(tmp)/(action+'.png'))
         assert cv2.imwrite(path,image)
-        parent = PolygonRefinementDialog(path, [], None, file_stat_signature(path), dataset_count=3)
-        parent.show()
-        assert parent.scope.currentData() == 'dataset'
+        owner = Labeler()
+        owner._load_images([path])
+        for _ in range(500):
+            if owner._current_frame_ready():
+                break
+            QTest.qWait(10)
+        assert owner.btn_refine_polygons.isEnabled()
+        menu = owner.btn_refine_polygons.menu()
+        actions = [a for a in menu.actions() if not a.isSeparator()]
+        assert [a.text() for a in actions] == [
+            'Универсальное уточнение…', 'Уточнить БГА…', 'Уточнить ножки микросхем…']
         errors = []
         def inspect():
             d = app.activeModalWidget()
             try:
-                assert d and d.package_mode == mode
+                assert isinstance(d, PolygonRefinementDialog) and d.package_mode == mode
+                assert d.parent() is owner
+                if action == 'general':
+                    assert d.job is None and d.method.isVisible()
+                    assert not any(b.text().startswith('Найти и уточнить') for b in d.findChildren(QPushButton))
+                    d.reject()
+                    return
                 if d.job is not None:
                     QTimer.singleShot(10,inspect)
                     return
@@ -279,22 +294,28 @@ with TemporaryDirectory() as tmp:
                 if d:
                     d.reject()
         QTimer.singleShot(10,inspect)
-        (parent.find_ic_button if mode=='leads' else parent.find_bga_button).click()
-        assert not errors,errors
-        if action=='cancel':
-            assert parent.isVisible() and not parent.replacements and not parent.dataset_parameters
-            parent.reject()
+        with patch.object(owner.auto_label_controller, 'batch_refine_polygons') as batch:
+            actions[[None, 'balls', 'leads'].index(mode)].trigger()
+        assert not errors, errors
+        if action == 'apply':
+            assert len(owner.current_annotations)==9 and not batch.called
+            with patch.object(QMenu, 'exec_', lambda menu, pos: menus.append(menu.actions())):
+                menus = []
+                owner._show_context_menu_for_index(0, QPoint())
+            assert all(a in menus[0] for a in actions[1:])
+        elif action == 'batch':
+            batch.assert_called_once()
+            params = batch.call_args.args[0]
+            assert params['layout']['package_search'] and params['layout']['passes']==2
+            assert params['layout']['bga_count']==0
+            proposal=refine_dataset_frame(image, [], params, Event())
+            assert proposal.refinement_counts['added']==25
         else:
-            assert parent.result()==QDialog.Accepted
-            if action=='apply':
-                assert set(parent.replacements)==parent.addition_indices==set(range(1,10))
-                assert not parent.deletion_indices
-            else:
-                params=parent.dataset_parameters
-                assert params['layout']['package_search'] and params['layout']['passes']==2
-                assert params['layout']['bga_count']==0
-                proposal=refine_dataset_frame(image, [], params, Event())
-                assert proposal.refinement_counts['added']==25
+            assert not owner.current_annotations and not batch.called
+        assert not Path(path).with_suffix('.txt').exists()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
+            owner.close()
+        app.processEvents()
 """
         result = run_process([sys.executable, '-c', code], cwd=ROOT,
                              env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
