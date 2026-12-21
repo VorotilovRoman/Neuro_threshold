@@ -132,6 +132,10 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     _, records = run_refinement(image, annotations, indices, solver_params, cancel)
     if cancel.is_set():
         raise CancelledError()
+    if parameters.get('lead') and parameters.get('layout') is not None:
+        found = sum(r.get('lead_rows_found', 0) for r in records)
+        counts['lead_rows'] = found
+        counts['short_rows'] = int(found < parameters['layout'].get('lead_rows', 0))
     counts['packages'] = sum(len(r.get('package_outlines', ())) for r in records)
     counts['outside_packages'] = sum(r.get('reason') == 'outside_package' for r in records)
     counts['no_layout'] = int(any(r.get('reason') == 'no_package' or
@@ -317,6 +321,7 @@ class _LayoutOptions(QWidget):
             self.controls[key] = control
         for key, text, low, high, unit in [
                 ('chip_count','Количество микросхем на снимке',0,5000,''),
+                ('lead_rows','Количество рядов ножек',0,5000,''),
                 ('bga_count','Количество БГА на снимке',0,5000,''),
                 ('class_id','ID класса',-1,1000000,''),
                 ('minimum','Мин. ширина',5,10000,' px'), ('maximum','Макс. ширина',5,10000,' px'),
@@ -339,6 +344,11 @@ class _LayoutOptions(QWidget):
                                    'При превышении доступно только индивидуальное принятие. 0 — отключить проверку.')
             if key.startswith('pitch'):
                 control.setSpecialValueText('Авто')
+            if key == 'lead_rows':
+                control.setSpecialValueText('Авто')
+                control.setToolTip('Суммарное число рядов на снимке, независимо от числа корпусов. '
+                                   'Для одного четырёхстороннего корпуса укажите 4. '
+                                   'Если подтверждено меньше рядов, недостающие не дорисовываются.')
             if key == 'chip_count':
                 control.setSpecialValueText('Без ограничения')
                 control.setToolTip('1 — искать ножки одного корпуса. Ряды разных сторон считаются вместе. '
@@ -364,8 +374,9 @@ class _LayoutOptions(QWidget):
             'по сторонам корпуса. Для этого укажите количество микросхем больше нуля.'
             if lead else 'Минимальное число объектов в ряду сетки.')
         self.controls['multi_grid'].setVisible(not lead)
-        self.controls['chip_count'].setVisible(lead)
-        self.layout().labelForField(self.controls['chip_count']).setVisible(lead)
+        for key in ('chip_count', 'lead_rows'):
+            self.controls[key].setVisible(lead)
+            self.layout().labelForField(self.controls[key]).setVisible(lead)
         self.controls['bga_count'].setVisible(not lead)
         self.layout().labelForField(self.controls['bga_count']).setVisible(not lead)
         self.controls['discover'].setText('Искать новые ножки' if lead else 'Искать новые шарики')
@@ -393,6 +404,7 @@ class _LayoutOptions(QWidget):
                 result[key] = control.value() / 100 if control.suffix()=='%' else control.value()
         result['class_id'] = int(result['class_id'])
         result['chip_count'] = int(result['chip_count'])
+        result['lead_rows'] = int(result['lead_rows'])
         result['bga_count'] = int(result['bga_count'])
         return result
 
@@ -640,6 +652,8 @@ class PolygonRefinementDialog(QDialog):
                 self.preferences.beginGroup('packages/' + package_mode)
             key = 'chip_count' if package_mode == 'leads' else 'bga_count'
             self.package_fields = (key, 'class_id', 'minimum', 'maximum', 'area_tolerance', 'shape_tolerance')
+            if package_mode == 'leads':
+                self.package_fields += ('lead_rows',)
             self.layout_options.layout().setVerticalSpacing(1)
             self.method_hint.setToolTip('Исходные метки вне найденных корпусов сохраняются.')
             if package_mode == 'balls':
@@ -925,6 +939,11 @@ class PolygonRefinementDialog(QDialog):
             # The summary, details and preview initially share a changing layout.
             QTimer.singleShot(0, self.overview.reset_view)
         if not self.rows:
+            requested = int(self.layout_options.controls['lead_rows'].value())
+            if self.method.currentData() == 'leads' and requested:
+                self.summary.setText(f'Рядов ножек: 0 из {requested}. Проверьте размеры и исходные метки.')
+                self.preview.setText('Нет предложений')
+                return
             self.summary.setText('БГА не найдены. Проверьте размеры, шаг и минимальное число объектов в ряду.'
                                  if not self.package_mode and self.method.currentData() == 'balls' and self.layout_options.controls['bga_count'].value()
                                  else 'Объекты не найдены. Проверьте размеры и параметры поиска.')
@@ -1003,12 +1022,20 @@ class PolygonRefinementDialog(QDialog):
                       f'Вручную: {allowed} · На проверку: {len(new)-added-allowed}\n')
         leads = self.method.currentData() == 'leads'
         limit = int(self.layout_options.controls['chip_count' if leads else 'bga_count'].value())
-        if self.method.currentData() in ('balls', 'leads') and (limit or self.package_mode):
+        requested = int(self.layout_options.controls['lead_rows'].value()) if leads else 0
+        if self.method.currentData() in ('balls', 'leads') and (limit or self.package_mode or requested):
             packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
             original_count = sum(not r.get('addition') for r in self.rows)
             skipped = sum(r.get('reason') in ('no_package','outside_package','excluded_site') for r in self.rows)
             name = 'Микросхем' if leads else 'БГА'
             extent = f' из {limit}' if limit else ''
+            if leads:
+                found = sum(r.get('lead_rows_found', 0) for r in self.rows)
+                extent += f' · Рядов ножек: {found}'
+                if requested:
+                    extent += f' из {requested}'
+                    if found < requested:
+                        extent += ' (не все найдены)'
             if self.package_mode:
                 proposals = sum(bool(r.get('addition')) for r in self.rows)
                 recovered = sum(bool(r.get('recovered')) for r in self.rows)

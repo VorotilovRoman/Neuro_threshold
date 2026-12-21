@@ -277,6 +277,10 @@ with TemporaryDirectory() as tmp:
                 if d.job is not None:
                     QTimer.singleShot(10,inspect)
                     return
+                assert d.layout_options.controls['lead_rows'].isVisible() == (mode == 'leads')
+                if mode == 'leads':
+                    assert 'Рядов ножек: 2' in d.summary.text(),d.summary.text()
+                    assert 'Количество рядов ножек = Авто' in d.parameters_text()
                 assert d.scope.currentData() == 'all'
                 assert d.method.isHidden() and d.layout_options.source.isHidden()
                 assert d.layout_options.outside.currentData() == 'keep'
@@ -361,13 +365,15 @@ d.show()
 d.method.setCurrentIndex(d.method.findData('leads'))
 d.output_kind.setCurrentIndex(d.output_kind.findData('detect'))
 d.layout_options.controls['chip_count'].setValue(2)
+d.layout_options.controls['lead_rows'].setValue(4)
+assert d.layout_options.values()['lead_rows'] == 4
 d.layout_options.controls['offset'].setValue(23)
 d.histogram_mode.setCurrentIndex(d.histogram_mode.findData('combined'))
 d.allow_all_reviews.setChecked(True)
 d.copy_button.click()
 text = app.clipboard().text()
 active, inactive = text.split('[Неактивные параметры]')
-for field in ('Метод = Ножки — расширенный поиск','Количество микросхем на снимке = 2',
+for field in ('Метод = Ножки — расширенный поиск','Количество рядов ножек = 4','Количество микросхем на снимке = 2',
               'Допуск позиции = 23%', 'Шаг X = Авто', 'Результат = Рамка (BBox)',
               'Инверсия = да', 'Разрешить все в структуре = да', 'Геометрия = Снимок и соседи'):
     assert field in active, (field,text)
@@ -916,6 +922,54 @@ class ArrayRefinementTests(unittest.TestCase):
             for side, n in [('Верх', nx), ('Низ', nx), ('Слева', ny), ('Справа', ny)]:
                 self.assertEqual(sum(r['lead_side'] == side for r in rows), n)
             self.assertEqual(sum(bool(r.get('addition')) for r in rows), 2*ny)
+
+    def test_lead_perimeter_resists_inner_traces_and_preserves_labelled_rows(self):
+        from collections import Counter
+        from threading import Event
+        from ui.polygon_refinement import run_refinement
+        image, labels = self.lead_package(4, 4, steps=(36,36))
+        # Seven parallel traces before the opposite side, on the real pin pitch.
+        for x in range(115, 296, 30):
+            for y in range(156, 265, 36):
+                cv2.rectangle(image, (x-11,y-5), (x+11,y+5), 40, -1)
+        for anchors, chips, requested in [(labels, 1, 0), (labels[:8], 1, 4),
+                                          (labels[:8], 0, 0), ([], 0, 4)]:
+            with self.subTest(anchors=len(anchors), chips=chips, requested=requested):
+                params = dict(lead=True, min_support=.7, histogram_mode='combined',
+                              histogram_preprocessing=dict(invert=True, auto_minmax=True),
+                              layout=dict(package_search=True, passes=5, minimum=5, chip_count=chips,
+                                          lead_rows=requested, outside='keep'))
+                _, rows = run_refinement(image, anchors, range(len(anchors)), params, Event())
+                self.assertEqual(len(rows), 16)
+                self.assertEqual({r.get('package') for r in rows}, {1})
+                self.assertEqual(Counter(r.get('lead_side') for r in rows),
+                                 {'Верх':4, 'Низ':4, 'Справа':4, 'Слева':4})
+                self.assertEqual(sum(r.get('lead_rows_found',0) for r in rows), 4)
+                self.assertTrue(all(r['replacement'] for r in rows))
+                for r in rows:
+                    self.assertLess(abs(max(abs(r['expected']-210.5))-135), 2)
+
+    def test_lead_row_target_is_global_and_never_invents_missing_rows(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        board = self.board(True)
+        image = np.hstack([board, board])
+        for limit, target, expected in [(0,3,3), (2,2,2), (1,4,2), (0,5,4), (0,0,4)]:
+            config = dict(package_search=True, chip_count=limit, lead_rows=target, outside='keep')
+            batch = refine_dataset_frame(image, [], dict(lead=True, layout=config), Event())
+            self.assertEqual(batch.refinement_counts['lead_rows'], expected)
+            self.assertEqual(batch.refinement_counts['short_rows'], int(target>expected))
+            self.assertEqual(batch.refinement_counts['added'], 5*expected)
+        image, labels = self.lead_package(4,4)
+        config = dict(package_search=True, chip_count=1, lead_rows=2, outside='delete')
+        batch = refine_dataset_frame(image, labels, dict(lead=True,layout=config), Event())
+        self.assertEqual(batch.refinement_counts['outside_packages'], 8)
+        self.assertEqual(batch.refinement_counts['deleted'], 0)
+        self.assertEqual(sum(old==new for old,new in zip(labels,batch.annotations)), 8)
+        for invalid in (-1, 1.5, 5001):
+            with self.assertRaises(ValueError):
+                refine_annotations(image, [], [], lead=True, layout=dict(lead_rows=invalid))
 
     def test_package_passes_require_image_evidence_and_converge(self):
         from utils_new.annotations.bga_refinement import refine_annotations

@@ -436,6 +436,8 @@ class AutoLabelController(QObject):
                             f"Добавлено новых: {stats['added']}; неподтверждённых пропусков: {stats['gaps']}; объектов уточнено: {stats['refined']}; сглажено или округлено: {stats['smoothed']}; " +
                             (f"Корпусов: {stats['packages']}, меток вне них: {stats['outside_packages']}. "
                              if stats['packages'] else '') +
+                            (f"Рядов ножек: {stats['lead_rows']}, снимков с нехваткой рядов: {stats['short_rows']}. "
+                             if stats['lead_rows'] or stats['short_rows'] else '') +
                             (f"Сравнено с соседями: {stats['compared']}, исключено по статистике: {stats['outliers']}. "
                              if stats['compared'] else '') +
                             f"вне структуры: {stats['outside']} (конфликты: {stats['conflicts']}, защищено у краёв: {stats['protected']}); удалено: {stats['deleted']}; снимков без подтверждённого ряда: {stats['no_layout']}; "
@@ -571,6 +573,8 @@ class AutoLabelController(QObject):
                 if not cfg['chip_count' if params.get('lead') else 'bga_count']:
                     action += ' Все найденные корпуса.'
                 action += f" Проходов до {cfg['passes']} на снимок."
+            if params.get('lead') and cfg['lead_rows']:
+                action += f" Целевое число рядов на каждом снимке: {cfg['lead_rows']}."
             if params.get('lead') and cfg['chip_count']:
                 action += f" На снимке до {cfg['chip_count']} микросхем. Метки вне выбранных корпусов сохранятся."
             if not params.get('lead') and cfg['bga_count']:
@@ -636,7 +640,7 @@ class AutoLabelController(QObject):
         self.replace, self.keep_empty = replace, keep_empty
         self.stats = dict(ok=0, skip=0, empty=0, error=0, objects=0, warnings=0)
         if native:
-            self.stats.update(added=0, compared=0, outliers=0, gaps=0, packages=0, outside_packages=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
+            self.stats.update(added=0, lead_rows=0, short_rows=0, compared=0, outliers=0, gaps=0, packages=0, outside_packages=0, outside=0, protected=0, conflicts=0, deleted=0, no_layout=0,
                               refined=0, smoothed=0, manual=0, invalid=0, review=0, unchanged=0, no_objects=0)
         rows = [(i, path, label_source(path, o._label_folder, o._yaml_label_map),
                  deepcopy(o.all_annotations[i]) if i < len(o.all_annotations) else None)
@@ -700,7 +704,7 @@ class AutoLabelController(QObject):
             if any(not valid for valid, _ in validation):
                 raise ValueError('Некорректная геометрия результата')
             if details is not None:
-                for key in ('added', 'compared', 'outliers', 'gaps', 'packages', 'outside_packages', 'outside', 'protected', 'conflicts', 'deleted', 'no_layout',
+                for key in ('added', 'lead_rows', 'short_rows', 'compared', 'outliers', 'gaps', 'packages', 'outside_packages', 'outside', 'protected', 'conflicts', 'deleted', 'no_layout',
                             'refined', 'smoothed', 'manual', 'invalid', 'review', 'unchanged', 'no_objects'):
                     self.stats[key] += details['counts'].get(key, 0)
                 if self.signature(anns) == self.signature(existing):

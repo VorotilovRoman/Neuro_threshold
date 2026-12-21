@@ -454,7 +454,7 @@ def _lead_position_error(along, depth, pitch, length):
 
 def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
     """Robust row/column assignment in package coordinates; never move measured centers."""
-    if len(sites) < 2:
+    if len(sites) < 2 and (lead_region is None or not sites):
         return []
     if lead_region is not None:
         theta = np.arctan2(lead_region.axes[0, 1], lead_region.axes[0, 0])
@@ -475,7 +475,7 @@ def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
             for s in sites
             if not lead or _angle_difference(s.angle, direction) <= np.deg2rad(config['tilt'])
         ]
-        if len(group) < 2:
+        if not group or (len(group) < 2 and lead_region is None):
             continue
         axes = basis[[axis, 1 - axis]]
         local = (np.array([s.center for s in group]) - origin) @ axes.T
@@ -546,7 +546,8 @@ def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
             dims = np.median([group[i].dims for _, i in slots.values()], axis=0)
             label = ('Ряд' if axis == 0 else 'Столбец') + f' {number}'
             if lead:
-                side_name = (('Верх', 'Низ') if axis == 0 else ('Слева', 'Справа'))[int(rail > 0)]
+                mid = 0 if lead_region is None else (lead_region.outline.mean(axis=0) - origin) @ axes[1]
+                side_name = (('Верх', 'Низ') if axis == 0 else ('Слева', 'Справа'))[int(rail > mid)]
                 label = f'{side_name} · ряд {number}'
             for k in sorted(slots):
                 site = group[slots[k][1]]
@@ -636,6 +637,7 @@ class _LeadRail:
     dims: np.ndarray
     anchors: int
     support: int
+    labelled_span: tuple[float, float] | None = None
 
 
 @dataclass
@@ -725,6 +727,7 @@ def _lead_rails(sites, theta, config, checkpoint):
                         dims,
                         len(anchors),
                         len(valid),
+                        (xy[anchors[0], 0], xy[anchors[-1], 0]) if anchors else None,
                     )
                 )
     return rails
@@ -772,6 +775,12 @@ def _corner_error(sides, lo, hi):
             return None
         if row.hi < lo + 0.30 * span or row.lo > hi - 0.30 * span:
             return None
+        if row.labelled_span is not None:
+            # A perpendicular track just inside the final annotated position
+            # must not win merely because it leaves a smaller corner gap.
+            start, end = row.labelled_span
+            clearance = min(0.5 * row.pitch, 1.5 * row.dims[1])
+            error += max(0, lo + clearance - start, end + clearance - hi) / row.pitch
         error += (abs(row.lo - lo) + abs(hi - row.hi)) / span
     return error
 
@@ -806,17 +815,21 @@ def _assemble_lead_rows(rails, config, checkpoint):
                     overlap / span
                     - abs(np.log(a.pitch / b.pitch))
                     - 0.25 * abs(np.log(a.dims[1] / b.dims[1]))
+                    - 0.5 * abs(np.log(a.dims[0] / b.dims[0]))
                 )
                 candidates.append((fit, a, b))
-                if len(candidates) == 6:
-                    break
-            pairs[axis].extend(candidates)
+            # A noisy interior can contain many shorter, parallel tracks before
+            # the opposite edge. Rank before truncating, not in scan order.
+            candidates.sort(key=lambda item: (item[2].anchors, item[0], item[2].support), reverse=True)
+            pairs[axis].extend(candidates[:6])
     # Both pairs must terminate near the corners of the same enclosure.
     choices = []
     for score, top, bottom in pairs[0]:
         checkpoint()
         for other, left, right in pairs[1]:
             if not 0.5 <= top.dims[1] / left.dims[1] <= 2:
+                continue
+            if not (top.anchors and left.anchors) and not 0.45 <= top.dims[0] / left.dims[0] <= 2.2:
                 continue
             dx = _corner_error((top, bottom), left.rail, right.rail)
             if dx is None:
@@ -826,13 +839,25 @@ def _assemble_lead_rows(rails, config, checkpoint):
                 continue
             group = (top, bottom, left, right)
             strength = sum(min(8, r.anchors) * 0.06 + min(10, r.support) * 0.025 for r in group)
-            choices.append((score + other + strength - dx - dy, group))
+            # Interior traces often end closer to the corners than the real
+            # pins do. Prefer similar pin scales on both pairs of edges.
+            scale = np.abs(np.log((top.dims + bottom.dims) / (left.dims + right.dims)))
+            mismatch = 1.5 * scale[0] + 0.5 * scale[1]
+            choices.append((score + other + strength - dx - dy - mismatch, group))
     used = set()
     groups = []
-    for _, group in sorted(choices, key=lambda item: item[0], reverse=True):
+    for _, group in sorted(choices, key=lambda item: (sum(r.anchors for r in item[1]), item[0]), reverse=True):
         if used.isdisjoint(group):
             groups.append(group)
             used.update(group)
+    if config['lead_rows']:
+        # Three visible sides and cropped rows are useful when a row count
+        # was explicitly requested. Complete perimeters always take precedence.
+        remaining = [r for r in rails if r not in used]
+        for partial in _partial_lead_groups(remaining, config, checkpoint):
+            if len(partial) > 1 or partial[0].anchors or config['lead_rows'] == 1:
+                groups.append(partial)
+        return groups
     # Sweep from outside to inside. This avoids pairing the two closest inner
     # rows of adjacent packages before their actual opposite sides.
     for alternatives in pairs:
@@ -929,6 +954,40 @@ def _partial_lead_groups(rails, config, checkpoint):
         yield sides
 
 
+def _filter_lead_seeds(anchors, seeds, config, checkpoint):
+    """Protect the interior of labelled packages before fitting scan-derived rows."""
+    if len(anchors) < 4 or not seeds:
+        return seeds
+    # Only the original labels vote here. In particular, repeated short tracks
+    # must not redefine a well-established row's pitch, extent or typical size.
+    prior = _lead_regions(anchors, dict(config, chip_count=5000, lead_rows=0), checkpoint)
+    centers = np.array([s.center for s in seeds])
+    dims = np.array([s.dims for s in seeds])
+    keep = np.ones(len(seeds), dtype=bool)
+    for region in prior:
+        checkpoint()
+        if len(region.rails) < 2:
+            continue
+        typical = np.median([r.dims for r in region.rails], axis=0)
+        xy = centers @ region.axes.T
+        bounds = region.outline @ region.axes.T
+        inside = np.all((xy >= bounds.min(axis=0)) & (xy <= bounds.max(axis=0)), axis=1)
+        # Preserve the free sides of a two-row package, including short rows.
+        # Other packages outside this footprint can have a different scale.
+        small = (dims[:, 0] < 0.5 * typical[0]) | (dims[:, 1] < 0.5 * typical[1])
+        keep &= ~(inside & small)
+        if len(region.rails) == 4:
+            on_edge = np.zeros(len(seeds), dtype=bool)
+            for rail in region.rails:
+                depth = np.abs(xy[:, 1 - rail.axis] - rail.rail)
+                across = xy[:, rail.axis]
+                ends = [r.rail for r in region.rails if r.axis != rail.axis]
+                on_edge |= ((depth <= max(0.75 * rail.dims[1], 0.25 * rail.dims[0]))
+                            & (across > min(ends)) & (across < max(ends)))
+            keep &= ~inside | on_edge
+    return [s for s, ok in zip(seeds, keep) if ok]
+
+
 def _lead_regions(sites, config, checkpoint):
     """Group up to four sides, limiting extensions at the adjacent rows."""
     regions = []
@@ -999,7 +1058,38 @@ def _lead_regions(sites, config, checkpoint):
         ),
         reverse=True,
     )
-    return regions[: int(config['chip_count'])]
+    # An internal pattern of tracks cannot establish an unlabelled chip
+    # inside an already recognised perimeter. Never discard an annotated one.
+    if config.get('package_search'):
+        perimeters = sorted((r for r in regions if len(r.rails) == 4),
+                            key=lambda r: cv2.contourArea(r.outline), reverse=True)
+        kept = []
+        for region in regions:
+            checkpoint()
+            if not any(r.anchors for r in region.rails):
+                center = tuple(region.outline.mean(axis=0).tolist())
+                area = cv2.contourArea(region.outline)
+                if any(cv2.contourArea(p.outline) > area and
+                       cv2.pointPolygonTest(p.outline, center, False) >= 0 for p in perimeters):
+                    continue
+            kept.append(region)
+        regions = kept
+    requested = int(config['lead_rows'])
+    if requested:
+        # The count is for the entire image. Favour a complete labelled
+        # perimeter over a pair with slightly more spurious measurements.
+        regions.sort(key=lambda region: (any(r.anchors for r in region.rails),
+                                         min(requested, len(region.rails))), reverse=True)
+    regions = regions[:int(config['chip_count'])]
+    if requested:
+        rails = [r for region in regions for r in region.rails]
+        if len(rails) > requested:
+            rails.sort(key=lambda r: (r.anchors, r.support, r.hi - r.lo), reverse=True)
+            chosen = set(rails[:requested])
+            for region in regions:
+                region.rails = [r for r in region.rails if r in chosen]
+            regions = [region for region in regions if region.rails]
+    return regions
 
 
 @dataclass
@@ -1111,6 +1201,7 @@ OUTSIDE_POLICIES = {
 DEFAULTS = dict(
     bga_count=1,
     chip_count=1,
+    lead_rows=0,
     multi_grid=True,
     discover=True,
     adaptive=True,
@@ -1345,6 +1436,12 @@ def refine_array(
     automatic = cfg.get('package_search', False)
     count_key = 'chip_count' if lead else 'bga_count'
     count = cfg[count_key]
+    if lead:
+        requested = cfg['lead_rows']
+        if not 0 <= requested <= 5000 or requested != int(requested):
+            raise ValueError('Количество рядов ножек должно быть целым числом от 0 до 5000')
+        if requested and not count:
+            count = cfg[count_key] = 5000
     if automatic:
         # Zero in the dedicated windows means all *structured* packages.
         # The legacy unrestricted mode bypasses region grouping altogether.
@@ -1372,6 +1469,8 @@ def refine_array(
                     seeds.extend(_package_seeds(source, [] if scan_all else regions, cfg, checkpoint))
                 else:
                     seeds.extend(_scan(source, lead, cfg, checkpoint))
+    if lead and count:
+        seeds = _filter_lead_seeds(sites, seeds, cfg, checkpoint)
     refs = sites or seeds
     if refs and not count:
         typical = np.median([s.dims for s in refs], axis=0)
@@ -1681,6 +1780,8 @@ def refine_array(
             for index, row in enumerate((r for r in results if r.get('addition')), first_addition):
                 row['index'] = index
             results[0]['passes'] = passes
+        if lead:
+            results[0]['lead_rows_found'] = sum(len(region.rails) for region in regions)
         results[0]['package_kind'] = 'IC' if lead else 'BGA'
         results[0]['package_outlines'] = [region.outline for region in regions]
     if results and empty_nodes:
