@@ -27,7 +27,7 @@ get_class_color = settings.get_dataset_class_color
 class DatasetSelectionController:
     def apply_filters_and_update_metrics(self):
         self._sync_analyzer()
-        self._invalidate_analysis_results()
+        self._invalidate_analysis_results(filters_only=True)
         self._filters_applied = False
         if not self.pairs:
             self.filtered_pairs = []
@@ -459,7 +459,7 @@ class DatasetSelectionController:
             self.present_duplicates(self._last_dup)
             matches = [len(set(group) & set(selected_group)) for group in self._dup_groups_by_row]
             if matches and max(matches): self.dup_table.selectRow(matches.index(max(matches)))
-        self._last_validation = None
+        self._mark_validation_history_outdated()
         self._set_comparison_busy(False)
         self.reset_comparison()
         self.val_summary_label.setText('Выборки изменены. Повторите валидацию модели при необходимости.')
@@ -550,7 +550,8 @@ class DatasetSelectionController:
                 matches = [len(set(group) & selected_group) for group in self._dup_groups_by_row]
                 row = matches.index(max(matches)) if max(matches) else min(selected_row, len(matches)-1)
                 self.dup_table.selectRow(row)
-        self._last_audit_meta = self._last_validation = None
+        self._mark_validation_history_outdated()
+        self._last_audit_meta = None
         self._last_audit_results, self._last_audit_all_results, self._last_audit_display = [], [], []
         self.audit_table.setRowCount(0)
         self._set_comparison_busy(False)

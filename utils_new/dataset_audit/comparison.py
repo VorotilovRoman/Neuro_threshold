@@ -200,7 +200,7 @@ def validation_markdown(comparison):
                   *(fmt(summary.get(k)) for k in ('Precision', 'Recall', 'F1', 'mAP50', 'mAP50-95'))]
         lines.append('| ' + ' | '.join(map(_cell, values)) + ' |')
     for row in rows:
-        lines += ['', f"### {row['name']}", '', f"Веса — `{row['model'] or '—'}`"]
+        lines += ['', f"#### {row['name']}", '', f"Веса — `{row['model'] or '—'}`"]
         if row.get('error'):
             lines.append(f"Ошибка проверки — {row['error']}")
             continue

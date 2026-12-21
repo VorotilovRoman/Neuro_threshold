@@ -94,6 +94,8 @@ def build_report(data, sections, *, cancelled=lambda: False, progress=lambda *ar
         status = 'excluded' if not sections.get(name, False) else 'completed' if value else 'not_run'
         if status == 'completed' and isinstance(value, dict) and (
                 value.get('error') or value.get('cancelled') or value.get('errors') or value.get('warnings') or
+                (name == 'validation' and any(run.get('errors') or run.get('cancelled') or run.get('dataset_changed')
+                                              for run in value.get('runs', []))) or
                 (name == 'dup' and not value.get('phash_available', True))):
             status = 'partial'
         checks[name] = {'status': status,
@@ -188,7 +190,13 @@ def summary_markdown(report):
               *['- ' + note for note in rec['notes']], '',
               'Загрузите соседний JSON (или этот MD) в «Подготовка датасета → Отчёт анализа…».', '']
     comparison = report['checks'].get('validation', {}).get('result') or {}
-    if comparison.get('conclusion'):
+    if comparison.get('runs'):
+        lines += ['### Сравнение YOLO по запускам', '']
+        for i, run in enumerate(comparison['runs'], 1):
+            note = ' (до изменения датасета)' if run.get('dataset_changed') else ''
+            lines.append(f"- **№{i} · {run['split']}**{note} — {run['conclusion']}")
+        lines.append('')
+    elif comparison.get('conclusion'):
         lines += ['### Сравнение YOLO', '', comparison['conclusion'], '']
     return '\n'.join(lines)
 

@@ -177,6 +177,11 @@ def build_models(parent):
     val_params_row.addStretch()
     ac.addLayout(val_params_row)
 
+    parent.val_history_label = QLabel()
+    parent.val_history_label.setWordWrap(True)
+    parent.val_history_label.hide()
+    ac.addWidget(parent.val_history_label)
+
     parent.val_summary_label = QLabel(
         "Укажите путь к тестовому датасету и запустите валидацию."
     )

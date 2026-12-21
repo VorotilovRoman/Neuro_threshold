@@ -1,5 +1,7 @@
 """Dataset analysis: models Qt controller."""
 
+from collections import Counter
+from datetime import datetime, timezone
 import os
 import subprocess
 import sys as _sys
@@ -535,8 +537,13 @@ class DatasetModelController:
             self._val_thread.request_stop()
             self._audit_log("Запрошена остановка сравнения.", tag="VAL", level="WARN")
 
+    def _current_validation_worker(self):
+        # A filter change advances the analysis revision but keeps this worker.
+        worker = self.sender()
+        return not self._closing and worker is not None and worker is self._val_thread and not worker.closed
+
     def _on_validation_row(self, update):
-        if stale(self) or self.sender() is not self._val_thread or self._last_validation is not None:
+        if not self._current_validation_worker() or self._last_validation is not None:
             return
         index = update['index']
         self._validation_rows[index] = update['row']
@@ -544,21 +551,44 @@ class DatasetModelController:
         self.select_comparison_model(self.comparison_table.currentRow())
         self.val_summary_label.setText(f"Проверено моделей — {index+1}/{len(self._model_entries)}")
 
+    def _update_validation_history_label(self):
+        counts = Counter(run['split'] for run in self._validation_history)
+        label = self.val_history_label
+        label.setVisible(bool(counts))
+        label.setText("История проверок для отчёта — " + " · ".join(
+            f"{split} × {count}" for split, count in counts.items()))
+        label.setToolTip("\n".join(
+            f"№{i} · {run['split']} · imgsz={run['imgsz']}, conf={run['conf']}, IoU={run['iou']}\n"
+            f"{run['data_path']} · {run['conclusion']}"
+            for i, run in enumerate(self._validation_history, 1)))
+
+    def _mark_validation_history_outdated(self):
+        for run in self._validation_history:
+            run['dataset_changed'] = True
+        self._update_validation_history_label()
+
     def _on_validation_finished(self, result):
-        if stale(self, result) or self.sender() is not self._val_thread:
+        if not self._current_validation_worker():
             return
         self._set_comparison_busy(False)
         if result.get('error'):
-            self.val_summary_label.setText(result['error'])
+            job = self._val_thread.job
+            comparison = dict(job.options, models=[], requested=len(job.models),
+                              errors=[result['error']], cancelled=False,
+                              conclusion="Проверка не выполнена — " + result['error'])
             self._audit_log(result['error'], tag="VAL", level="ERROR")
-            return
-        comparison = self._last_validation = result['comparison']
+        else:
+            comparison = result['comparison']
+        comparison['finished_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        self._validation_history.append(comparison)
+        self._update_validation_history_label()
+        self._last_validation = comparison
         self._validation_rows = dict(enumerate(comparison['models']))
         for i in range(len(self._model_entries)):
             self._display_model_row(i)
         self.select_comparison_model(self.comparison_table.currentRow())
         text = f"{comparison['data_path']} · {comparison['split']}\n{comparison['conclusion']}"
-        if comparison['errors']:
+        if comparison['errors'] and not result.get('error'):
             text += '\n' + comparison['errors'][0]
         self.val_summary_label.setText(text)
         self._audit_log(text, tag="VAL")

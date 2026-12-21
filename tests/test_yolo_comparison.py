@@ -61,6 +61,22 @@ class YoloComparisonTests(unittest.TestCase):
             self.assertEqual(len(data['models']), 1)
             self.assertNotIn('rank', data['models'][0])
 
+    def test_partial_history_and_excluded_validation(self):
+        from utils_new.dataset_audit.report import build_report, summary_markdown
+
+        last = dict(split='test', conclusion='second model', errors=[])
+        for flag in (dict(cancelled=True), dict(errors=['missing weights']), dict(dataset_changed=True)):
+            first = dict(split='val', conclusion='first run', **flag)
+            data = dict(dataset_context=dict(pairs=[], dataset_type=0),
+                        validation=dict(last, runs=[first, last]))
+            report = build_report(data, {'validation': True})
+            self.assertEqual(report['checks']['validation']['status'], 'partial')
+            self.assertIn('№1 · val', summary_markdown(report))
+            self.assertIn('№2 · test', summary_markdown(report))
+            excluded = build_report(data, {'validation': False})
+            self.assertIsNone(excluded['checks']['validation']['result'])
+            self.assertNotIn('first run', summary_markdown(excluded))
+
     def test_dataset_window_compares_two_runs_and_exports_both_without_collisions(self):
         script = r"""
 import cv2, json, numpy as np, tempfile, yaml, sys
@@ -87,6 +103,7 @@ calls=[]
 def validate(job):
  calls.append((job.data_path,job.split,job.imgsz,job.conf,job.iou))
  value=.4 if 'first' in job.model_path else .7
+ if job.split=='test':value=.9 if 'first' in job.model_path else .2
  return {'metrics':{'task':'detect','names':{0:'ball'},'instances':1,
          'summary':{'mAP50-95':value,'Precision':.8},'per_class':[{'class':'0: ball','ap':str(value)}]}}
 with tempfile.TemporaryDirectory() as directory:
@@ -98,13 +115,13 @@ with tempfile.TemporaryDirectory() as directory:
    (folder/'weights/best.pt').write_text(name)
    (folder/'results.csv').write_text('epoch,metrics/mAP50-95(B)\n1,.9\n')
    cv2.imwrite(str(folder/'results.png'),np.zeros((12,12),np.uint8))
-  for split in ['train','val']:
+  for split in ['train','val','test']:
    sub=root/split
    sub.mkdir()
    cv2.imwrite(str(sub/'a.png'),np.zeros((24,32),np.uint8))
    (sub/'a.txt').write_text('0 .5 .5 .4 .4\n')
   data=root/'data.yaml'
-  data.write_text(yaml.safe_dump(dict(path=str(root),train='train',val='val',names=['ball'])))
+  data.write_text(yaml.safe_dump(dict(path=str(root),train='train',val='val',test='test',names=['ball'])))
   w._load_yolo_yaml_from_path(str(data))
   wait_dataset(w)
   assert w.val_data_edit.text()==str(data), w.val_data_edit.text()
@@ -114,11 +131,24 @@ with tempfile.TemporaryDirectory() as directory:
   assert w.comparison_table.rowCount()==2 and w.training_run_combo.count()==2
   with patch.object(YoloValidationJob,'run',validate):
    w.run_yolo_validation()
+   w.apply_filters_and_update_metrics()
    wait(lambda:w.btn_run_validation.isEnabled())
+   wait_dataset(w)
   assert len(calls)==2 and calls[0]==calls[1] and calls[0][3]==.001,calls
   assert w.comparison_table.item(1,0).text()=='1',w.val_summary_label.text()
   w.comparison_table.setCurrentCell(0,1)
   assert w.val_table.item(0,5).text()=='0.4'
+  with patch.object(YoloValidationJob,'run',validate):
+   for split,sz in [('test',640),('val',320),('val',320)]:
+    w.val_split_combo.setCurrentText(split)
+    w.val_imgsz_spin.setValue(sz)
+    w.run_yolo_validation()
+    wait(lambda:w.btn_run_validation.isEnabled())
+  assert 'val × 3' in w.val_history_label.text() and 'test × 1' in w.val_history_label.text()
+  w.val_split_combo.setCurrentText('train')
+  w.apply_filters_and_update_metrics()
+  wait_dataset(w)
+  assert w._last_validation is None
   target=root/'report.md'
   with patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')),patch.object(QMessageBox,'information'),patch.object(QMessageBox,'critical') as critical:
    w.generate_full_report()
@@ -129,6 +159,15 @@ with tempfile.TemporaryDirectory() as directory:
   comparison=report['checks']['validation']['result']
   assert 'second' in comparison['conclusion'] and 'Лидер' in text,text
   assert len(comparison['models'])==2 and '0: ball' in text
+  history=comparison['runs']
+  assert [(r['split'],r['imgsz']) for r in history]==[('val',640),('test',640),('val',320),('val',320)]
+  assert all('runs' not in r and r['finished_at'] for r in history)
+  assert [r['models'][0]['rank'] for r in history]==[2,1,2,2]
+  assert history[1]['models'][0]['metrics']['per_class'][0]['ap']=='0.9'
+  assert 'first' in history[1]['conclusion'] and 'second' in history[0]['conclusion']
+  assert text.count('### Запуск №')==4 and 'Запуск №2 · test' in text
+  assert '0.9000' in text and '0.7000' in text
+  assert '№2 · test' in w.report_summary.toPlainText()
   runs=report['checks']['training_results']['result']['runs']
   assert len(runs)==2
   for run,expected in zip(runs,['first','second']):
@@ -138,6 +177,12 @@ with tempfile.TemporaryDirectory() as directory:
   assert not w._last_validation and w.val_table.rowCount()==0
   w.remove_comparison_model()
   assert w.comparison_table.rowCount()==1 and w.training_run_combo.count()==1
+  assert len(w._collect_report_data()['validation']['runs'])==4
+  w._mark_validation_history_outdated()
+  assert all(row['dataset_changed'] for row in w._collect_report_data()['validation']['runs'])
+  w._load_yolo_yaml_from_path(str(data))
+  wait_dataset(w)
+  assert w._collect_report_data()['validation'] is None and w.val_history_label.isHidden()
  finally:close_dataset(w)
 """
         child = run_process([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],

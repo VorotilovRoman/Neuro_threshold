@@ -343,9 +343,9 @@ class DatasetReportController:
             for it in self._last_audit_results[:20]
         ]
 
-        data["validation"] = (
-            dict(self._last_validation) if self._last_validation else None
-        )
+        # Keep the last-run fields for existing JSON readers. Runs never contain history.
+        history = self._validation_history
+        data["validation"] = dict(history[-1], runs=list(history)) if history else None
 
         if self._last_cluster:
             c = self._last_cluster
@@ -375,7 +375,7 @@ class DatasetReportController:
             "audit": {"meta": self._last_audit_meta,
                       "rows": getattr(self, "_last_audit_all_results", [])}
                      if self._last_audit_meta else None,
-            "validation": self._last_validation, "cluster": data["cluster"],
+            "validation": data["validation"], "cluster": data["cluster"],
             "training_results": data["training_results"],
         }
 

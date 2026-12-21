@@ -27,7 +27,7 @@ def build_report(parent):
     parent.chk_report_include_dup = QCheckBox("Включить дубликаты и утечку")
     parent.chk_report_include_heatmap = QCheckBox("Включить тепловую карту")
     parent.chk_report_include_audit = QCheckBox("Включить Loss Inspection")
-    parent.chk_report_include_validation = QCheckBox("Включить валидацию и сравнение моделей YOLO")
+    parent.chk_report_include_validation = QCheckBox("Включить все запуски валидации и сравнения YOLO")
     parent.chk_report_include_cluster = QCheckBox("Включить кластеризацию")
     parent.chk_report_include_training_results = QCheckBox(
         "Включить результаты обучения всех моделей"

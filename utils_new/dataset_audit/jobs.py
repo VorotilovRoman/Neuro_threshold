@@ -571,7 +571,13 @@ class ReportJob:
                 v = d.get("validation")
                 if v and "models" in v:
                     from utils_new.dataset_audit.comparison import validation_markdown
-                    L.extend(validation_markdown(v))
+                    for i, run in enumerate(v.get("runs") or [v], 1):
+                        if self._cancel:
+                            return {"cancelled": True}
+                        L.append(f"### Запуск №{i} · {run['split']} · {run.get('finished_at', '')}\n")
+                        if run.get('dataset_changed'):
+                            L.append("Проверка выполнена до изменения состава датасета или его выборок.\n")
+                        L.extend(validation_markdown(run))
                 elif not v:
                     L.append("_Не выполнялось._\n")
                 else:

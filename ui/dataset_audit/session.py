@@ -17,7 +17,13 @@ class DatasetSessionController:
     def _sync_all_states(self, *args):
         super()._sync_all_states(*args)
 
-    def _invalidate_analysis_results(self):
+    def _apply_loaded_pairs(self, *args, **kwargs):
+        # A new dataset starts its own report. Refiltering the current one does not.
+        self._validation_history.clear()
+        self._update_validation_history_label()
+        return super()._apply_loaded_pairs(*args, **kwargs)
+
+    def _invalidate_analysis_results(self, *, filters_only=False):
         if hasattr(self, "progress_bar"):
             self.progress_bar.setVisible(False)
         if hasattr(self, "_dataset_tasks"):
@@ -41,7 +47,6 @@ class DatasetSessionController:
             "_audit_thread",
             "_cluster_thread",
             "_report_thread",
-            "_val_thread",
         ):
             worker = getattr(self, name, None)
             if worker is not None:
@@ -54,7 +59,6 @@ class DatasetSessionController:
             "_last_audit_meta",
             "_last_cluster",
             "_last_cluster_data",
-            "_last_validation",
             "_last_filter_stats",
             "_filter_result_cache",
         ):
@@ -66,7 +70,7 @@ class DatasetSessionController:
             "_dup_groups_by_row",
         ):
             setattr(self, name, [])
-        for name in ("dup_table", "audit_table", "val_table", "quality_table"):
+        for name in ("dup_table", "audit_table", "quality_table"):
             getattr(self, name).setRowCount(0)
         for name in (
             "quality_summary_label",
@@ -74,7 +78,6 @@ class DatasetSessionController:
             "heatmap_summary_label",
             "audit_summary_label",
             "cluster_summary_label",
-            "val_summary_label",
         ):
             getattr(self, name).setText("Данные изменены. Выполните анализ заново.")
         for name in (
@@ -83,7 +86,6 @@ class DatasetSessionController:
             "btn_run_heatmap",
             "btn_run_audit",
             "btn_run_cluster",
-            "btn_run_validation",
             "btn_generate_report",
         ):
             getattr(self, name).setEnabled(True)
@@ -93,11 +95,15 @@ class DatasetSessionController:
             "btn_stop_heatmap",
             "btn_stop_audit",
             "btn_stop_cluster",
-            "btn_stop_validation",
         ):
             getattr(self, name).setEnabled(False)
-        self._set_comparison_busy(False)
-        self.reset_comparison()
+        # YOLO validates the complete YAML split, independent of analysis filters.
+        if not filters_only:
+            if self._val_thread is not None:
+                self._val_thread.close()
+                self._val_thread = None
+            self._set_comparison_busy(False)
+            self.reset_comparison()
         if self._heatmap_colorbar is not None:
             try:
                 self._heatmap_colorbar.remove()
