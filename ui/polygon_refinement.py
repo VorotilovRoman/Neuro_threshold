@@ -387,9 +387,11 @@ class _LayoutOptions(QWidget):
 
 class PolygonRefinementDialog(QDialog):
     """Only checked, accepted proposals are returned; no editor/disk writes here."""
-    def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None, dataset_count=0, histogram_options=None):
+    def __init__(self, path, annotations, selected, stamp, parent=None, *, expected_size=None, dataset_count=0, histogram_options=None, package_mode=None):
         super().__init__(parent)
         self.path, self.annotations, self.stamp = path, annotations, stamp
+        self.package_mode = package_mode
+        self.dataset_count = dataset_count
         self.expected_size = expected_size
         from utils_new.images.processing import validate_image_preprocessing
         self.histogram_options = validate_image_preprocessing(histogram_options)
@@ -407,7 +409,8 @@ class PolygonRefinementDialog(QDialog):
         self.pending_deletions = set()
         self.deletion_indices = set()
         self.dataset_parameters = None
-        self.setWindowTitle('Уточнение границ')
+        self.setWindowTitle({None: 'Уточнение границ', 'balls': 'Уточнение БГА',
+                             'leads': 'Уточнение микросхем с ножками'}[package_mode])
         available = (parent or self).screen().availableGeometry()
         self.resize(min(1456, available.width() - 16), min(962, available.height() - 48))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -422,13 +425,20 @@ class PolygonRefinementDialog(QDialog):
         form.setContentsMargins(2, 2, 6, 2)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        if not package_mode:
+            self.find_bga_button = QPushButton('Найти и уточнить все БГА с шариками')
+            self.find_ic_button = QPushButton('Найти и уточнить все микросхемы с ножками')
+            self.find_bga_button.clicked.connect(lambda: self._open_package('balls'))
+            self.find_ic_button.clicked.connect(lambda: self._open_package('leads'))
+            form.addRow(self.find_bga_button)
+            form.addRow(self.find_ic_button)
         self.scope = QComboBox()
         if self.selected is not None:
             self.scope.addItem('Выбранный объект', 'selected')
         self.scope.addItem('Все объекты текущего снимка', 'all')
         if dataset_count:
             self.scope.addItem(f'Все объекты датасета ({dataset_count} снимков)', 'dataset')
-            if not self.indices:
+            if not self.indices and not package_mode:
                 self.scope.setCurrentIndex(self.scope.findData('dataset'))
         form.addRow('Область:', self.scope)
         self.output_kind = QComboBox()
@@ -437,9 +447,12 @@ class PolygonRefinementDialog(QDialog):
         self.output_kind.setToolTip('BBox охватывает найденный контур по осям снимка. Выбор относится ко всем методам и новым меткам.')
         self.output_kind.currentIndexChanged.connect(self.clear_preview)
         form.addRow('Результат:', self.output_kind)
-        hint = QLabel('Вход — BBox, OBB или Segment. Без принятия сохраняется исходная метка.')
-        hint.setWordWrap(True)
-        form.addRow(hint)
+        if not package_mode:
+            hint = QLabel('Вход — BBox, OBB или Segment. Без принятия сохраняется исходная метка.')
+            hint.setWordWrap(True)
+            form.addRow(hint)
+        else:
+            form.setVerticalSpacing(2)
         self.margin = self._spin(.1, 1., .40, .05,
             'Отступ от габаритов исходного объекта для поиска границы.')
         self.support = self._spin(.5, 1., .72, .02,
@@ -454,7 +467,7 @@ class PolygonRefinementDialog(QDialog):
         self.method.addItem('Шарик БГА (овал)', 'ball')
         self.method.addItem('Ножки — расширенный поиск', 'leads')
         self.method.addItem('Шарики БГА — расширенный поиск', 'balls')
-        self.method.setCurrentIndex(1)
+        self.method.setCurrentIndex(self.method.findData(package_mode) if package_mode else 1)
         self.method.currentIndexChanged.connect(self.clear_preview)
         form.addRow('Метод:', self.method)
         self.method_hint = QLabel()
@@ -494,6 +507,11 @@ class PolygonRefinementDialog(QDialog):
         self.scope.setToolTip(self.scope.currentText())
         self.scope.currentTextChanged.connect(self.scope.setToolTip)
         self.layout_options = _LayoutOptions(self.clear_preview)
+        if package_mode:
+            self.passes = self._spin(1, 5, 3, 1, 'Повторять поиск пропусков и пересчёт геометрии, пока появляются новые позиции.')
+            self.passes.setDecimals(0)
+            self.passes.valueChanged.connect(self.clear_preview)
+            form.addRow('Макс. проходов:', self.passes)
         form.addRow(self.layout_options)
         scroll = QScrollArea()
         scroll.setFrameShape(QScrollArea.NoFrame)
@@ -605,6 +623,27 @@ class PolygonRefinementDialog(QDialog):
         for name,control in self.layout_options.controls.items():
             target = self.checks if isinstance(control,QCheckBox) else self.numbers
             target['layout_'+name] = control
+        if package_mode:
+            # Do not inherit batch scope, destructive actions or inactive advanced settings.
+            if self.preferences is not None:
+                self.preferences.beginGroup('packages/' + package_mode)
+            key = 'chip_count' if package_mode == 'leads' else 'bga_count'
+            self.package_fields = (key, 'class_id', 'minimum', 'maximum')
+            self.layout_options.layout().setVerticalSpacing(1)
+            self.method_hint.setToolTip('Исходные метки вне найденных корпусов сохраняются.')
+            if package_mode == 'balls':
+                self.next_lead_button.setText('К следующему новому шарику')
+            self.dropdowns = {'output_kind': self.output_kind, 'histogram': self.histogram_mode}
+            self.numbers = {'support': self.support, 'passes': self.passes}
+            self.numbers.update({'layout_' + k: self.layout_options.controls[k] for k in self.package_fields})
+            self.checks = {}
+            limit = self.layout_options.controls[key]
+            self.layout_options.layout().labelForField(limit).setText('Корпусов на снимке:')
+            limit.setSpecialValueText('Все корпуса')
+            limit.setToolTip('0 — все найденные корпуса. Положительное число ограничивает их количество на снимке.')
+            limit.setValue(0)
+            outside = self.layout_options.outside
+            outside.setCurrentIndex(outside.findData('keep'))
         if self.preferences is not None:
             for key,control in self.checks.items():
                 control.setChecked(self.preferences.value(key,control.isChecked(),type=bool))
@@ -618,6 +657,41 @@ class PolygonRefinementDialog(QDialog):
                 control.setValue(self.preferences.value(key, control.value(), type=float))
             self.round_oval.setChecked(self.preferences.value('force', False, type=bool))
         self.update_scope()
+
+    def _open_package(self, mode):
+        if self.job is not None:
+            return
+        dialog = PolygonRefinementDialog(
+            self.path, self.annotations, None, self.stamp, self, expected_size=self.expected_size,
+            dataset_count=self.dataset_count, histogram_options=self.histogram_options, package_mode=mode)
+        try:
+            dialog.start()  # Only a current-image preview. Batch requires a separate explicit action.
+            if dialog.exec_() == QDialog.Accepted:
+                self.replacements = dialog.replacements
+                self.forced_indices = dialog.forced_indices
+                self.addition_indices = dialog.addition_indices
+                self.deletion_indices = dialog.deletion_indices
+                self.dataset_parameters = dialog.dataset_parameters
+                self.accept()
+        finally:
+            dialog.deleteLater()
+
+    def _compact_package_options(self):
+        options = self.layout_options
+        self.method_hint.setText(
+            'Поиск отдельных рядов, сборка противоположных сторон и периметров, проверка пропусков.'
+            if self.package_mode == 'leads' else
+            'Поиск корпусов и локальных сеток, проверка пропусков и уточнение формы шариков.')
+        for container, hidden in (
+            (self.options, [self.method, self.margin, self.iou]),
+            (options, [options.source, options.outside] +
+                      [control for key, control in options.controls.items() if key not in self.package_fields]),
+        ):
+            for control in hidden:
+                control.hide()
+                label = container.layout().labelForField(control)
+                if label:
+                    label.hide()
 
     def _toggle_all(self, checked):
         self.list.blockSignals(True)
@@ -657,6 +731,8 @@ class PolygonRefinementDialog(QDialog):
                       'Единая сетка БГА. Пустые узлы не заполняются автоматически.'),
             'smooth_only': 'Без поиска по снимку. Минимальный IoU при сглаживании — 0,85.',
         }[method])
+        if self.package_mode:
+            self._compact_package_options()
         for control in (self.margin, self.support, self.histogram_mode, self.histogram_hint):
             control.setEnabled(not only)
             label = self.options.layout().labelForField(control)
@@ -712,7 +788,7 @@ class PolygonRefinementDialog(QDialog):
 
     def parameters_text(self):
         """Use the form captions, units and special values, including saved inactive settings."""
-        sections = []
+        sections = [self.windowTitle()] if self.package_mode else []
         inactive = []
 
         def add_section(title, entries):
@@ -749,7 +825,8 @@ class PolygonRefinementDialog(QDialog):
             active = control.isVisibleTo(self) and control.isEnabled()
             (batch if active else inactive).append(f'{control.text()} = {yes_no(control.isChecked())}')
         add_section('Пакетная обработка', batch)
-        add_section('Неактивные параметры', inactive)
+        if not self.package_mode:
+            add_section('Неактивные параметры', inactive)
         return '\n\n'.join(sections) + '\n'
 
     def copy_parameters(self):
@@ -793,6 +870,8 @@ class PolygonRefinementDialog(QDialog):
         method = self.method.currentData()
         if method in ('leads','balls'):
             params['layout'] = self.layout_options.values()
+            if self.package_mode:
+                params['layout'].update(package_search=True, passes=int(self.passes.value()))
         if method in ('lead','leads','ball','balls'):
             params.update(lead=method in ('lead','leads'), ball=method in ('ball','balls'), smooth_contour=False)
         elif self.round_oval.isChecked():
@@ -843,13 +922,7 @@ class PolygonRefinementDialog(QDialog):
         else:
             self.image = images
             self.processed_image = None
-        if not self.rows:
-            self.summary.setText('БГА не найдены. Проверьте размеры, шаг и минимальное число объектов в ряду.'
-                                 if self.method.currentData() == 'balls' and self.layout_options.controls['bga_count'].value()
-                                 else 'Объекты не найдены. Проверьте размеры и параметры поиска.')
-            self.preview.setText('Нет предложений')
-            return
-        if self.method.currentData() in ('leads','balls'):
+        if self.package_mode or (self.rows and self.method.currentData() in ('leads','balls')):
             from utils_new.annotations.component_refinement import overview
             from ui.image_view import numpy_to_qpixmap
             self.overview.show()
@@ -857,6 +930,12 @@ class PolygonRefinementDialog(QDialog):
             self.overview.set_pixmap(numpy_to_qpixmap(overview(self.image, self.rows)), preserve_view=False)
             # The summary, details and preview initially share a changing layout.
             QTimer.singleShot(0, self.overview.reset_view)
+        if not self.rows:
+            self.summary.setText('БГА не найдены. Проверьте размеры, шаг и минимальное число объектов в ряду.'
+                                 if not self.package_mode and self.method.currentData() == 'balls' and self.layout_options.controls['bga_count'].value()
+                                 else 'Объекты не найдены. Проверьте размеры и параметры поиска.')
+            self.preview.setText('Нет предложений')
+            return
         self._update_summary()
         self.force_all_button.show()
         self.select_all.show()
@@ -882,11 +961,11 @@ class PolygonRefinementDialog(QDialog):
                 self.list.addItem(item)
         finally:
             self.list.blockSignals(False)
-        if any(r.get('deletable') for r in self.rows):
+        if not self.package_mode and any(r.get('deletable') for r in self.rows):
             self.delete_outside_button.show()
         if any(r.get('delete') for r in self.rows):
             self.stage_deletions()
-        if self.method.currentData() == 'leads' and any(r.get('addition') for r in self.rows):
+        if (self.package_mode or self.method.currentData() == 'leads') and any(r.get('addition') for r in self.rows):
             self.next_lead_button.show()
             self.next_lead()
         elif self.rows:
@@ -915,19 +994,34 @@ class PolygonRefinementDialog(QDialog):
         manual = len(self.manual_replacements)
         added = sum(bool(r.get('addition') and r['replacement'] is not None) for r in self.rows)
         prefix = ''
-        if self.method.currentData() == 'leads':
+        if self.method.currentData() == 'leads' and not self.package_mode:
             new = [r for r in self.rows if r.get('addition')]
             allowed = sum(r['index'] in self.manual_replacements for r in new)
             prefix = (f'Новых ножек: {len(new)} · Автоматически: {added} · '
                       f'Вручную: {allowed} · На проверку: {len(new)-added-allowed}\n')
         leads = self.method.currentData() == 'leads'
         limit = int(self.layout_options.controls['chip_count' if leads else 'bga_count'].value())
-        if self.method.currentData() in ('balls', 'leads') and limit:
+        if self.method.currentData() in ('balls', 'leads') and (limit or self.package_mode):
             packages = sum(len(r.get('package_outlines', ())) for r in self.rows)
             original_count = sum(not r.get('addition') for r in self.rows)
             skipped = sum(r.get('reason') in ('no_package','outside_package','excluded_site') for r in self.rows)
             name = 'Микросхем' if leads else 'БГА'
-            prefix += f'{name} в обработке: {packages} из {limit} · Исходных меток: {original_count} · Сохранено вне поиска: {skipped}\n'
+            extent = f' из {limit}' if limit else ''
+            if self.package_mode:
+                proposals = sum(bool(r.get('addition')) for r in self.rows)
+                recovered = sum(bool(r.get('recovered')) for r in self.rows)
+                passes = max(r.get('passes', 1) for r in self.rows)
+                self.summary.setText(
+                    f'{name}: {packages}{extent} · Проходов: {passes} · Новых: {proposals}'
+                    f' · Из них после первого прохода: {recovered}\n'
+                    f'Подтверждено: {counts["refined"]} · Проверить: {counts["review"]-manual}'
+                    f' · Без изменений: {counts["unchanged"]}'
+                    + (f' · Вручную: {manual}' if manual else '')
+                    + (f' · Пустые позиции: {empty}' if empty else '')
+                    + (f' · Конфликты: {conflicts}' if conflicts else '')
+                    + (f' · Сохранено вне поиска: {skipped}' if skipped else ''))
+                return
+            prefix += f'{name} в обработке: {packages}{extent} · Исходных меток: {original_count} · Сохранено вне поиска: {skipped}\n'
         if leads:
             sides = Counter(r['lead_side'] for r in self.rows if r.get('lead_side') and not r.get('addition'))
             if sides:
@@ -963,7 +1057,8 @@ class PolygonRefinementDialog(QDialog):
         index = record['index']
         if record.get('package'):
             name = 'Микросхема' if self.method.currentData() == 'leads' else 'БГА'
-            status = f"{name} {record['package']} · {status}"
+            if not self.package_mode:
+                status = f"{name} {record['package']} · {status}"
         elif record['reason'] in ('no_package','outside_package'):
             status = 'Корпус не найден' if record['reason'] == 'no_package' else 'Вне выбранных корпусов'
             status += ' · сохранена'
@@ -976,8 +1071,16 @@ class PolygonRefinementDialog(QDialog):
                 status += ' · конфликт узла' if record.get('conflict') else ' · вне структуры'
         elif record.get('unassigned'):
             status += ' · нет ряда'
+        if self.package_mode and record.get('package'):
+            label = 'МК' if self.package_mode == 'leads' else 'БГА'
+            side = ' · ' + record['lead_side'] if record.get('lead_side') else ''
+            prefix = 'Новая' if self.package_mode == 'leads' else 'Новый'
+            number = f"{prefix} #{index+1}" if record.get('addition') else f"#{index+1}"
+            if self.package_mode == 'leads' and status == 'Уточнён':
+                status = 'Уточнена'
+            return f"{label} {record['package']}{side} · {number} · {status}"
         if record.get('addition'):
-            kind = 'Новая ножка' if record.get('discovery') else 'Новый'
+            kind = 'Новая ножка' if record.get('discovery') else 'Новый шарик'
             return f"{kind} #{index+1} · класс {record['class_id']} — {status}"
         kind = {'detect': 'BBox', 'obb': 'OBB', 'segment': 'Segment'}[self.annotations[index][0]]
         return f"#{index+1} · {kind} — {status}"
@@ -1017,6 +1120,8 @@ class PolygonRefinementDialog(QDialog):
                       'refined': 'Округление уточнённой границы'}[record['oval_source']]
         if record.get('search_reason') and record['search_reason'] != 'geometry_only':
             detail += ' · Поиск: ' + REASONS.get(record['search_reason'], record['search_reason'])
+        if self.package_mode and record.get('addition'):
+            detail += f" · Класс {record['class_id']}"
         if record.get('geometry_error'):
             detail += ' · ' + record['geometry_error']
             if record.get('lead_side'):
@@ -1045,8 +1150,10 @@ class PolygonRefinementDialog(QDialog):
             detail += ' · Обработка гистограммы'
         if record.get('discovery'):
             source = {'profile': 'поперечный профиль ряда', 'bank': 'общая площадка',
-                      'gap': 'пропуск в ряду', 'scan': 'поиск по снимку'}[record['discovery']]
+                      'iteration': 'повторный поиск', 'gap': 'пропуск в ряду', 'scan': 'поиск по снимку'}[record['discovery']]
             detail += ' · Новая ножка, ' + source
+        elif record.get('recovered'):
+            detail += ' · Новый шарик, повторный поиск'
         if record.get('layout_detail'):
             detail += ' · ' + record['layout_detail']
         if record.get('template'):

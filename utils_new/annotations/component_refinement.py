@@ -451,7 +451,7 @@ def _lead_position_error(along, depth, pitch, length):
     return max(abs(along) / pitch, abs(depth) / max(pitch, length))
 
 
-def _layout(sites, lead, config, checkpoint, lead_region=None):
+def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
     """Robust row/column assignment in package coordinates; never move measured centers."""
     if len(sites) < 2:
         return []
@@ -559,10 +559,14 @@ def _layout(sites, lead, config, checkpoint, lead_region=None):
                     site.expected += np.dot(target - site.expected, axes[0]) * axes[0]
                 site.label += f'{label}, шаг {pitch:.1f} px · '
             keys = sorted(slots)
-            if multi:
+            if multi or probes is not None:
                 for k, sign in ((keys[0], -1), (keys[-1], 1)):
                     last = origin + np.array([base + k * pitch, rail]) @ axes
-                    ends.append((last, last + sign * pitch * axes[0], pitch, dims, direction, label))
+                    target = last + sign * pitch * axes[0]
+                    if multi:
+                        ends.append((last, target, pitch, dims, direction, label))
+                    if probes is not None and len(keys) >= 3:
+                        probes.append((Site(target, dims, direction, pitch=pitch), axis, last))
             for a, b in zip(keys, keys[1:]):
                 if b - a > config['max_gap'] + 1:
                     continue
@@ -680,6 +684,11 @@ def _lead_rails(sites, theta, config, checkpoint):
             split = np.arange(1, len(ids))
             two_runs = np.minimum(split, len(ids) - split) >= required
             max_steps = np.minimum(config['max_gap'] + 1.35, np.where(two_runs, 3.5, 5.5))
+            if config.get('package_search'):
+                # A long phase break between two well-supported runs is a
+                # package boundary. Preserve exact multiples for missing pins.
+                phase_break = np.abs(distances / pitch - np.rint(distances / pitch)) > 0.25
+                max_steps = np.where(two_runs & phase_break, np.minimum(max_steps, 3), max_steps)
             cuts = np.flatnonzero(distances > max_steps * pitch) + 1
             for run in np.split(ids, cuts):
                 if len(run) < required:
@@ -748,6 +757,174 @@ def _four_single_leads(sites, theta, config):
     return rails if np.linalg.norm(centers[0] - centers[1]) <= width else []
 
 
+def _corner_error(sides, lo, hi):
+    """Normalised mismatch of the row ends to the perpendicular pair."""
+    span = hi - lo
+    error = 0
+    for row in sides:
+        # Allow a couple of stray end detections. _lead_regions will clip
+        # the search area at the actual corners once both pairs agree.
+        if row.lo < lo - 2 * row.pitch or row.hi > hi + 2 * row.pitch:
+            return None
+        if row.hi < lo + 0.30 * span or row.lo > hi - 0.30 * span:
+            return None
+        error += (abs(row.lo - lo) + abs(hi - row.hi)) / span
+    return error
+
+
+def _assemble_lead_rows(rails, config, checkpoint):
+    """Find complete perimeters before using any of their rows for two-sided packages."""
+    if not rails:
+        return []
+    if rails[0].support == 1:
+        return [rails]  # _four_single_leads has already checked the cross.
+    # Favour rows supported by annotations. Keep the candidate set bounded on
+    # boards full of short, parallel track fragments.
+    pairs = [[], []]
+    for axis in (0, 1):
+        rows = sorted((r for r in rails if r.axis == axis), key=lambda r: r.rail)
+        for i, a in enumerate(rows):
+            checkpoint()
+            candidates = []
+            for b in rows[i + 1 :]:
+                distance = b.rail - a.rail
+                if distance < max(a.dims[0], b.dims[0]) * 0.85:
+                    continue
+                if not 0.62 <= a.pitch / b.pitch <= 1.62 or not 0.55 <= a.dims[1] / b.dims[1] <= 1.82:
+                    continue
+                span = max(a.hi - a.lo, b.hi - b.lo)
+                overlap = min(a.hi, b.hi) - max(a.lo, b.lo)
+                if span <= 0 or overlap < span * (0.70 if min(a.support, b.support) == 2 else 0.42):
+                    continue
+                if distance > max(3 * (span + max(a.pitch, b.pitch)), 6 * min(a.dims[0], b.dims[0])):
+                    continue
+                fit = (
+                    overlap / span
+                    - abs(np.log(a.pitch / b.pitch))
+                    - 0.25 * abs(np.log(a.dims[1] / b.dims[1]))
+                )
+                candidates.append((fit, a, b))
+                if len(candidates) == 6:
+                    break
+            pairs[axis].extend(candidates)
+    # Both pairs must terminate near the corners of the same enclosure.
+    choices = []
+    for score, top, bottom in pairs[0]:
+        checkpoint()
+        for other, left, right in pairs[1]:
+            if not 0.5 <= top.dims[1] / left.dims[1] <= 2:
+                continue
+            dx = _corner_error((top, bottom), left.rail, right.rail)
+            if dx is None:
+                continue
+            dy = _corner_error((left, right), top.rail, bottom.rail)
+            if dy is None:
+                continue
+            group = (top, bottom, left, right)
+            strength = sum(min(8, r.anchors) * 0.06 + min(10, r.support) * 0.025 for r in group)
+            choices.append((score + other + strength - dx - dy, group))
+    used = set()
+    groups = []
+    for _, group in sorted(choices, key=lambda item: item[0], reverse=True):
+        if used.isdisjoint(group):
+            groups.append(group)
+            used.update(group)
+    # Sweep from outside to inside. This avoids pairing the two closest inner
+    # rows of adjacent packages before their actual opposite sides.
+    for alternatives in pairs:
+        for _, a, b in sorted(
+            alternatives,
+            key=lambda item: (
+                item[1].rail,
+                (item[2].rail - item[1].rail) / (item[1].hi - item[1].lo + item[1].pitch) - item[0],
+            ),
+        ):
+            if a not in used and b not in used:
+                groups.append((a, b))
+                used.update((a, b))
+    # A cropped, labelled side can still be refined. Never let a lone
+    # unlabelled strip of tracks establish an entire new package.
+    groups.extend((r,) for r in rails if r not in used and r.anchors and r.support >= config['min_count'])
+    return groups
+
+
+def _partial_lead_groups(rails, config, checkpoint):
+    rails.sort(
+        key=lambda r: (r.support >= config['min_count'], r.anchors, r.support, r.hi - r.lo), reverse=True
+    )
+    while rails:
+        checkpoint()
+        first = rails.pop(0)
+        sides = [first]
+        if first.support == 1:
+            # The cross was already checked as a whole.
+            sides.extend(rails)
+            rails.clear()
+
+        # Pair opposite sides by overlap. Then either end of either
+        # side can support a corner, even if a row is only half visible.
+        def compatible(r):
+            return 0.62 <= r.pitch / first.pitch <= 1.6 and 0.55 <= r.dims[1] / first.dims[1] <= 1.8
+
+        opposite = []
+        for r in rails:
+            if r.axis != first.axis or not compatible(r):
+                continue
+            overlap = min(first.hi, r.hi) - max(first.lo, r.lo)
+            span = max(first.hi - first.lo, r.hi - r.lo)
+            gap = abs(r.rail - first.rail)
+            short = min(r.support, first.support) == 2
+            max_gap = 3 * (span + first.pitch)
+            if overlap >= 0.75 * span:
+                # Short, centred rows can leave most of each edge clear.
+                max_gap = max(max_gap, 6 * min(first.dims[0], r.dims[0]))
+            if overlap < (0.75 if short else 0.45) * span or not first.dims[0] <= gap <= max_gap:
+                continue
+            opposite.append(
+                (gap / (span + first.pitch) + 2 * (1 - overlap / span) - min(5, r.anchors) * 0.2, r)
+            )
+        if opposite:
+            side = min(opposite, key=lambda item: item[0])[1]
+            sides.append(side)
+            rails.remove(side)
+        automatic = not config['pitch_x' if first.axis == 0 else 'pitch_y']
+        sparse = automatic and first.pitch > 5 * first.dims[1]
+        if (first.support < config['min_count'] or sparse) and len(sides) == 1:
+            continue
+        parallel = sides.copy()
+        for sign in (-1, 1):
+            corners = []
+            for r in rails:
+                if (
+                    r.axis == first.axis
+                    or not 0.55 <= r.dims[1] / first.dims[1] <= 1.8
+                    or sign * (r.rail - (first.lo + first.hi) / 2) <= 0
+                ):
+                    continue
+                # Different axes need not share a pitch. For wide corner
+                # clearances check the full side against the opposite pair.
+                if len(parallel) == 2:
+                    low, high = sorted(p.rail for p in parallel)
+                    mid = (low + high) / 2
+                    end = np.mean([p.lo if sign < 0 else p.hi for p in parallel])
+                    clearance = sign * (r.rail - end)
+                    spans_center = low - r.dims[1] <= r.lo < mid < r.hi <= high + r.dims[1]
+                    limit = max(3 * first.pitch, 0.5 * (high - low))
+                    if spans_center and -first.dims[1] <= clearance <= limit:
+                        error = (abs((r.hi + r.lo) / 2 - mid) + abs(clearance)) / (high - low)
+                        corners.append((error - 0.2 * min(6, r.anchors), r))
+                for other in parallel:
+                    dx = abs(r.rail - (other.lo if sign < 0 else other.hi)) / other.pitch
+                    dy = min(abs(other.rail - r.lo), abs(other.rail - r.hi)) / r.pitch
+                    if dx <= 2.6 and dy <= 2.6:
+                        corners.append((dx + dy - 0.2 * min(6, r.anchors), r))
+            if corners:
+                side = min(corners, key=lambda item: item[0])[1]
+                sides.append(side)
+                rails.remove(side)
+        yield sides
+
+
 def _lead_regions(sites, config, checkpoint):
     """Group up to four sides, limiting extensions at the adjacent rows."""
     regions = []
@@ -780,79 +957,10 @@ def _lead_regions(sites, config, checkpoint):
                 if not ok and abs(np.angle(np.exp(4j * (s.angle - theta)))) > np.deg2rad(4 * config['tilt'])
             ]
         axes = _axes(theta)
-        rails.sort(
-            key=lambda r: (r.support >= config['min_count'], r.anchors, r.support, r.hi - r.lo), reverse=True
+        groups = (_assemble_lead_rows if config.get('package_search') else _partial_lead_groups)(
+            rails, config, checkpoint
         )
-        while rails:
-            checkpoint()
-            first = rails.pop(0)
-            sides = [first]
-            if first.support == 1:
-                # The cross was already checked as a whole.
-                sides.extend(rails)
-                rails.clear()
-
-            # Pair opposite sides by overlap. Then either end of either
-            # side can support a corner, even if a row is only half visible.
-            def compatible(r):
-                return 0.62 <= r.pitch / first.pitch <= 1.6 and 0.55 <= r.dims[1] / first.dims[1] <= 1.8
-
-            opposite = []
-            for r in rails:
-                if r.axis != first.axis or not compatible(r):
-                    continue
-                overlap = min(first.hi, r.hi) - max(first.lo, r.lo)
-                span = max(first.hi - first.lo, r.hi - r.lo)
-                gap = abs(r.rail - first.rail)
-                short = min(r.support, first.support) == 2
-                max_gap = 3 * (span + first.pitch)
-                if overlap >= 0.75 * span:
-                    # Short, centred rows can leave most of each edge clear.
-                    max_gap = max(max_gap, 6 * min(first.dims[0], r.dims[0]))
-                if overlap < (0.75 if short else 0.45) * span or not first.dims[0] <= gap <= max_gap:
-                    continue
-                opposite.append(
-                    (gap / (span + first.pitch) + 2 * (1 - overlap / span) - min(5, r.anchors) * 0.2, r)
-                )
-            if opposite:
-                side = min(opposite, key=lambda item: item[0])[1]
-                sides.append(side)
-                rails.remove(side)
-            automatic = not config['pitch_x' if first.axis == 0 else 'pitch_y']
-            sparse = automatic and first.pitch > 5 * first.dims[1]
-            if (first.support < config['min_count'] or sparse) and len(sides) == 1:
-                continue
-            parallel = sides.copy()
-            for sign in (-1, 1):
-                corners = []
-                for r in rails:
-                    if (
-                        r.axis == first.axis
-                        or not 0.55 <= r.dims[1] / first.dims[1] <= 1.8
-                        or sign * (r.rail - (first.lo + first.hi) / 2) <= 0
-                    ):
-                        continue
-                    # Different axes need not share a pitch. For wide corner
-                    # clearances check the full side against the opposite pair.
-                    if len(parallel) == 2:
-                        low, high = sorted(p.rail for p in parallel)
-                        mid = (low + high) / 2
-                        end = np.mean([p.lo if sign < 0 else p.hi for p in parallel])
-                        clearance = sign * (r.rail - end)
-                        spans_center = low - r.dims[1] <= r.lo < mid < r.hi <= high + r.dims[1]
-                        limit = max(3 * first.pitch, 0.5 * (high - low))
-                        if spans_center and -first.dims[1] <= clearance <= limit:
-                            error = (abs((r.hi + r.lo) / 2 - mid) + abs(clearance)) / (high - low)
-                            corners.append((error - 0.2 * min(6, r.anchors), r))
-                    for other in parallel:
-                        dx = abs(r.rail - (other.lo if sign < 0 else other.hi)) / other.pitch
-                        dy = min(abs(other.rail - r.lo), abs(other.rail - r.hi)) / r.pitch
-                        if dx <= 2.6 and dy <= 2.6:
-                            corners.append((dx + dy - 0.2 * min(6, r.anchors), r))
-                if corners:
-                    side = min(corners, key=lambda item: item[0])[1]
-                    sides.append(side)
-                    rails.remove(side)
+        for sides in groups:
             # Stop up to half a pitch before each perpendicular row. Never let
             # an apparent lead at a corner extend a row beyond the package.
             corners = []
@@ -1031,6 +1139,102 @@ def _template(center, dims, angle, lead):
     return cv2.boxPoints((tuple(center), tuple(dims), float(np.rad2deg(angle)))).astype(float)
 
 
+def _grow_packages(sites, regions, cfg, lead, image, alternate, options, checkpoint, merge):
+    """Re-fit only after new, pixel-confirmed positions. Never feed output labels back as originals."""
+    h, w = image.shape[:2]
+    search = refine_lead if lead else refine_ball
+    passes = 1
+    while regions and passes < cfg['passes']:
+        checkpoint()
+        occupied = cKDTree([s.center for s in sites])
+        recovered = []
+        for region in regions:
+            checkpoint()
+            # Temporary fits have their own expected positions and conflicts.
+            group = [
+                Site(s.center, s.dims, s.angle, index=s.index)
+                for s in sites
+                if (region.rail_for(s.center, s.index >= 0) if lead else region.contains(s.center))
+            ]
+            ends = []
+            gaps = _layout(group, lead, cfg, checkpoint, region if lead else None, ends)
+            # A missing BGA corner must be predicted by a row and a column.
+            if not lead and ends:
+                tree = cKDTree([s.center for s, _, _ in ends])
+            probes = [g for g in gaps if region.contains(g.center)] if cfg['missing'] else []
+            if cfg['discover']:
+                for end, axis, last in ends:
+                    if lead:
+                        xy = end.center @ region.axes.T
+                        # A perpendicular row bounds this end of the package.
+                        if any(
+                            r.axis != axis
+                            and (r.rail - (last @ region.axes.T)[axis]) * (r.rail - xy[axis]) <= 0
+                            for r in region.rails
+                        ):
+                            continue
+                        # Stay level with the opposite side or inside a four-sided package.
+                        opposite = [
+                            r
+                            for r in region.rails
+                            if r.axis == axis and abs(r.rail - xy[1 - axis]) > end.dims[0] * 0.8
+                        ]
+                        if not any(r.lo <= xy[axis] <= r.hi for r in opposite):
+                            continue
+                    elif not any(
+                        ends[j][1] != axis for j in tree.query_ball_point(end.center, 0.20 * end.pitch)
+                    ):
+                        continue
+                    probes.append(end)
+            seen = set()
+            for probe in probes:
+                checkpoint()
+                pos = probe.center
+                if occupied.query(pos)[0] < max(probe.dims[1] * 0.72, probe.pitch * 0.42):
+                    continue
+                key = tuple(np.rint(pos).astype(int))
+                if key in seen:
+                    continue
+                seen.add(key)
+                prior = _template(pos, probe.dims, probe.angle, lead)
+                if (prior < 0).any() or (prior > [w, h]).any():
+                    continue
+                result = search(image, prior, [], **options)
+                if alternate is not None:
+                    result = combine_refinement_candidates(result, search(alternate, prior, [], **options))
+                contour, info, _ = result
+                if contour is None or info.get('support', 0) < max(0.72, options['min_support']):
+                    continue
+                center, dims, angle = _box(contour)
+                if (
+                    np.linalg.norm(center - pos) > cfg['offset'] * probe.pitch
+                    or np.any(np.abs(dims / probe.dims - 1) > [cfg['length'], cfg['width']])
+                    or (lead and _angle_difference(angle, probe.angle) > np.deg2rad(cfg['tilt']))
+                ):
+                    continue
+                recovered.append(Site(center, dims, angle, discovery='iteration'))
+        if not recovered:
+            break
+        before = len(sites)
+        merge(recovered)
+        if len(sites) == before:
+            break
+        if len(sites) > 5000:
+            raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
+        passes += 1
+        regions = (_lead_regions if lead else _bga_regions)(sites, cfg, checkpoint)
+    return regions, passes
+
+
+def _package_order(record):
+    side = record.get('lead_side')
+    sequence = {'Верх': 0, 'Справа': 1, 'Низ': 2, 'Слева': 3}
+    position = record.get('expected')
+    x, y = position if position is not None else (float('inf'), float('inf'))
+    along = (x, y) if side in ('Верх', 'Низ') else (y, x)
+    return record.get('package') or float('inf'), sequence.get(side, 4), along, record['index']
+
+
 def refine_array(
     image, rows, indices, config, lead, options, alternate, checkpoint, progress, next_index, review_only=None
 ):
@@ -1056,6 +1260,7 @@ def refine_array(
         hi = np.minimum([w, h], np.ceil(points.max(axis=0) + pad)).astype(int)
         return (*lo, *hi)
 
+    first_addition = next_index
     originals, sites, results = {}, [], []
     for index in indices:
         if index not in rows:
@@ -1088,13 +1293,24 @@ def refine_array(
     if cfg['class_id'] < 0 and len(classes) > 1 and (cfg['discover'] or cfg['missing'] or policy == 'delete'):
         raise ValueError('Несколько классов объектов. Укажите ID класса для поиска.')
     checkpoint()
-    count = cfg['chip_count' if lead else 'bga_count']
+    automatic = cfg.get('package_search', False)
+    count_key = 'chip_count' if lead else 'bga_count'
+    count = cfg[count_key]
+    if automatic:
+        # Zero in the dedicated windows means all *structured* packages.
+        # The legacy unrestricted mode bypasses region grouping altogether.
+        if not count:
+            count = cfg[count_key] = 5000
+        passes = cfg.get('passes', 3)
+        if not 1 <= passes <= 5 or passes != int(passes):
+            raise ValueError('Число проходов должно быть целым от 1 до 5')
+        cfg['passes'] = int(passes)
     if not 0 <= count <= 5000 or count != int(count):
         raise ValueError('Количество корпусов должно быть целым числом от 0 до 5000')
     if len(sites) > 5000:
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
-    regions = _bga_regions(sites, cfg, checkpoint) if count and not lead else []
-    scan_all = not lead and len(regions) < count and cfg['discover']
+    regions = _bga_regions(sites, cfg, checkpoint) if count and not lead and not automatic else []
+    scan_all = not lead and (automatic or len(regions) < count) and cfg['discover']
     seeds = []
     if cfg['discover']:
         if lead:
@@ -1137,8 +1353,13 @@ def refine_array(
         raise ValueError('Больше 5000 кандидатов. Ограничьте диапазон размеров.')
     if count and lead:
         regions = _lead_regions(sites, cfg, checkpoint)
-    elif scan_all and seeds:
+    elif (automatic and not lead) or (scan_all and seeds):
         regions = _bga_regions(sites, cfg, checkpoint)
+    if automatic:
+        progress(0, 0)
+        regions, passes = _grow_packages(
+            sites, regions, cfg, lead, image, alternate, options, checkpoint, merge
+        )
     if count:
         groups = [[] for _ in regions]
         for i, site in enumerate(sites):
@@ -1192,6 +1413,8 @@ def refine_array(
     if len(sites) > 8000:
         raise ValueError('Слишком много узлов. Проверьте шаг и размер объектов.')
     if not sites:
+        if results and automatic:
+            results[0]['passes'] = passes
         return results
     existing = list(originals)
     old_tree = cKDTree([originals[i].center for i in existing]) if existing else None
@@ -1219,12 +1442,14 @@ def refine_array(
         flags = dict(package=site.package)
         if lead and fitted:
             flags['lead_side'] = site.side
+        if new and site.discovery == 'iteration':
+            flags['recovered'] = True
         if lead and new:
             flags['discovery'] = 'gap' if site.gap else site.discovery
         if new and lead and count and fitted and not regions[site.package - 1].contains(site.expected):
             continue
         if not fitted:
-            if new and lead and count:
+            if new and (lead or automatic) and count:
                 # Even manual mass approval cannot add a stray board feature.
                 continue
             outside = site.distance is not None
@@ -1394,6 +1619,13 @@ def refine_array(
             )
         )
     if count and results:
+        if automatic:
+            # Keep the order and provisional IDs identical in preview and batch.
+            # Existing indices always refer to the original snapshot.
+            results.sort(key=_package_order)
+            for index, row in enumerate((r for r in results if r.get('addition')), first_addition):
+                row['index'] = index
+            results[0]['passes'] = passes
         results[0]['package_kind'] = 'IC' if lead else 'BGA'
         results[0]['package_outlines'] = [region.outline for region in regions]
     if results and empty_nodes:

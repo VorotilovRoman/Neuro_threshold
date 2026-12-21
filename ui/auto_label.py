@@ -564,6 +564,10 @@ class AutoLabelController(QObject):
             from utils_new.annotations.component_refinement import DEFAULTS, OUTSIDE_POLICIES
             cfg = {**DEFAULTS, **params['layout']}
             action = 'Восстановление рядов ножек.' if params.get('lead') else 'Восстановление сетки БГА.'
+            if cfg.get('package_search'):
+                if not cfg['chip_count' if params.get('lead') else 'bga_count']:
+                    action += ' Все найденные корпуса.'
+                action += f" Проходов до {cfg['passes']} на снимок."
             if params.get('lead') and cfg['chip_count']:
                 action += f" На снимке до {cfg['chip_count']} микросхем. Метки вне выбранных корпусов сохранятся."
             if not params.get('lead') and cfg['bga_count']:

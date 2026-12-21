@@ -221,6 +221,86 @@ class EditorRefinementTests(unittest.TestCase):
         self.assertTrue(all(row[4]['reason']=='joint_overlap' for row in rows))
         self.assertTrue(all('candidate_px' in row[4] for row in rows))
 
+    def test_package_windows_preview_apply_cancel_and_batch(self):
+        import os
+        if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
+            self.skipTest('GUI tests are opt-in')
+        from runtime_test_support import ROOT, run_process
+        code = r"""
+from PyQt5.QtWidgets import QApplication, QDialog
+from PyQt5.QtCore import QTimer, Qt, QSettings
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import cv2, traceback
+from test_refine_bga_polygons import ArrayRefinementTests
+from ui.polygon_refinement import PolygonRefinementDialog
+from utils_new.import_export.images import file_stat_signature
+from ui.polygon_refinement import refine_dataset_frame
+
+app = QApplication([])
+with TemporaryDirectory() as tmp:
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tmp)
+    for mode, action in [('balls','cancel'), ('leads','apply'), ('balls','batch')]:
+        image = ArrayRefinementTests.board(mode=='leads')
+        path = str(Path(tmp)/'test.png')
+        assert cv2.imwrite(path,image)
+        parent = PolygonRefinementDialog(path, [], None, file_stat_signature(path), dataset_count=3)
+        parent.show()
+        assert parent.scope.currentData() == 'dataset'
+        errors = []
+        def inspect():
+            d = app.activeModalWidget()
+            try:
+                assert d and d.package_mode == mode
+                if d.job is not None:
+                    QTimer.singleShot(10,inspect)
+                    return
+                assert d.scope.currentData() == 'all'
+                assert d.method.isHidden() and d.layout_options.source.isHidden()
+                assert d.layout_options.outside.currentData() == 'keep'
+                assert d.overview.isVisible() and d.list.isVisible(), d.summary.text()
+                assert d.list.count() == (10 if mode=='leads' else 25)
+                assert d.apply_button.isEnabled() and d.passes.value() == 3
+                assert 'Макс. проходов = 3' in d.parameters_text()
+                assert 'Проходов: 1' in d.summary.text()
+                if action=='cancel':
+                    d.reject()
+                elif action=='apply':
+                    item = next(i for i,r in enumerate(d.rows) if r['index']==0)
+                    d.list.item(item).setCheckState(Qt.Unchecked)
+                    d.apply_button.click()
+                else:
+                    d.scope.setCurrentIndex(d.scope.findData('dataset'))
+                    d.passes.setValue(2)
+                    d.start_button.click()
+            except Exception:
+                errors.append(traceback.format_exc())
+                if d:
+                    d.reject()
+        QTimer.singleShot(10,inspect)
+        (parent.find_ic_button if mode=='leads' else parent.find_bga_button).click()
+        assert not errors,errors
+        if action=='cancel':
+            assert parent.isVisible() and not parent.replacements and not parent.dataset_parameters
+            parent.reject()
+        else:
+            assert parent.result()==QDialog.Accepted
+            if action=='apply':
+                assert set(parent.replacements)==parent.addition_indices==set(range(1,10))
+                assert not parent.deletion_indices
+            else:
+                params=parent.dataset_parameters
+                assert params['layout']['package_search'] and params['layout']['passes']==2
+                assert params['layout']['bga_count']==0
+                proposal=refine_dataset_frame(image, [], params, Event())
+                assert proposal.refinement_counts['added']==25
+"""
+        result = run_process([sys.executable, '-c', code], cwd=ROOT,
+                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_overview_navigation_and_parameter_clipboard(self):
         import os
         if os.environ.get('NEURO_RUN_GUI_TESTS') != '1':
@@ -705,6 +785,71 @@ class ArrayRefinementTests(unittest.TestCase):
                     cv2.circle(image,(x,y),12,14000,-1)
         return cv2.warpAffine(image,cv2.getRotationMatrix2D((150,150),angle,1),(300,300),borderValue=42000)
 
+    def test_package_search_separates_aligned_and_rotated_neighbors(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for lead in (True, False):
+            for angle in (0, 19):
+                with self.subTest(lead=lead, angle=angle):
+                    image = np.hstack([self.board(lead), self.board(lead, angle)])
+                    expected = 10 if lead else 25
+                    layout = dict(package_search=True, chip_count=0, bga_count=0, outside='keep')
+                    rows = refine_annotations(image, [], [], lead=lead, ball=not lead, layout=layout)
+                    self.assertEqual(len(rows), 2 * expected)
+                    self.assertTrue(all(r.get('replacement') for r in rows))
+                    self.assertEqual(len(rows[0]['package_outlines']), 2)
+                    for number in (1, 2):
+                        xs = [r['expected'][0] for r in rows if r['package'] == number]
+                        self.assertEqual(len(xs), expected)
+                        self.assertTrue(max(xs) < 300 or min(xs) > 300)
+                    limited = dict(layout, chip_count=1, bga_count=1)
+                    rows = refine_annotations(image, [], [], lead=lead, ball=not lead, layout=limited)
+                    self.assertEqual(len(rows), expected)
+
+    def test_package_search_four_sides_before_pairs(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for nx, ny, angle in [(5, 2, 13), (1, 1, 17), (4, 4, 0)]:
+            image, labels = self.lead_package(nx, ny, angle)
+            anchors = labels[:2*nx]
+            layout = dict(package_search=True, chip_count=0, outside='keep')
+            rows = refine_annotations(image, anchors, range(len(anchors)), lead=True, layout=layout)
+            self.assertEqual(len(rows), len(labels))
+            self.assertEqual(len(rows[0]['package_outlines']), 1)
+            self.assertTrue(all(r.get('replacement') and r.get('package') == 1 for r in rows))
+            for side, n in [('Верх', nx), ('Низ', nx), ('Слева', ny), ('Справа', ny)]:
+                self.assertEqual(sum(r['lead_side'] == side for r in rows), n)
+            self.assertEqual(sum(bool(r.get('addition')) for r in rows), 2*ny)
+
+    def test_package_passes_require_image_evidence_and_converge(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        # Simulate missed overview detections. Fine search still sees the original pixels.
+        module = 'utils_new.annotations.component_refinement'
+        for lead in (True, False):
+            labels = []
+            for i in range(5):
+                for j in range(2 if lead else 5):
+                    if j == 0 and i >= (3 if lead else 4):
+                        continue
+                    x, y = 70.5+i*40, 70.5+j*(160 if lead else 40)
+                    w, h = (15, 49) if lead else (25, 25)
+                    labels.append(('detect', 3, x/300, y/300, w/300, h/300))
+            image = self.board(lead)
+            with patch(module+'._scan', return_value=[]), patch(module+'._lead_row_seeds', return_value=[]):
+                for passes in (1, 2, 5):
+                    layout = dict(package_search=True, passes=passes, chip_count=0, bga_count=0, outside='keep')
+                    rows = refine_annotations(image, labels, range(len(labels)), lead=lead, ball=not lead,
+                                              layout=layout)
+                    recovered = min(passes-1, 2 if lead else 1)
+                    self.assertEqual(len(rows), len(labels)+recovered)
+                    self.assertEqual(rows[0]['passes'], recovered+1)
+                    self.assertEqual(sum(bool(r.get('recovered')) for r in rows), recovered)
+                    self.assertTrue(all(r.get('replacement') and r['replacement'][1]==3 for r in rows))
+                image[:100, 170 if lead else 210:] = 42000
+                rows = refine_annotations(image, labels, range(len(labels)), lead=lead, ball=not lead,
+                                          layout=layout)
+                self.assertEqual(rows[0]['passes'], 1)
+                self.assertEqual(len(rows), len(labels))
+                self.assertFalse(any(r.get('addition') for r in rows))
+
     def test_package_limit_keeps_different_angles_and_sizes_separate(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame, run_refinement
@@ -1013,6 +1158,11 @@ class ArrayRefinementTests(unittest.TestCase):
         # Tracks at a corner, on the next pitch outside the housing and inside it.
         for x,y in [(65,50),(380,390),(415,390),(200,210)]:
             cv2.rectangle(image,(x-9,y-21),(x+9,y+21),70,-1)
+        automatic = dict(lead=True, layout=dict(package_search=True, chip_count=0, outside='keep'))
+        preview = refine_dataset_frame(image, labels, automatic, Event())
+        self.assertEqual(preview.refinement_counts['packages'], 1)
+        self.assertEqual(preview.refinement_counts['added'], 6)
+        self.assertEqual(preview.refinement_counts['outside_packages'], 0)
         params = dict(lead=True,layout={},allow_all_reviews=True,allow_outside_reviews=True)
         result = refine_dataset_frame(image,labels,params,Event())
         self.assertEqual(result.refinement_counts['packages'],1)
