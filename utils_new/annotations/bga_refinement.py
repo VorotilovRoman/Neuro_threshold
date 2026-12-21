@@ -435,13 +435,32 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
     gradient = np.diff(smooth, axis=0) * np.sign(contrast)
     threshold = max(.012, .08*abs(contrast), noise*.6) / sigma
     offset = np.arange(max(1, int(.12*width)), min(m, int(.5*width + min(pad, .18*width))+1))
+    # Confirm flank continuity on the rectified strip. Canny alone cannot
+    # distinguish a gap or a solder joint from a pin, so retain polarity,
+    # gradient strength and the pitch constraint for every edge.
+    canny = None
+    if row_hint is not None and flanks:
+        _, typical_width, pitch = row_hint
+        high = float(np.clip(255 * max(4*threshold, .32*abs(contrast)), 12, 240))
+        edges = cv2.Canny(np.uint8(np.clip(smooth*255, 0, 255)), .4*high, high, L2gradient=True)
+        canny = (edges[1:] | edges[:-1]) != 0
+        offset = offset[offset <= .49*pitch]
+        if not offset.size:
+            return reject('lead_edges_missing')
+
     # Prefer the outside of each flank to internal solder or bond wire edges.
     def trace(side):
         strength = -side * gradient[m-1 + side*offset]
         score = np.minimum(strength / threshold, 3.) - 2.*np.abs(offset[:,None]/width-.43)
+        if canny is not None:
+            confirmed = canny[m-1 + side*offset]
+            score += .85*confirmed - np.abs(offset[:,None]/typical_width-.5)
         best = score.argmax(axis=0)
         distance = offset[best].astype(float)
-        evidence = strength[best, np.arange(len(x))] >= threshold
+        limit = threshold
+        if canny is not None:
+            limit = np.where(confirmed[best, np.arange(len(x))], .7*threshold, threshold)
+        evidence = strength[best, np.arange(len(x))] >= limit
         return distance, evidence
 
     upper, top_ok = trace(-1)
@@ -459,6 +478,22 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
                     and ok[core].mean() >= max(.55, paired[core].mean()-.1)):
                 upper, lower, paired = u, v, ok
                 info['curved_profile'] = True
+    if canny is not None:
+        cols = np.flatnonzero(paired & core)
+        if len(cols):
+            supported = (canny[m-1-upper[cols].astype(int), cols]
+                         & canny[m-1+lower[cols].astype(int), cols])
+            info['canny_support'] = float(supported.mean())
+        # Interpolate the signed gradient maximum between pixel centres.
+        # Only refine an existing edge, never cross a slot or bridge a gap.
+        for distance, side in ((upper, -1), (lower, 1)):
+            idx = m-1 + side*distance.astype(int)
+            cols = np.flatnonzero(paired & canny[idx, np.arange(len(idx))]
+                                  & (idx > 0) & (idx < len(gradient)-1))
+            a, b, c = (-side*gradient[idx[cols]+k, cols] for k in (-1, 0, 1))
+            peak = (b >= a) & (b >= c) & (2*b-a-c > 1e-6)
+            shift = .5*(c-a) / np.maximum(2*b-a-c, 1e-6)
+            distance[cols[peak]] = np.minimum(.49*pitch, distance[cols[peak]] + side*shift[peak])
     stable = median_filter(paired.astype(np.uint8), size=span, mode='constant') > 0
     visible = np.flatnonzero(stable & (np.abs(x) <= length/2 + min(.12*length,pad)))
     if len(visible) < .30*length:

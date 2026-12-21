@@ -242,9 +242,17 @@ from ui.polygon_refinement import PolygonRefinementDialog, refine_dataset_frame
 app = QApplication([])
 with TemporaryDirectory() as tmp:
     QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tmp)
-    for mode, action in [(None,'general'), ('balls','cancel'), ('leads','apply'), ('balls','batch')]:
+    for mode, action in [(None,'general'), ('balls','cancel'), ('leads','apply'), ('balls','batch'), ('leads','stats')]:
         image = (ArrayRefinementTests.atypical_board(False) if action == 'cancel'
                  else ArrayRefinementTests.board(mode=='leads'))
+        if action == 'stats':
+            image[46:95,144:157] = 42000
+            image[46:95,142:159] = 14000
+            settings = QSettings("NeuroThreshold", "PolygonRefinement")
+            settings.beginGroup('packages/leads')
+            settings.setValue('layout_lead_variants', False)
+            settings.setValue('layout_shape_tolerance', 4)
+            settings.endGroup()
         path = str(Path(tmp)/(action+'.png'))
         assert cv2.imwrite(path,image)
         owner = Labeler()
@@ -292,7 +300,14 @@ with TemporaryDirectory() as tmp:
                 assert 'Макс. проходов = 3' in d.parameters_text()
                 assert 'Проходов: 1' in d.summary.text()
                 assert 'Допуск площади' in d.parameters_text() and 'Допуск формы' in d.parameters_text()
-                if action=='cancel':
+                if action=='stats':
+                    assert d.force_stat_button.isVisible(), d.summary.text()
+                    assert len(d._statistical_rows()) > 0
+                    d.force_stat_button.click()
+                    assert d.manual_replacements and not d._statistical_rows()
+                    assert not d.force_stat_button.isVisible()
+                    d.reject()
+                elif action=='cancel':
                     assert 'Отклонений: 1' in d.summary.text(),d.summary.text()
                     assert d.next_outlier.isVisible()
                     d.next_outlier.click()
@@ -944,6 +959,65 @@ class ArrayRefinementTests(unittest.TestCase):
             self.assertEqual(len(rows), len(annotations))
             self.assertTrue(all(r.get('replacement') and abs(r['pitch']-28)<.1 for r in rows[:32]))
             self.assertTrue(all(r.get('outside') and not r.get('replacement') for r in rows[32:]))
+
+    def test_short_end_anchor_is_searched_again_but_keeps_original_iou(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+
+        image = self.board(True)
+        labels = [('detect', 0, (70.5+i*40)/300, y/300, 15/300, 49/300)
+                  for y in (70.5,230.5) for i in range(5)]
+        labels[0] = ('detect',0,70.5/300,92/300,15/300,32/300)
+        rows = refine_annotations(image,labels,range(10),lead=True,
+                                  layout=dict(package_search=True,discover=False))
+        self.assertEqual(len(rows),10)
+        self.assertEqual(sum(r.get('lead_side') == 'Верх' for r in rows),5)
+        self.assertIn('крайней ножки', rows[0]['layout_detail'])
+        self.assertEqual(rows[0]['reason'],'low_iou')
+        self.assertIsNone(rows[0]['replacement'])
+        self.assertGreater(np.ptp(rows[0]['candidate'][:,1]),44)
+
+    def test_canny_recurring_lead_widths_and_explicit_statistical_batch(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+
+        image = np.full((280,364),180,np.uint8)
+        labels, widths = [], []
+        for i in range(10):
+            for j in range(2):
+                x, y = 38+32*i, 53+174*j
+                width = (13,15,17)[(i+j)%3]
+                image[y-28:y+29,x-width//2:x+width//2+1] = 35
+                labels.append(('detect',0,(x+.5)/364,(y+.5)/280,16/364,57/280))
+                widths.append(width)
+        image = cv2.GaussianBlur(image,(5,5),.9)
+        image = np.clip(image+np.random.default_rng(42).normal(0,6,image.shape),0,255).astype(np.uint8)
+        cfg = dict(package_search=True, discover=False, area_tolerance=.04, shape_tolerance=.04)
+        rows = refine_annotations(image, labels, range(20), lead=True, layout=cfg)
+        self.assertTrue(any(r.get('variant_accepted') for r in rows))
+        self.assertEqual(len(rows),20)
+        for r in rows:
+            self.assertTrue(r['replacement'])
+            self.assertGreater(r['canny_support'],.7)
+            self.assertAlmostEqual(np.ptp(r['candidate'][:,0]),widths[r['index']],delta=2)
+        params = dict(lead=True,layout=dict(cfg,lead_variants=False))
+        strict = refine_dataset_frame(image,labels,params,Event())
+        self.assertGreater(strict.refinement_counts['outliers'],0)
+        mass = refine_dataset_frame(image,labels,dict(params,allow_lead_outliers=True),Event())
+        self.assertEqual(mass.refinement_counts['manual'],strict.refinement_counts['outliers'])
+        self.assertTrue(all(a[0]=='segment' for a in mass.annotations))
+
+    def test_lead_variants_are_bounded_and_never_rescue_failed_edges(self):
+        from utils_new.annotations.component_refinement import _lead_variants
+        rows = []
+        for i, width in enumerate((8,11,16,24)):
+            rows.extend(dict(package=1, class_id=0, lead_side='Верх', status='refined',
+                             support=.95, measurement=(width*60,60/width,1.)) for _ in range(6-i))
+        rows += [dict(rows[0],package=2), dict(rows[0],class_id=1),
+                 dict(rows[0],status='review'), dict(rows[0],support=.55)]
+        _lead_variants(rows,lambda: None)
+        self.assertEqual({r.get('lead_variant') for r in rows[:15]}, {1,2,3})
+        self.assertFalse(any(r.get('lead_variant') for r in rows[15:]))
 
     def test_dark_tips_do_not_shorten_an_entire_lead_row(self):
         from threading import Event

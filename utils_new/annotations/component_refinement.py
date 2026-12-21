@@ -701,6 +701,33 @@ class _LeadRegion:
         return self.rail_for(center) is not None
 
 
+def _lead_end_prior(site, region, config):
+    """Recover a clipped annotated end already counted when fitting the rail."""
+    local = site.center @ region.axes.T
+    for rail in region.rails:
+        if rail.anchors < 5 or rail.labelled_span is None:
+            continue
+        length, width = rail.dims
+        along, depth = local[rail.axis], local[1-rail.axis]
+        if not (.45*length <= site.dims[0] <= .8*length and
+                .6*width <= site.dims[1] <= 1.5*width and abs(depth-rail.rail) <= .5*length):
+            continue
+        # Only a known end label can be moved into the search strip. A
+        # nearby via or an arbitrary annotation inside the chip cannot.
+        if min(abs(along-x) for x in rail.labelled_span) > 1e-4:
+            continue
+        normal = region.axes[1-rail.axis]
+        direction = np.arctan2(normal[1], normal[0])
+        if _angle_difference(site.angle, direction) > np.deg2rad(config['tilt']):
+            continue
+        target = site.center + (rail.rail-depth)*normal
+        # Move the search window only. Keep the original annotation for
+        # final overlap and IoU checks, including in batch processing.
+        return Site(target, rail.dims.copy(), direction, index=site.index,
+                    label='Повторный поиск крайней ножки · '), rail
+    return site, None
+
+
 def _lead_rails(sites, theta, config, checkpoint):
     """Split collinear rows at breaks before fitting a package-wide pitch."""
     # At the default threshold, a pair is provisional until another side corroborates it.
@@ -1270,6 +1297,7 @@ DEFAULTS = dict(
     flanks=True,
     profile=True,
     recheck_leads=True,
+    lead_variants=True,
 )
 
 
@@ -1508,15 +1536,66 @@ def _measure_lead(image, site, model, prior, neighbors, options):
     # only defines a search window. The second fit still needs actual edges.
     adjust = options['tips'] and (model.pad or abs(site.dims[0]/measured_length-1) > .18
                                 or abs(offset-(left+right)/2) > .12*measured_length)
-    if adjust:
-        center = site.center + ((left+right)/2-offset)*axis
-        prior = _template(center, (measured_length, model.width), site.direction, True)
+    # A loose outline can span a whole pitch. Re-centre only such
+    # oversized searches so the adjacent pin cannot supply a flank.
+    oversized = site.dims[1] > max(1.3*model.width, .80*site.pitch)
+    if adjust or oversized:
+        center = site.center.copy()
+        if adjust:
+            center += ((left+right)/2-offset)*axis
+        if oversized:
+            normal = _axes(site.direction)[1]
+            center += ((site.expected-center) @ normal)*normal
+        prior = _template(center, (measured_length if adjust else site.dims[0], model.width), site.direction, True)
     contour, info, bounds = refine_lead(image, prior, neighbors, **options,
                                         row_hint=(model.polarity, model.width, site.pitch))
     if model.pad_only:
         return None, dict(status='review', reason='pad_only', row_rechecked=True), bounds
     info.update(row_rechecked=True, pad_trimmed=bool(model.pad and adjust))
     return contour, info, bounds
+
+
+def _lead_variants(records, checkpoint):
+    """Find up to three recurring shapes per package, before any statistical veto."""
+    groups = {}
+    for row in records:
+        if (row.get('package') and row.get('lead_side') and 'measurement' in row
+                and row.get('status') == 'refined' and row.get('support', 0) >= .80):
+            groups.setdefault((row['package'], row['class_id']), []).append(row)
+    for group in groups.values():
+        if len(group) < 4:
+            continue
+        # A bent pin can fill less of its enclosing box than a straight one.
+        # Include average metal width (area / length), not just box width.
+        values = np.array([r['measurement'] for r in group])
+        area, aspect, fill = values.T
+        length = np.sqrt(area * aspect / fill)
+        features = np.column_stack((length, area/length, area, aspect, fill))
+        # Relative distances; no dependence on image resolution. Compare
+        # entire profiles with a centre, avoiding chains of gradual drift.
+        scaled = np.log(features) / np.log1p([.16, .17, .20, .22, .14])
+        remaining = np.arange(len(group))
+        for variant in range(1, 4):
+            checkpoint()
+            if len(remaining) < 3:
+                break
+            subset = scaled[remaining]
+            counts = cKDTree(subset).query_ball_point(subset, 1., p=np.inf, return_length=True)
+            if counts.max() < 3:
+                break
+            seed = subset[counts.argmax()]
+            close = np.max(np.abs(subset-seed), axis=1) <= 1.
+            center = np.median(subset[close], axis=0)
+            members = np.max(np.abs(subset-center), axis=1) <= 1.
+            ids = remaining[members]
+            if len(ids) < 3:
+                remaining = remaining[~close]
+                continue
+            median = np.median(values[ids], axis=0)
+            for idx in ids:
+                group[idx].update(lead_variant=variant, variant_count=len(ids),
+                                  variant_delta=(values[idx]/median-1).tolist())
+            remaining = remaining[~members]
 
 
 def _compare_candidates(records, config, checkpoint):
@@ -1527,6 +1606,8 @@ def _compare_candidates(records, config, checkpoint):
             key = (row['package'], row['class_id'], row.get('lead_side'), row['row_id'])
             groups.setdefault(key, []).append(row)
 
+    if config.get('lead_variants') and config.get('source') == 'neighbors':
+        _lead_variants(records, checkpoint)
     limits = np.array([config['area_tolerance'], config['shape_tolerance'], config['shape_tolerance']])
     for group in groups.values():
         checkpoint()
@@ -1552,7 +1633,17 @@ def _compare_candidates(records, config, checkpoint):
             delta = values[i] / typical - 1
             row['candidate_stats'] = dict(neighbors=len(nearby), median=typical.tolist(), delta=delta.tolist())
             exceeded = (limits > 0) & (np.abs(delta) > limits)
+            if exceeded.any() and row.get('lead_variant'):
+                # Statistical agreement never overrides failed image, IoU,
+                # overlap, slot or polarity checks. Strict mode is opt-in.
+                variation = np.abs(row['variant_delta'])
+                bounds = np.maximum(limits, [.18, .18, .11])
+                if np.all((limits == 0) | (variation <= bounds)):
+                    row['variant_accepted'] = True
+                    continue
             if exceeded.any():
+                if row.get('lead_side') and row['status'] == 'refined':
+                    row['statistics_only'] = True
                 row['outlier'] = [key for key, flag in zip(('area', 'aspect', 'fill'), exceeded) if flag]
                 if row['status'] == 'review':
                     row['search_reason'] = row['reason']
@@ -1712,6 +1803,9 @@ def refine_array(
             for number, region in enumerate(regions, 1):
                 if lead:
                     side = region.rail_for(site.center, site.index >= 0)
+                    if (side is None and automatic and cfg['source'] == 'neighbors' and cfg['recheck_leads']
+                            and site.index >= 0 and site.index not in review_only):
+                        site, side = _lead_end_prior(site, region, cfg)
                     if side is None:
                         continue
                     typical = side.dims

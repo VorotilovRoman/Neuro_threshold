@@ -590,6 +590,8 @@ class AutoLabelController(QObject):
                 action += ' Разрешены контуры вне структуры и без подтверждённого ряда, включая конфликты.'
             if cfg['source']=='template':
                 action += ' Шаблон может скрыть реальные смещения.'
+        if params.get('allow_lead_outliers'):
+            action += ' Будут приняты и ножки, отклонённые только по статистике.'
         if params.get('allow_all_reviews'):
             option = 'Разрешить все в структуре' if 'layout' in params else 'Разрешить вручную все'
             action += (f' Включено «{option}». Допустимые контуры этой группы будут приняты '

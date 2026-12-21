@@ -129,6 +129,7 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
     output_kind = parameters.get('output_kind', 'segment')
     solver_params = dict(parameters)
     allow_regular = solver_params.pop('allow_all_reviews', False)
+    allow_statistical = solver_params.pop('allow_lead_outliers', False)
     allow_outside = solver_params.pop('allow_outside_reviews', False)
     delete_outside = (parameters.get('layout') or {}).get('outside') == 'delete'
     removed = set()
@@ -161,6 +162,8 @@ def refine_dataset_frame(image, annotations, parameters, cancel):
         counts['compared'] += int('candidate_stats' in record)
         counts['outliers'] += int(bool(record.get('outlier')))
         allow_reviews = (allow_outside if record.get('unassigned') else allow_regular) and not record.get('outlier')
+        if allow_statistical and record.get('statistics_only') and not record.get('unassigned'):
+            allow_reviews = True
         if record.get('delete'):
             if not (delete_outside and record.get('deletable') and record.get('outside') and index in indices):
                 raise ValueError('Нельзя удалить объект вне структуры')
@@ -313,9 +316,15 @@ class _LayoutOptions(QWidget):
                           ('orient','Определять угол автоматически'),
                           ('exclude','Контролировать перекрытия'),('tips','Уточнять торцы'),
                           ('recheck_leads','Перепроверять контуры по ряду'),
+                          ('lead_variants','Автодопуск по форме (до 3 вариантов)'),
                           ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
             control = QCheckBox(text)
             control.setChecked(DEFAULTS[key])
+            if key == 'lead_variants':
+                control.setToolTip('Учитывать повторяющиеся размеры и форму ножек того же корпуса. '
+                                   'При уверенной границе допускается разброс площади и удлинения до 18%, '
+                                   'заполнения до 11% относительно своего варианта. '
+                                   'Отключите для строгого сравнения с соседями.')
             if key == 'recheck_leads':
                 control.setToolTip('При наличии хотя бы четырёх позиций повторно измерять границы по снимку. '
                                    'Учитывать изгиб, контраст соседей и переход от ножки к площадке.')
@@ -348,7 +357,7 @@ class _LayoutOptions(QWidget):
                 metric = ('Площадь контура' if key == 'area_tolerance' else
                           'Отношение длины к ширине и доля заполнения повёрнутой рамки')
                 control.setToolTip(metric + '. Допустимое отклонение от медианы 3–12 соседей того же ряда или сетки. '
-                                   'При превышении доступно только индивидуальное принятие. 0 — отключить проверку.')
+                                   'Для ножек учитывается автодопуск, если он включён. 0 — отключить проверку.')
             if key.startswith('pitch'):
                 control.setSpecialValueText('Авто')
             if key == 'lead_rows':
@@ -391,13 +400,14 @@ class _LayoutOptions(QWidget):
             'В выбранных рядах, включая выводы на общей площадке и за концами размеченного ряда. '
             'Проверка внутренних пропусков настраивается отдельно.' if lead else
             'Поиск новых шариков в выбранных областях БГА.')
-        for key in ('tips','flanks','profile','tilt','recheck_leads'):
+        for key in ('tips','flanks','profile','tilt','recheck_leads','lead_variants'):
             control = self.controls[key]
             control.setVisible(lead)
             label = self.layout().labelForField(control)
             if label:
                 label.setVisible(lead)
         self.controls['recheck_leads'].setEnabled(self.controls['flanks'].isChecked() and self.source.currentData() == 'neighbors')
+        self.controls['lead_variants'].setEnabled(self.source.currentData() == 'neighbors')
         self.controls['profile'].setEnabled(self.controls['flanks'].isChecked())
         self.controls['angle'].setEnabled(not self.controls['orient'].isChecked())
         self.controls['max_gap'].setEnabled(self.controls['missing'].isChecked())
@@ -549,6 +559,9 @@ class PolygonRefinementDialog(QDialog):
             'Принять допустимые контуры «Проверить» без просмотра. В расширенных режимах только внутри структуры. '
             'Кандидаты с отклонениями площади или формы пропускаются.')
         left.addWidget(self.allow_all_reviews)
+        self.allow_lead_outliers = QCheckBox('Принять и отклонения только по статистике')
+        self.allow_lead_outliers.setToolTip('Только для ножек в рядах, прошедших проверку границ и положения.')
+        left.addWidget(self.allow_lead_outliers)
         self.allow_outside_reviews = QCheckBox('Разрешить контуры вне структуры')
         self.allow_outside_reviews.setToolTip(
             'Принять допустимые контуры без ряда или сетки, включая конфликтующие метки. Возможны дубли.')
@@ -570,6 +583,12 @@ class PolygonRefinementDialog(QDialog):
             'Отметить доступные контуры «Проверить», кроме выбросов по статистике и объектов вне структуры.')
         self.force_all_button.clicked.connect(self.force_all)
         left.addWidget(self.force_all_button)
+        self.force_stat_button = QPushButton()
+        self.force_stat_button.setToolTip('Отметить вместе ножки с подтверждённой границей, '
+                                          'отклонённые только из-за отличия от соседей. Можно снять отдельные отметки.')
+        self.force_stat_button.clicked.connect(self.force_statistical)
+        self.force_stat_button.hide()
+        left.addWidget(self.force_stat_button)
         self.delete_outside_button = QPushButton('Удалить все вне структуры')
         self.delete_outside_button.setToolTip(
             'Отметить на удаление исходные метки вне сетки или ряда, включая конфликты. '
@@ -671,8 +690,9 @@ class PolygonRefinementDialog(QDialog):
             self.numbers.update({'layout_' + k: self.layout_options.controls[k] for k in self.package_fields})
             self.checks = {}
             if package_mode == 'leads':
-                self.package_fields += ('recheck_leads',)
-                self.checks['layout_recheck_leads'] = self.layout_options.controls['recheck_leads']
+                for field in ('recheck_leads', 'lead_variants'):
+                    self.package_fields += (field,)
+                    self.checks['layout_' + field] = self.layout_options.controls[field]
             limit = self.layout_options.controls[key]
             self.layout_options.layout().labelForField(limit).setText('Корпусов на снимке:')
             limit.setSpecialValueText('Все корпуса')
@@ -761,6 +781,9 @@ class PolygonRefinementDialog(QDialog):
         self.options.layout().labelForField(self.oval_strength).setVisible(generic)
         self.oval_strength.setEnabled(generic and self.round_oval.isChecked())
         self.allow_all_reviews.setVisible(dataset)
+        self.allow_lead_outliers.setVisible(dataset and method == 'leads')
+        if not dataset or method != 'leads':
+            self.allow_lead_outliers.setChecked(False)
         self.allow_all_reviews.setText('Разрешить все в структуре' if extended else 'Разрешить вручную все')
         self.force_all_button.setText('Разрешить все в структуре' if extended else 'Разрешить вручную все')
         self.delete_outside_button.hide()
@@ -839,7 +862,7 @@ class PolygonRefinementDialog(QDialog):
         else:
             add_section('Обработка снимка', tone)
         batch = []
-        for control in (self.allow_all_reviews, self.allow_outside_reviews):
+        for control in (self.allow_all_reviews, self.allow_lead_outliers, self.allow_outside_reviews):
             active = control.isVisibleTo(self) and control.isEnabled()
             (batch if active else inactive).append(f'{control.text()} = {yes_no(control.isChecked())}')
         add_section('Пакетная обработка', batch)
@@ -856,6 +879,7 @@ class PolygonRefinementDialog(QDialog):
         self.rows = []
         self.next_lead_button.hide()
         self.next_outlier.hide()
+        self.force_stat_button.hide()
         self.overview.hide()
         self.overview_marker.hide()
         self.overview.set_pixmap(None)
@@ -903,6 +927,8 @@ class PolygonRefinementDialog(QDialog):
         if self.scope.currentData() == 'dataset':
             if self.allow_all_reviews.isEnabled() and self.allow_all_reviews.isChecked():
                 params['allow_all_reviews'] = True
+            if method == 'leads' and self.allow_lead_outliers.isChecked():
+                params['allow_lead_outliers'] = True
             if self.allow_outside_reviews.isChecked():
                 params['allow_outside_reviews'] = True
             self.dataset_parameters = params
@@ -1025,6 +1051,9 @@ class PolygonRefinementDialog(QDialog):
         shape = sum(any(k in r['outlier'] for k in ('aspect', 'fill')) for r in deviating)
         statistics = (f'Сравнено с соседями: {compared} из {measured} · Отклонений: {len(deviating)} '
                       f'(площадь: {area}, форма: {shape})' if measured else '')
+        matched = sum(bool(r.get('variant_accepted')) for r in self.rows)
+        if matched:
+            statistics += f' · Принято по форме корпуса: {matched}'
         rechecked = sum(bool(r.get('row_rechecked')) for r in self.rows)
         if rechecked:
             trimmed = sum(bool(r.get('pad_trimmed')) and r.get('candidate') is not None for r in self.rows)
@@ -1224,6 +1253,10 @@ class PolygonRefinementDialog(QDialog):
             detail += ' · Повторный замер по ряду'
         if record.get('pad_trimmed') and record.get('candidate') is not None:
             detail += ' · Отсечена площадка'
+        if record.get('lead_variant'):
+            detail += f" · Форма №{record['lead_variant']} ({record['variant_count']} ножек)"
+        if 'canny_support' in record:
+            detail += f" · Парные края Кэнни: {record['canny_support']:.0%}"
         if record.get('curved_profile'):
             detail += ' · Учтён изгиб'
         if record.get('layout_detail'):
@@ -1239,6 +1272,9 @@ class PolygonRefinementDialog(QDialog):
 
     def update_force(self):
         ready = self.job is None and self.scope.currentData() != 'dataset' and self.image is not None
+        count = len(self._statistical_rows())
+        self.force_stat_button.setText(f'Разрешить отклонения по статистике ({count})')
+        self.force_stat_button.setVisible(ready and count > 0)
         self.force_all_button.setEnabled(ready and any(self._bulk_allowed(i) for i in self.pending_reviews))
         self.delete_outside_button.setEnabled(ready and any(r.get('deletable') for r in self.rows))
         self.force_button.setEnabled(ready and self.list.currentRow() in self.pending_reviews
@@ -1251,6 +1287,14 @@ class PolygonRefinementDialog(QDialog):
     def _bulk_allowed(self, index):
         row = self.rows[index]
         return not row.get('unassigned') and not row.get('outlier')
+
+    def _statistical_rows(self):
+        return [i for i in self.pending_reviews if self.rows[i].get('statistics_only')
+                and not self.rows[i].get('unassigned')]
+
+    def force_statistical(self):
+        if not self.force_stat_button.isHidden():
+            self._allow_reviews(self._statistical_rows())
 
     def force_all(self):
         if self.force_all_button.isEnabled():
