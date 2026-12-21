@@ -1780,6 +1780,62 @@ class ArrayRefinementTests(unittest.TestCase):
             refine_dataset_frame(self.board(),rows,dict(ball=True,layout=dict(discover=True)),Event())
 
 class LeadRefinementTests(unittest.TestCase):
+    def test_short_obb_follows_both_flanks_but_stops_before_the_wire(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        for angle in (0, 31, 90, 128):
+            for sign in (-1, 1):
+                with self.subTest(angle=angle, sign=sign):
+                    image = np.full((240,240),120,np.uint8)
+                    image[104:136,36:204] = 120+sign*95
+                    image[110:130,113:148] = 120+sign*45
+                    image[115:125,204:] = 120+sign*92
+                    matrix = cv2.getRotationMatrix2D((119.5,119.5),angle,1)
+                    image = cv2.warpAffine(image,matrix,(240,240),borderValue=120)
+                    image = cv2.GaussianBlur(image,(5,5),1)
+                    prior = cv2.boxPoints(((120,120),(108,32),-angle))
+                    label = ('obb',1,(prior/240).ravel().tolist())
+                    row = refine_annotations(image,[label],[0],lead=True)[0]
+                    self.assertIsNotNone(row['replacement'],row['reason'])
+                    extent = (row['candidate']-120) @ matrix[:,0]
+                    np.testing.assert_allclose([extent.min(),extent.max()], [-84,84], atol=2)
+
+    def test_extension_requires_unbroken_metal_and_an_observed_end(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        label = ('detect',0,76/240,.5,104/240,32/128)
+        for mode, end in [('metal',158), ('pad',158), ('gap',128), ('open',128)]:
+            with self.subTest(mode=mode):
+                image = np.full((128,240),40,np.uint8)
+                image[48:80,24:158] = 190
+                if mode == 'gap':
+                    image[48:80,128:135] = 40
+                elif mode == 'open':
+                    image[48:80,158:] = 190
+                elif mode == 'pad':
+                    image[48:80,158:180] = 105
+                image = cv2.GaussianBlur(image,(5,5),.9)
+                row = refine_annotations(image,[label],[0],lead=True)[0]
+                self.assertIsNotNone(row['replacement'])
+                self.assertAlmostEqual(row['candidate'][:,0].max(),end,delta=1)
+
+    def test_row_tip_search_respects_fixed_length_in_preview_and_batch(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        image = np.full((280,280),160,np.uint8)
+        labels = []
+        for x in range(50,247,42):
+            image[20:120,x-10:x+11] = 65
+            labels.append(('detect',1,(x+.5)/280,60/280,21/280,80/280))
+        image = cv2.GaussianBlur(image,(5,5),1)
+        for tips, end in [(True,120),(False,100)]:
+            params = dict(lead=True,layout=dict(discover=False,package_search=True,tips=tips))
+            rows = refine_annotations(image,labels,range(len(labels)),**params)
+            batch = refine_dataset_frame(image,labels,params,Event())
+            self.assertEqual(len(rows),len(labels))
+            for row in rows:
+                self.assertAlmostEqual(row['candidate'][:,1].max(),end,delta=1)
+                self.assertEqual(row['replacement'],batch.annotations[row['index']])
+
     def test_lead_orientation_polarity_neighbors_and_profile(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame

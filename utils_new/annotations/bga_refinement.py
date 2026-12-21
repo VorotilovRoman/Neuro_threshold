@@ -374,8 +374,56 @@ def _curved_lead_edges(gradient, m, width, pitch, threshold, span):
     return -lo[ci,si].astype(float), hi[ci,si].astype(float), (a[ci,si,idx] >= threshold) & (b[ci,si,idx] >= threshold)
 
 
+def _lead_end_extension(patch, paired, upper, lower, start, direction, width, polarity, noise):
+    """Follow the two flanks from the prior end up to a measured transverse edge."""
+    # Work outwards on both sides in the same coordinates. The sample at
+    # t=0 is the last column inside the prior. Require background beyond
+    # the proposed end, never use the search limit itself as an edge.
+    context = max(3, int(.25*width))
+    outside = len(paired)-1-start if direction == 1 else start
+    if outside < 5:
+        return 0
+    cols = start + direction*np.arange(1-context, outside+1)
+    valid = paired[cols]
+    if valid[:context].mean() < .75:
+        return 0
+    span = upper[cols]+lower[cols]
+    typical = np.median(span[:context])
+    if typical < .45*width:
+        return 0
+    # Compare the shoulders as well as the centre. A thin trace can
+    # continue beyond the end without a brightness change at its centre.
+    m = patch.shape[0]//2
+    band = max(2, int(.42*typical))
+    signal = patch[m-band:m+band, cols].mean(axis=0)
+    background = (patch[:2, cols]+patch[-2:, cols]).mean(axis=0)*.5
+    profile = gaussian_filter1d((signal-background)*polarity, max(.7, .035*width))
+    level = np.median(profile[:context])
+    if level < max(.05, 2*noise):
+        return 0
+    # A continuation must have the same polarity and nearly the same
+    # width. Stop before a gap, a narrower wire or a wider pad.
+    follows = valid & (span >= .70*typical) & (span <= 1.35*typical) & (profile >= .55*level)
+    stop = np.flatnonzero(~follows[context:])
+    if not stop.size:
+        return 0
+    end = context + int(stop[0])
+    radius = max(2, int(.12*width))
+    lo, hi = max(context, end-radius), min(len(cols)-2, end+radius)
+    if lo >= hi:
+        return 0
+    # Locate the steepest drop, then check that it persists. A local
+    # scratch or a faint patch inside the metal is not an end.
+    edge = lo + int(np.argmax(profile[lo-1:hi-1]-profile[lo:hi]))
+    before, after = profile[edge-radius:edge], profile[edge:edge+radius+1]
+    if (edge-context < 2 or len(after) < radius or np.median(after) > .53*level
+            or np.median(before)-np.median(after) < max(.26*level, 2*noise)):
+        return 0
+    return min(edge, end)-context
+
+
 def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
-                tips=True, flanks=True, profile=True, row_hint=None):
+                tips=True, flanks=True, profile=True, row_hint=None, extend_tips=True):
     """Trace two opposing edges across an elongated IC lead in its local frame."""
     from scipy.ndimage import median_filter
     from shapely.geometry import Polygon
@@ -388,8 +436,16 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
     length, width = lengths.max(), lengths.min()
     center = np.array(rect[0])
     pad = max(3, int(np.ceil(width * margin)))
-    lo = np.maximum(0, np.floor(points.min(axis=0) - 2*pad)).astype(int)
-    hi = np.minimum([w, h], np.ceil(points.max(axis=0) + 2*pad)).astype(int)
+    requested = int(np.ceil(min(.85*length, 3*pad))) + 3 if tips and extend_tips else pad
+    # Only the axial search needs extra pixels. If it would exceed the
+    # ROI budget, keep the original local fit available on large images.
+    for reach in (max(pad, requested), pad):
+        margin_xy = 2*pad + (reach-pad)*np.abs(edges[lengths.argmax()])/max(length, 1.)
+        lo = np.maximum(0, np.floor(points.min(axis=0) - margin_xy)).astype(int)
+        hi = np.minimum([w, h], np.ceil(points.max(axis=0) + margin_xy)).astype(int)
+        if (np.prod(hi-lo) <= 4_000_000 and (length+2*reach)*(width+2*pad) <= 4_000_000
+                and max(np.ceil(length/2)+reach, *(hi-lo)) < 16383):
+            break
     bounds = (*lo, *hi)
     info = dict(status='review', reason='lead_edges_missing')
 
@@ -401,13 +457,13 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
         return reject('small_polygon')
     if length < 1.35 * width:
         return reject('lead_not_elongated')
-    if np.prod(hi-lo) > 4_000_000 or (length+2*pad)*(width+2*pad) > 4_000_000:
+    if np.prod(hi-lo) > 4_000_000 or (length+2*reach)*(width+2*pad) > 4_000_000:
         return reject('roi_too_large')
 
     # Pixel edges in annotations, pixel centers for interpolation. Only read this ROI.
     axis = edges[lengths.argmax()] / length
     normal = np.array([-axis[1], axis[0]])
-    n = int(np.ceil(length/2)) + pad
+    n = int(np.ceil(length/2)) + reach
     m = int(np.ceil(width/2)) + pad
     if max(n,m,*(hi-lo)) >= 16383:
         return reject('roi_too_large')
@@ -499,20 +555,36 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
     if len(visible) < .30*length:
         return reject('lead_edges_missing')
 
-    # Stop at the prior end if an attached track continues outside the box.
-    left = max(visible[0], int(np.floor(n-length/2)))
-    right = min(visible[-1], int(np.ceil(n+length/2))-1)
+    first = int(np.floor(n-length/2))
+    last = int(np.ceil(n+length/2))-1
+    left, right = max(visible[0], first), min(visible[-1], last)
     if right-left < .35*length:
         return reject('lead_edges_missing')
     if not tips:
-        left, right = int(np.floor(n-length/2)), int(np.ceil(n+length/2))-1
+        left, right = first, last
+    elif extend_tips:
+        for start, limit, direction in ((first, left, -1), (last, right, 1)):
+            if start != limit:
+                continue
+            extra = _lead_end_extension(patch, paired, upper, lower, start, direction,
+                                        width, np.sign(contrast), noise)
+            if extra:
+                if direction < 0:
+                    left -= extra
+                else:
+                    right += extra
+                info['tip_extension'] = info.get('tip_extension', 0) + extra
     columns = np.arange(left, right+1)
     valid = np.flatnonzero(paired & stable)
     if not valid.size:
         return reject('lead_edges_missing')
     along = x[columns].astype(float)
-    along[0] = max(along[0] - .5, -length/2)
-    along[-1] = min(along[-1] + .5, length/2)
+    along[0] -= .5
+    along[-1] += .5
+    if left == first:
+        along[0] = -length/2
+    if right == last:
+        along[-1] = length/2
 
     def flank(distance, side):
         # Interpolate short interruptions and suppress spikes without fitting an oval.

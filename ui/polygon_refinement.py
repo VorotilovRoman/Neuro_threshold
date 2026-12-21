@@ -320,6 +320,9 @@ class _LayoutOptions(QWidget):
                           ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
             control = QCheckBox(text)
             control.setChecked(DEFAULTS[key])
+            if key == 'tips':
+                control.setToolTip('Искать торец и за рамкой, если обе боковые границы продолжаются. '
+                                   'Отключите, чтобы оставить заданную длину.')
             if key == 'lead_variants':
                 control.setToolTip('Учитывать повторяющиеся размеры и форму ножек того же корпуса. '
                                    'При уверенной границе допускается разброс площади и удлинения до 18%, '
@@ -757,7 +760,7 @@ class PolygonRefinementDialog(QDialog):
         self.layout_options.setVisible(extended)
         self.layout_options.configure(method=='leads')
         self.method_hint.setText({
-            'lead': 'Для вытянутых выводов. Ищет обе стороны в пределах длины рамки. Для наклонных ножек используйте OBB.',
+            'lead': 'Для вытянутых выводов. Ищет обе стороны и проверяет продолжение за торцами рамки. Для наклонных ножек используйте OBB.',
             'search': 'Для угловатых объектов. Поиск по яркости без сглаживания.',
             'smooth': 'Для округлых объектов. Граница проверяется по снимку.',
             'ball': 'Поиск границы отдельного шарика с подгонкой эллипса.',
@@ -1257,6 +1260,8 @@ class PolygonRefinementDialog(QDialog):
             detail += f" · Форма №{record['lead_variant']} ({record['variant_count']} ножек)"
         if 'canny_support' in record:
             detail += f" · Парные края Кэнни: {record['canny_support']:.0%}"
+        if record.get('tip_extension'):
+            detail += ' · Торец найден за пределами рамки поиска'
         if record.get('curved_profile'):
             detail += ' · Учтён изгиб'
         if record.get('layout_detail'):

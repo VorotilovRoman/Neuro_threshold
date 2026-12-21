@@ -1548,7 +1548,8 @@ def _measure_lead(image, site, model, prior, neighbors, options):
             center += ((site.expected-center) @ normal)*normal
         prior = _template(center, (measured_length if adjust else site.dims[0], model.width), site.direction, True)
     contour, info, bounds = refine_lead(image, prior, neighbors, **options,
-                                        row_hint=(model.polarity, model.width, site.pitch))
+                                        row_hint=(model.polarity, model.width, site.pitch),
+                                        extend_tips=not model.pad)
     if model.pad_only:
         return None, dict(status='review', reason='pad_only', row_rechecked=True), bounds
     info.update(row_rechecked=True, pad_trimmed=bool(model.pad and adjust))
