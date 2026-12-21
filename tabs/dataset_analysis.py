@@ -98,6 +98,8 @@ class DatasetAnalysisWindow(
         self._last_cluster_data = None
         self._last_validation = None
         self._last_training_results = None
+        self._model_entries = []
+        self._validation_rows = {}
         self._last_export_dir = None
         self._last_report_dir = None
         self._last_filter_stats = None
@@ -156,6 +158,11 @@ class DatasetAnalysisWindow(
 
         self.btn_browse_val_data.clicked.connect(self.browse_val_data)
         self.btn_run_validation.clicked.connect(self.run_yolo_validation)
+        self.comparison_table.currentCellChanged.connect(self.select_comparison_model)
+        self.val_split_combo.currentIndexChanged.connect(self.reset_comparison)
+        self.val_data_edit.textChanged.connect(self.reset_comparison)
+        for spin in (self.val_imgsz_spin, self.val_conf_spin, self.val_iou_spin):
+            spin.valueChanged.connect(self.reset_comparison)
         self.btn_stop_validation.clicked.connect(self.stop_yolo_validation)
 
         self.btn_browse_training_results.clicked.connect(self.browse_training_results)
@@ -181,7 +188,8 @@ class DatasetAnalysisWindow(
         worker.revision = self._dataset_revision
         from ui.operation_progress import track_task
         labels = {'LossInspectionWorker': 'Аудит моделью', 'EmbeddingClusterWorker': 'Кластеризация снимков',
-                  'ReportWorker': 'Создание отчёта', 'YoloValidationWorker': 'Валидация YOLO'}
+                  'ReportWorker': 'Создание отчёта', 'YoloValidationWorker': 'Валидация YOLO',
+                  'YoloComparisonWorker': 'Сравнение моделей YOLO'}
         track_task(self, worker, labels.get(type(worker).__name__, 'Анализ датасета'))
         worker.start()
 

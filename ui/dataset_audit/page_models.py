@@ -104,11 +104,33 @@ def build_models(parent):
     )
     ac.addWidget(parent.audit_table, 1)
 
-    val_sep = QLabel("<hr><b>Валидация модели на тестовом датасете (YOLO val)</b>")
+    val_sep = QLabel("<hr><b>Сравнение моделей YOLO на одной выборке</b>")
     ac.addWidget(val_sep)
 
+    queue_row = QHBoxLayout()
+    parent.btn_compare_weights = tag_file_action(QPushButton("Добавить веса…"), "input", "Сравнение YOLO — добавить веса…")
+    parent.btn_compare_run = tag_file_action(QPushButton("Добавить run…"), "input", "Сравнение YOLO — добавить папку run…")
+    parent.btn_remove_model = QPushButton("Убрать из сравнения")
+    parent.btn_compare_weights.clicked.connect(parent.load_audit_model)
+    parent.btn_compare_run.clicked.connect(parent.add_comparison_run)
+    parent.btn_remove_model.clicked.connect(parent.remove_comparison_model)
+    for button in (parent.btn_compare_weights, parent.btn_compare_run, parent.btn_remove_model):
+        queue_row.addWidget(button)
+    queue_row.addStretch()
+    ac.addLayout(queue_row)
+    parent.comparison_table = QTableWidget(0, 11)
+    parent.comparison_table.setHorizontalHeaderLabels(
+        ["Место", "Модель", "Задача", "P", "R", "F1", "mAP50", "mAP50–95", "mAP75", "Пик при обучении", "Состояние"])
+    parent.comparison_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    parent.comparison_table.setSelectionMode(QAbstractItemView.SingleSelection)
+    parent.comparison_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    parent.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+    parent.comparison_table.setMinimumHeight(140)
+    parent.comparison_table.setToolTip("Выберите строку для просмотра метрик по классам и аудита модели.")
+    ac.addWidget(parent.comparison_table)
+
     parent.val_data_edit = QLineEdit()
-    parent.val_data_edit.setPlaceholderText("data.yaml или папка с data.yaml")
+    parent.val_data_edit.setPlaceholderText("По умолчанию — YAML открытого датасета")
     parent.btn_browse_val_data = tag_file_action(make_source_button("yolo_yaml"), "input", "Валидация YOLO — YAML…")
     parent.btn_browse_val_folder = tag_file_action(make_source_button("dataset_root"), "input", "Валидация YOLO — папка…")
     parent.btn_browse_val_folder.clicked.connect(parent.browse_val_folder)
@@ -131,9 +153,9 @@ def build_models(parent):
     parent.val_imgsz_spin.setToolTip("Размер изображений для валидации.")
 
     parent.val_conf_spin = QDoubleSpinBox()
+    parent.val_conf_spin.setDecimals(3)
     parent.val_conf_spin.setRange(0.001, 1.0)
     parent.val_conf_spin.setValue(0.001)
-    parent.val_conf_spin.setDecimals(3)
     parent.val_conf_spin.setSingleStep(0.01)
     parent.val_conf_spin.setToolTip("Confidence для валидации. Обычно 0.001.")
 
@@ -172,7 +194,7 @@ def build_models(parent):
     ac.addWidget(parent.val_table, 1)
 
     val_btn_row = QHBoxLayout()
-    parent.btn_run_validation = ProcessButton("▶ Запустить валидацию")
+    parent.btn_run_validation = ProcessButton("▶ Проверить все модели")
     parent.btn_stop_validation = QPushButton("⏹ Остановить валидацию")
     parent.btn_stop_validation.setEnabled(False)
     val_btn_row.addWidget(parent.btn_run_validation)
@@ -187,15 +209,13 @@ def build_models(parent):
     _make_page(
         parent.toolbox,
         "5. Аудит модели (Loss Inspection) и валидация YOLO",
-        "**Loss Inspection:** модель прогоняется по каждой GT-разметке. "
-        "**Двойной клик по строке** — двойное окно сравнения (GT ↔ Pred). "
-        "**Валидация (YOLO val):** укажите путь к `data.yaml` тестового "
-        "датасета (или папке), выберите сплит, запустите. "
-        "Метрики P/R/F1/mAP50/mAP50-95 по каждому классу выдаёт "
-        "Ultralytics. **Работает по filtered_pairs.**",
+        "Добавляйте несколько весов или папок run. Для сравнения используется весь выбранный "
+        "сплит YAML с общими параметрами. Выберите строку, чтобы увидеть метрики по классам.\n"
+        "**Loss Inspection** проверяет выбранную модель по отфильтрованным парам. "
+        "Двойной клик по подозрительной паре открывает сравнение GT и предсказания.",
         audit_content,
         buttons=[parent.btn_run_audit, parent.btn_stop_audit],
-        min_height=700,
+        min_height=920,
         content_stretch=1,
     )
 

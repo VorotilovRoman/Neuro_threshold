@@ -187,6 +187,9 @@ def summary_markdown(report):
               f"- Редкие исходные ID классов: {rec['augmentation_class_ids'] or 'не выявлены'}; аугментации только train.",
               *['- ' + note for note in rec['notes']], '',
               'Загрузите соседний JSON (или этот MD) в «Подготовка датасета → Отчёт анализа…».', '']
+    comparison = report['checks'].get('validation', {}).get('result') or {}
+    if comparison.get('conclusion'):
+        lines += ['### Сравнение YOLO', '', comparison['conclusion'], '']
     return '\n'.join(lines)
 
 

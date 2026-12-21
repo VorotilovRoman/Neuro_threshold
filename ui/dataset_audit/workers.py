@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from time import monotonic
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
+from utils_new.dataset_audit.comparison import YoloComparisonJob
 from utils_new.dataset_audit.jobs import (
     LossInspectionJob,
     EmbeddingClusterJob,
@@ -119,3 +120,7 @@ class ReportWorker(AuditWorker):
 
 class YoloValidationWorker(AuditWorker):
     job_type = YoloValidationJob
+
+
+class YoloComparisonWorker(AuditWorker):
+    job_type = YoloComparisonJob

@@ -3,6 +3,7 @@
 from ui.dataset_source import make_source_button, tag_file_action
 
 from PyQt5.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -29,13 +30,17 @@ def build_training(parent):
         "Папка run/ с результатами обучения не выбрана"
     )
     parent.btn_browse_training_results = make_source_button("training_run")
-    parent.btn_load_training_results = tag_file_action(QPushButton("Загрузить"), "input", "Загрузить результаты обучения…")
+    parent.btn_load_training_results = tag_file_action(QPushButton("Добавить в сравнение"), "input", "Загрузить результаты обучения…")
     tr_row.addWidget(QLabel("Папка run/:"))
     tr_row.addWidget(parent.training_results_edit, 1)
     tr_row.addWidget(parent.btn_browse_training_results)
     tr_row.addWidget(parent.btn_load_training_results)
     tcl.addLayout(tr_row)
 
+    parent.training_run_combo = QComboBox()
+    parent.training_run_combo.setPlaceholderText("Добавленные запуски обучения")
+    parent.training_run_combo.currentIndexChanged.connect(parent.show_training_run)
+    tcl.addWidget(parent.training_run_combo)
     parent.training_results_summary_label = QLabel(
         "Укажите папку, где лежат results.png, labels.jpg, "
         "confusion_matrix_normalized.png, weights/."
@@ -57,15 +62,10 @@ def build_training(parent):
     _make_page(
         parent.toolbox,
         "7. Результаты обучения модели",
-        "Укажите папку run/ (где лежат результаты обучения YOLO). "
-        "**В окне** отображаются: `results.png`, `labels.jpg`, "
-        "`confusion_matrix_normalized.png`.\n"
-        "**Остальные файлы** (`Box*/Mask*_curve.png`, "
-        "`confusion_matrix.png`, `results.csv`, `args.yaml`, "
-        "`train_batch*`, `val_batch*`, `weights/*`) попадают в "
-        "Markdown-отчёт.\n"
-        "**При сохранении отчёта** в `dataset_report_assets/` "
-        "копируются `best.pt` и `best_meta.json` (если есть).",
+        "Добавьте по очереди папки запусков YOLO. В списке можно переключать графики. "
+        "Для каждого запуска в отчёт попадут его графики, результаты и параметры обучения.\n"
+        "В разделе **Проверка моделью** запустите проверку всех weights/best.pt на одном сплите. "
+        "Рейтинг строится по новой проверке. Пик в results.csv может отличаться от результата best.pt.",
         tr_content,
         buttons=[],
         min_height=650,

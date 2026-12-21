@@ -460,7 +460,8 @@ class DatasetSelectionController:
             matches = [len(set(group) & set(selected_group)) for group in self._dup_groups_by_row]
             if matches and max(matches): self.dup_table.selectRow(matches.index(max(matches)))
         self._last_validation = None
-        self.val_table.setRowCount(0)
+        self._set_comparison_busy(False)
+        self.reset_comparison()
         self.val_summary_label.setText('Выборки изменены. Повторите валидацию модели при необходимости.')
         self.report_summary.setPlainText('Пути и выборки обновлены. Сохраните новый отчёт анализа.')
         self.analysis_status.setText('Пара перенесена. Измерения и группы сохранены; поиск копий не перезапускался.')
@@ -552,7 +553,8 @@ class DatasetSelectionController:
         self._last_audit_meta = self._last_validation = None
         self._last_audit_results, self._last_audit_all_results, self._last_audit_display = [], [], []
         self.audit_table.setRowCount(0)
-        self.val_table.setRowCount(0)
+        self._set_comparison_busy(False)
+        self.reset_comparison()
         self.audit_summary_label.setText('Набор изменён; проверку моделью можно повторить вручную.')
         self.val_summary_label.setText('Набор изменён; валидацию можно повторить вручную.')
         self.report_summary.setPlainText('Снимок удалён. Сохраните новый отчёт из обновлённых результатов.')

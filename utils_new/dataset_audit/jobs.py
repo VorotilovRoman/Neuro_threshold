@@ -567,9 +567,12 @@ class ReportJob:
                             L.append(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]:.3f} |")
                     L.append("")
             if s.get("validation"):
-                L.append("## 9. Валидация модели (YOLO val)\n")
+                L.append("## 9. Валидация и сравнение моделей YOLO\n")
                 v = d.get("validation")
-                if not v:
+                if v and "models" in v:
+                    from utils_new.dataset_audit.comparison import validation_markdown
+                    L.extend(validation_markdown(v))
+                elif not v:
                     L.append("_Не выполнялось._\n")
                 else:
                     sm = v.get("summary", {})
@@ -614,12 +617,31 @@ class ReportJob:
                     if imgs.get("cluster"):
                         L.append(f"![Кластеры]({imgs['cluster']})\n")
             if s.get("training_results"):
-                L.append("## 11. Результаты обучения модели\n")
-                tr = d.get("training_results")
-                if not tr or tr.get("error"):
-                    err = tr.get("error") if tr else "—"
-                    L.append(f"_Не выполнялось или ошибка: {err}_\n")
+                L.append("## 11. Результаты обучения моделей\n")
+                training = d.get("training_results") or {}
+                runs = training.get("runs", [])
+                if not training or training.get("error"):
+                    L.append(f"_Нет результатов обучения. {training.get('error', '')}_\n")
+                elif runs:
+                    from utils_new.dataset_audit.comparison import training_markdown
+                    L.extend(training_markdown(runs))
                 else:
+                    runs = [training]
+                for tr in runs:
+                    if self._cancel:
+                        return {"cancelled": True}
+                    if tr.get("asset_prefix"):
+                        prefix = tr["asset_prefix"]
+                        L.append(f"### {tr['name']}\n")
+                        L.append(f"- Выбранные веса — `{tr['checkpoint'] or '—'}`")
+                        if tr["history"].get("error"):
+                            L.append(f"- Ошибка results.csv — {tr['history']['error']}")
+                        imgs = {key: d.get('images', {}).get(prefix + name) for key, name in (
+                            ('training_results_png', 'results.png'), ('training_labels', 'labels.jpg'),
+                            ('training_confusion', 'confusion_matrix_normalized.png'),
+                            ('best_model', 'best.pt'), ('best_model_meta', 'best_meta.json'))}
+                        imgs.update({f"train_curve_{name}": d.get("images", {}).get(prefix + name)
+                                     for name in tr["curves"]})
                     L.append(f"- **Folder:** `{tr['folder']}`")
                     bm = tr.get("best_model")
                     bmm = tr.get("best_model_meta")
@@ -771,23 +793,27 @@ class YoloValidationJob:
     def request_stop(self):
         self._stop = True
 
-    def _extract_metrics(self, metrics):
+    def _extract_metrics(self, metrics, task="detect"):
         """Извлекает summary + per-class из объекта DetMetrics."""
-        box = getattr(metrics, "box", None)
+        # Segment and pose also expose box metrics. Rank the actual task instead.
+        family = {"detect": "box", "obb": "box", "segment": "seg", "pose": "pose"}.get(task)
+        if not family:
+            raise ValueError(f"Задача {task} не поддерживает сравнение по mAP50–95.")
+        box = getattr(metrics, family, None)
         names = getattr(metrics, "names", {}) or {}
         summary = {}
         per_class = []
         if box is None:
-            return {"summary": summary, "per_class": per_class}
+            raise ValueError(f"Не получены метрики {family} для {task}.")
 
-        def _safe(obj, attr, default=0.0):
+        def _safe(obj, attr, default=None):
             try:
                 v = getattr(obj, attr, None)
                 if v is None:
                     return default
                 if hasattr(v, "__len__") and (not isinstance(v, str)):
-                    return float(np.mean(v)) if len(v) > 0 else default
-                return float(v)
+                    v = np.mean(v) if len(v) else default
+                return float(v) if np.isfinite(float(v)) else default
             except Exception:
                 return default
 
@@ -799,10 +825,10 @@ class YoloValidationJob:
         try:
             f1_arr = getattr(box, "f1", None)
             if f1_arr is not None and len(f1_arr) > 0:
-                summary["F1"] = float(np.mean(f1_arr))
+                summary["F1"] = _safe(box, "f1")
         except Exception:
             pass
-        if "F1" not in summary:
+        if summary.get("F1") is None and None not in (summary["Precision"], summary["Recall"]):
             p, r = (summary["Precision"], summary["Recall"])
             summary["F1"] = 2.0 * p * r / (p + r) if p + r > 0 else 0.0
         try:
@@ -951,7 +977,11 @@ class YoloValidationJob:
         if self._stop:
             return {"error": "Валидация отменена пользователем", "metrics": None}
         try:
-            data = self._extract_metrics(metrics)
+            data = self._extract_metrics(metrics, getattr(model, "task", None) or "detect")
+            data["task"] = getattr(model, "task", None) or "detect"
+            data["names"] = getattr(metrics, "names", None) or getattr(model, "names", {})
+            counts = getattr(metrics, "nt_per_class", None)
+            data["instances"] = int(np.sum(counts)) if counts is not None else None
             return {"error": None, "metrics": data}
         except Exception as e:
             tb = traceback.format_exc()

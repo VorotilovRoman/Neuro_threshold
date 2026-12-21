@@ -96,6 +96,8 @@ class DatasetSessionController:
             "btn_stop_validation",
         ):
             getattr(self, name).setEnabled(False)
+        self._set_comparison_busy(False)
+        self.reset_comparison()
         if self._heatmap_colorbar is not None:
             try:
                 self._heatmap_colorbar.remove()
@@ -141,6 +143,15 @@ class DatasetSessionController:
             pass
 
     def _after_load_hook(self):
+        self.val_data_edit.clear()
+        source = getattr(self, '_source_yaml_path', None)
+        if source and self.dataset_type == 0 and str(source).lower().endswith(('.yaml', '.yml')):
+            from ui.dataset_source import set_dataset_path
+            import yaml
+            try:
+                set_dataset_path(self.val_data_edit, source)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                self._audit_log(f'Не удалось открыть YAML валидации — {exc}', tag='VAL', level='WARN')
         self._invalidate_analysis_results()
         self._pair_class_cache = {}
         self._last_cluster_data = None

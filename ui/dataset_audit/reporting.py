@@ -51,6 +51,7 @@ class DatasetReportController:
                 raise CancelledError()
             try:
                 dst = os.path.join(base_abs, name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
                 rel[key] = os.path.relpath(dst, parent_dir).replace("\\", "/")
             except Exception as e:
@@ -86,30 +87,28 @@ class DatasetReportController:
             if p:
                 rel["cluster"] = p
 
-        tr = self._last_training_results
-        if tr and not tr.get("error") and sections.get("training_results", True):
-            for src_name, key in (
-                ("results.png", "training_results_png"),
-                ("labels.jpg", "training_labels"),
-                ("confusion_matrix_normalized.png", "training_confusion"),
-            ):
-                src = tr["main"].get(src_name)
-                if src and os.path.isfile(src):
-                    _copy_file(src, src_name, key)
-
-            for name, src in tr.get("curves", {}).items():
-                if os.path.isfile(src):
-                    _copy_file(src, name, f"train_curve_{name}")
-
-            if tr.get("best_model") and os.path.isfile(tr["best_model"]):
-                _copy_file(tr["best_model"], "best.pt", "best_model")
-
-            if tr.get("best_model_meta") and os.path.isfile(tr["best_model_meta"]):
-                _copy_file(tr["best_model_meta"], "best_meta.json", "best_model_meta")
+        if sections.get("training_results", True):
+            for run in self._report_runs():
+                prefix = run['asset_prefix']
+                for group in ('main', 'curves', 'metrics'):
+                    for name, src in run[group].items():
+                        _copy_file(src, prefix + name, prefix + name)
+                for key in ('best_model', 'best_model_meta'):
+                    if run[key]:
+                        name = prefix + os.path.basename(run[key])
+                        _copy_file(run[key], name, name)
 
         return rel
 
+    def _report_runs(self):
+        return [dict(item['run'], name=f"#{i+1} · {item['name']}", checkpoint=item['model'],
+                     asset_prefix=f"model_{i+1:03d}/")
+                for i, item in enumerate(self._model_entries) if item['run']]
+
     def generate_full_report(self):
+        if self._val_thread and self._val_thread.isRunning() and self.chk_report_include_validation.isChecked():
+            QMessageBox.information(self, "Сравнение YOLO", "Дождитесь проверки моделей или остановите её.")
+            return
         if self._report_thread and self._report_thread.isRunning():
             QMessageBox.information(
                 self, "Отчёт", "Дождитесь завершения предыдущего отчёта."
@@ -163,6 +162,9 @@ class DatasetReportController:
 
         data = self._collect_report_data()
         data["images"] = images
+        for run in (data["training_results"] or {}).get("runs", []):
+            run["assets"] = {os.path.basename(k): v for k, v in images.items()
+                             if k.startswith(run["asset_prefix"])}
 
         self.btn_generate_report.setEnabled(False)
         self.btn_generate_report.setText("Генерация…")
@@ -358,9 +360,8 @@ class DatasetReportController:
         else:
             data["cluster"] = None
 
-        data["training_results"] = (
-            dict(self._last_training_results) if self._last_training_results else None
-        )
+        runs = self._report_runs()
+        data["training_results"] = {"runs": runs} if runs else None
 
         data["dataset_context"] = {
             "pairs": list(self.pairs), "analysis_pairs": list(self._get_analysis_pairs()),
@@ -375,7 +376,7 @@ class DatasetReportController:
                       "rows": getattr(self, "_last_audit_all_results", [])}
                      if self._last_audit_meta else None,
             "validation": self._last_validation, "cluster": data["cluster"],
-            "training_results": self._last_training_results,
+            "training_results": data["training_results"],
         }
 
         return data

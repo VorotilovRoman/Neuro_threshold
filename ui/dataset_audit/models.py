@@ -12,21 +12,16 @@ from PyQt5.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButt
 
 from ui import dataset_source as source_dialogs
 from ui.dataset_audit.lifecycle import stale
-from ui.dataset_audit.workers import YoloValidationWorker
+from ui.dataset_audit.workers import YoloComparisonWorker
 from utils_new.dataset_audit.objects import load_pair_annotations
 from utils_new.import_export.images import read_image, read_index_mask
 
 
 class DatasetModelController:
     def load_audit_model(self):
-        path, _ = source_dialogs.get_open_file(self, "model_yolo")
-        if not path:
-            return
-        self._audit_model_path = path
-        self.audit_model_edit.setText(path)
-        self._audit_model_cache = None
-        self._audit_model_cache_path = None
-        self._audit_log(f"Модель выбрана: {path}", tag="AUDIT", level="OK")
+        paths, _ = source_dialogs.get_open_file(self, "model_yolo", multiple=True)
+        if paths:
+            self.add_models(paths)
 
     def run_loss_inspection(self):
         pairs = self._get_analysis_pairs()
@@ -113,7 +108,7 @@ class DatasetModelController:
         self._last_audit_results = suspicious
         self._last_audit_all_results = all_results
         self._last_audit_meta = {
-            "model": self._audit_model_path,
+            "model": self._audit_thread.job.model_path,
             "iou_thr": float(self.audit_iou_spin.value()),
             "conf_thr": float(self.audit_conf_spin.value()),
             "imgsz": int(self.audit_imgsz_spin.value()),
@@ -210,7 +205,7 @@ class DatasetModelController:
             )
 
     def _get_audit_model(self):
-        path = self._audit_model_path
+        path = (self._last_audit_meta or {}).get("model", self._audit_model_path)
         if not path:
             return None
         if self._audit_model_cache is not None and self._audit_model_cache_path == path:
@@ -499,119 +494,71 @@ class DatasetModelController:
             return None
         return None
 
+    def _set_comparison_busy(self, busy):
+        for widget in (self.btn_run_validation, self.btn_compare_weights, self.btn_compare_run,
+                       self.btn_load_audit_model, self.btn_remove_model, self.btn_load_training_results,
+                       self.btn_browse_training_results, self.val_data_edit, self.btn_browse_val_data,
+                       self.btn_browse_val_folder, self.val_split_combo, self.val_imgsz_spin,
+                       self.val_conf_spin, self.val_iou_spin):
+            widget.setEnabled(not busy)
+        self.btn_stop_validation.setEnabled(busy)
+
     def run_yolo_validation(self):
-        if not self._audit_model_path:
-            QMessageBox.warning(self, "Модель не выбрана", "Загрузите YOLO-модель.")
+        if not self._model_entries:
+            QMessageBox.warning(self, "Сравнение YOLO", "Добавьте веса YOLO или папку обучения.")
             return
         raw = source_dialogs.dataset_path(self.val_data_edit)
-        if not raw:
-            QMessageBox.warning(
-                self, "Нет данных", "Укажите путь к data.yaml или папке."
-            )
-            return
-        if not os.path.exists(raw):
-            QMessageBox.warning(self, "Не найдено", f"Путь не существует:\n{raw}")
-            return
+        if not raw and self.dataset_type == 0:
+            raw = getattr(self, '_source_yaml_path', None)
         data_path = self._resolve_val_data_path(raw)
-        if data_path is None:
-            QMessageBox.warning(
-                self, "data.yaml не найден", f"В папке нет data.yaml:\n{raw}"
-            )
+        if not data_path:
+            QMessageBox.warning(self, "Источник валидации", "Укажите YAML датасета или папку с data.yaml.")
             return
         if self._val_thread and self._val_thread.isRunning():
-            QMessageBox.information(self, "Идёт валидация", "Дождитесь завершения.")
             return
-
-        split = self.val_split_combo.currentText()
-        imgsz = int(self.val_imgsz_spin.value())
-        conf = float(self.val_conf_spin.value())
-        iou = float(self.val_iou_spin.value())
-
-        self._audit_log(
-            f"Старт валидации: model={self._audit_model_path}, "
-            f"data={data_path}, split={split}, imgsz={imgsz}, "
-            f"conf={conf}, iou={iou}, device={self._device}",
-            tag="VAL",
-        )
-
-        self.val_table.setRowCount(0)
-        self.val_summary_label.setText("Валидация запущена…")
-        self.btn_run_validation.setEnabled(False)
-        self.btn_stop_validation.setEnabled(True)
-
-        self._val_thread = YoloValidationWorker(
-            model_path=self._audit_model_path,
-            data_path=data_path,
-            split=split,
-            imgsz=imgsz,
-            conf=conf,
-            iou=iou,
-            device=self._device,
-        )
+        models = [dict(name=f"#{i+1} · {item['name']}", model=item['model'])
+                  for i, item in enumerate(self._model_entries)]
+        self.reset_comparison()
+        self._set_comparison_busy(True)
+        self.val_summary_label.setTextFormat(Qt.PlainText)
+        self.val_summary_label.setText(f"Проверка моделей — 0/{len(models)}")
+        self._val_thread = YoloComparisonWorker(
+            models, data_path, self.val_split_combo.currentText(), self.val_imgsz_spin.value(),
+            self.val_conf_spin.value(), self.val_iou_spin.value(), self._device)
         self._val_thread.log_signal.connect(self.log)
-        self._val_thread.log_signal.connect(
-            lambda m: print(f"[VAL][THREAD] {m}", flush=True)
-        )
+        self._val_thread.partial.connect(self._on_validation_row)
         self._val_thread.finished_signal.connect(self._on_validation_finished)
         self._start_audit_worker(self._val_thread)
 
     def stop_yolo_validation(self):
         if self._val_thread and self._val_thread.isRunning():
             self._val_thread.request_stop()
-            self._audit_log("Валидация: запрошена остановка.", tag="VAL", level="WARN")
+            self._audit_log("Запрошена остановка сравнения.", tag="VAL", level="WARN")
+
+    def _on_validation_row(self, update):
+        if stale(self) or self.sender() is not self._val_thread or self._last_validation is not None:
+            return
+        index = update['index']
+        self._validation_rows[index] = update['row']
+        self._display_model_row(index)
+        self.select_comparison_model(self.comparison_table.currentRow())
+        self.val_summary_label.setText(f"Проверено моделей — {index+1}/{len(self._model_entries)}")
 
     def _on_validation_finished(self, result):
-        if stale(self, result):
+        if stale(self, result) or self.sender() is not self._val_thread:
             return
-        self.btn_run_validation.setEnabled(True)
-        self.btn_stop_validation.setEnabled(False)
-        err = result.get("error")
-        if err:
-            self.val_summary_label.setText(f"❌ {err}")
-            self._audit_log(f"Валидация ошибка: {err}", tag="VAL", level="ERROR")
+        self._set_comparison_busy(False)
+        if result.get('error'):
+            self.val_summary_label.setText(result['error'])
+            self._audit_log(result['error'], tag="VAL", level="ERROR")
             return
-
-        m = result.get("metrics") or {}
-        summary = m.get("summary", {})
-        per_class = m.get("per_class", [])
-        self._last_validation = m
-
-        def _fmt(v, nd=4):
-            try:
-                return f"{float(v):.{nd}f}"
-            except (TypeError, ValueError):
-                return "—"
-
-        self.val_summary_label.setText(
-            f"<b>Precision:</b> {_fmt(summary.get('Precision'))} | "
-            f"<b>Recall:</b> {_fmt(summary.get('Recall'))} | "
-            f"<b>F1:</b> {_fmt(summary.get('F1'))} | "
-            f"<b>mAP50:</b> {_fmt(summary.get('mAP50'))} | "
-            f"<b>mAP50-95:</b> {_fmt(summary.get('mAP50-95'))} | "
-            f"<b>mAP75:</b> {_fmt(summary.get('mAP75'))}"
-        )
-
-        self.val_table.setRowCount(len(per_class))
-        for r, row in enumerate(per_class):
-            for c, key in enumerate(("class", "p", "r", "f1", "ap50", "ap")):
-                it = QTableWidgetItem(str(row.get(key, "")))
-                it.setToolTip(
-                    f"{row.get('class', '')}\n"
-                    f"Precision: {row.get('p', '')}\n"
-                    f"Recall:    {row.get('r', '')}\n"
-                    f"F1:        {row.get('f1', '')}\n"
-                    f"mAP50:     {row.get('ap50', '')}\n"
-                    f"mAP50-95:  {row.get('ap', '')}"
-                )
-                self.val_table.setItem(r, c, it)
-
-        self._audit_log(
-            f"Валидация завершена: "
-            f"P={_fmt(summary.get('Precision'))}, "
-            f"R={_fmt(summary.get('Recall'))}, "
-            f"F1={_fmt(summary.get('F1'))}, "
-            f"mAP50={_fmt(summary.get('mAP50'))}, "
-            f"mAP50-95={_fmt(summary.get('mAP50-95'))}",
-            tag="VAL",
-            level="OK",
-        )
+        comparison = self._last_validation = result['comparison']
+        self._validation_rows = dict(enumerate(comparison['models']))
+        for i in range(len(self._model_entries)):
+            self._display_model_row(i)
+        self.select_comparison_model(self.comparison_table.currentRow())
+        text = f"{comparison['data_path']} · {comparison['split']}\n{comparison['conclusion']}"
+        if comparison['errors']:
+            text += '\n' + comparison['errors'][0]
+        self.val_summary_label.setText(text)
+        self._audit_log(text, tag="VAL")
