@@ -221,9 +221,9 @@ class Labeler(QMainWindow):
         self.btn_auto_all.clicked.connect(lambda: self.run_auto_label(all_images=True))
 
         # --- Список объектов ---
-        self.action_refine_general.triggered.connect(lambda: self.refine_polygons())
-        self.action_refine_bga.triggered.connect(lambda: self.refine_polygons(package_mode='balls'))
-        self.action_refine_leads.triggered.connect(lambda: self.refine_polygons(package_mode='leads'))
+        self.btn_refine_polygons.clicked.connect(lambda: self.refine_polygons())
+        self.btn_refine_bga.clicked.connect(lambda: self.refine_polygons(package_mode='balls'))
+        self.btn_refine_leads.clicked.connect(lambda: self.refine_polygons(package_mode='leads'))
         self.delete_button.clicked.connect(self.delete_selected_object)
         self.delete_shortcut = DeleteAnnotationAction(self.delete_button, self.object_list, self.image_view)
         self.delete_all_button.clicked.connect(self.delete_all_annotations)
@@ -1114,7 +1114,7 @@ class Labeler(QMainWindow):
         self.btn_tool_segment_line.setEnabled(has_images)
         for button in self.primitive_buttons.values():
             button.setEnabled(has_images)
-        self.btn_refine_polygons.setEnabled(has_images and not (shared and shared.busy)
+        self.refinement_controls.setEnabled(has_images and not (shared and shared.busy)
             and self.sam_controller.job is None and self.unet_controller.job is None)
         self.delete_button.setEnabled(has_images and len(self.current_annotations) > 0)
         self.delete_all_button.setEnabled(
@@ -1927,11 +1927,14 @@ class Labeler(QMainWindow):
         menu.addAction(edit_action)
 
         if is_geometry_row(ann):
-            refine_action = menu.addAction('Уточнить границу…')
+            menu.addSeparator()
+            refine_action = menu.addAction(self.btn_refine_polygons.text())
+            refine_action.setEnabled(self.btn_refine_polygons.isEnabled())
             refine_action.triggered.connect(lambda: self.refine_polygons(idx))
-            if self.btn_refine_polygons.isEnabled():
-                menu.addAction(self.action_refine_bga)
-                menu.addAction(self.action_refine_leads)
+            for button in (self.btn_refine_bga, self.btn_refine_leads):
+                action = menu.addAction(button.text())
+                action.setEnabled(button.isEnabled())
+                action.triggered.connect(button.click)
 
         # Конвертация detect → OBB (только для обычных боксов)
         if ann and ann[0] == "detect":

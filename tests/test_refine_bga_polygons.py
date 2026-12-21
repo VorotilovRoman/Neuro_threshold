@@ -247,15 +247,15 @@ with TemporaryDirectory() as tmp:
         path = str(Path(tmp)/(action+'.png'))
         assert cv2.imwrite(path,image)
         owner = Labeler()
+        buttons = [owner.btn_refine_polygons, owner.btn_refine_bga, owner.btn_refine_leads]
+        assert all(not button.isEnabled() for button in buttons)
         owner._load_images([path])
         for _ in range(500):
             if owner._current_frame_ready():
                 break
             QTest.qWait(10)
-        assert owner.btn_refine_polygons.isEnabled()
-        menu = owner.btn_refine_polygons.menu()
-        actions = [a for a in menu.actions() if not a.isSeparator()]
-        assert [a.text() for a in actions] == [
+        assert all(b.isEnabled() and not b.isHidden() and b.menu() is None for b in buttons)
+        assert [b.text() for b in buttons] == [
             'Универсальное уточнение…', 'Уточнить БГА…', 'Уточнить ножки микросхем…']
         errors = []
         def inspect():
@@ -295,14 +295,14 @@ with TemporaryDirectory() as tmp:
                     d.reject()
         QTimer.singleShot(10,inspect)
         with patch.object(owner.auto_label_controller, 'batch_refine_polygons') as batch:
-            actions[[None, 'balls', 'leads'].index(mode)].trigger()
+            buttons[[None, 'balls', 'leads'].index(mode)].click()
         assert not errors, errors
         if action == 'apply':
             assert len(owner.current_annotations)==9 and not batch.called
             with patch.object(QMenu, 'exec_', lambda menu, pos: menus.append(menu.actions())):
                 menus = []
                 owner._show_context_menu_for_index(0, QPoint())
-            assert all(a in menus[0] for a in actions[1:])
+            assert [a.text() for a in menus[0] if a.text().startswith(('Уточнить', 'Универсальное'))] == [b.text() for b in buttons]
         elif action == 'batch':
             batch.assert_called_once()
             params = batch.call_args.args[0]

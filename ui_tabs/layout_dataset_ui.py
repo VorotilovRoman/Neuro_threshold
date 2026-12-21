@@ -13,7 +13,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
-    QMenu,
     QPushButton,
     QSizePolicy,
     QScrollArea,
@@ -417,17 +416,20 @@ def setup_layout_dataset_ui(parent):
     delete_row.addWidget(parent.delete_all_button)
     objects_layout.addLayout(delete_row)
 
-    parent.btn_refine_polygons = QPushButton('Уточнить границы')
-    parent.btn_refine_polygons.setToolTip(
-        'Выберите универсальное уточнение или поиск всех БГА и ножек микросхем на снимке.')
-    refinement_menu = QMenu(parent.btn_refine_polygons)
-    parent.action_refine_general = refinement_menu.addAction('Универсальное уточнение…')
-    refinement_menu.addSeparator()
-    parent.action_refine_bga = refinement_menu.addAction('Уточнить БГА…')
-    parent.action_refine_leads = refinement_menu.addAction('Уточнить ножки микросхем…')
-    parent.btn_refine_polygons.setMenu(refinement_menu)
-    parent.btn_refine_polygons.setEnabled(False)
-    objects_layout.addWidget(parent.btn_refine_polygons)
+    parent.refinement_controls = QWidget()
+    refinement_layout = QVBoxLayout(parent.refinement_controls)
+    refinement_layout.setContentsMargins(0, 0, 0, 0)
+    refinement_layout.setSpacing(3)
+    parent.btn_refine_polygons = QPushButton('Универсальное уточнение…')
+    parent.btn_refine_bga = QPushButton('Уточнить БГА…')
+    parent.btn_refine_leads = QPushButton('Уточнить ножки микросхем…')
+    parent.btn_refine_polygons.setToolTip('Выбрать метод уточнения границ BBox, OBB или Segment.')
+    parent.btn_refine_bga.setToolTip('Найти сетки БГА и уточнить шарики на всём снимке.')
+    parent.btn_refine_leads.setToolTip('Найти ряды и уточнить ножки микросхем на всём снимке.')
+    for button in (parent.btn_refine_polygons, parent.btn_refine_bga, parent.btn_refine_leads):
+        refinement_layout.addWidget(button)
+    parent.refinement_controls.setEnabled(False)
+    objects_layout.addWidget(parent.refinement_controls)
     parent.refinement_status = QLabel()
     parent.refinement_status.setWordWrap(True)
     parent.refinement_status.setTextFormat(Qt.PlainText)

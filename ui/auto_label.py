@@ -226,7 +226,7 @@ class AutoLabelController(QObject):
             return
         idle = not self.busy and o.sam_controller.job is None and o.unet_controller.job is None
         o.chk_auto_to_polygon.setEnabled(idle)
-        o.btn_refine_polygons.setEnabled(idle and o._current_frame_ready())
+        o.refinement_controls.setEnabled(idle and o._current_frame_ready())
         o.btn_auto_reset.setEnabled(not self.busy and self.preview is not None)
         o.btn_auto_accept.setEnabled(idle and self.preview is not None and self.active('YOLO'))
         o.btn_auto_current.setEnabled(idle and o.auto_model is not None and o._current_frame_ready())
