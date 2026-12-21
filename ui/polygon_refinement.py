@@ -23,6 +23,8 @@ REASONS = {
     'isolated_site': 'Объект вне структуры',
     'no_layout': 'Структура не определена',
     'lead_not_elongated': 'Для ножки нужна вытянутая рамка (отношение сторон от 1,35)',
+    'interlead_gap': 'Контраст противоположен соседним ножкам. Вероятно, это промежуток',
+    'pad_only': 'Видна площадка, граница самой ножки не подтверждена',
     'lead_edges_missing': 'Не найдены две устойчивые боковые границы ножки',
     'lead_low_iou': 'Недостаточное совпадение с исходной рамкой ножки',
     'oval_failed': 'Невозможно построить корректный эллипс',
@@ -309,9 +311,13 @@ class _LayoutOptions(QWidget):
                           ('adaptive','Учитывать локальный контраст'),('missing','Проверять пропуски в рядах'),
                           ('orient','Определять угол автоматически'),
                           ('exclude','Контролировать перекрытия'),('tips','Уточнять торцы'),
+                          ('recheck_leads','Перепроверять контуры по ряду'),
                           ('flanks','Уточнять боковые края'),('profile','Сохранять изменения ширины')]:
             control = QCheckBox(text)
             control.setChecked(DEFAULTS[key])
+            if key == 'recheck_leads':
+                control.setToolTip('При наличии хотя бы четырёх позиций повторно измерять границы по снимку. '
+                                   'Учитывать изгиб, контраст соседей и переход от ножки к площадке.')
             if key == 'multi_grid':
                 control.setToolTip('Искать участки с разным шагом и смещением, включая внешний пояс и центр. '
                                    'Для автоматического определения оставьте шаг X и Y на «Авто». '
@@ -384,12 +390,13 @@ class _LayoutOptions(QWidget):
             'В выбранных рядах, включая выводы на общей площадке и за концами размеченного ряда. '
             'Проверка внутренних пропусков настраивается отдельно.' if lead else
             'Поиск новых шариков в выбранных областях БГА.')
-        for key in ('tips','flanks','profile','tilt'):
+        for key in ('tips','flanks','profile','tilt','recheck_leads'):
             control = self.controls[key]
             control.setVisible(lead)
             label = self.layout().labelForField(control)
             if label:
                 label.setVisible(lead)
+        self.controls['recheck_leads'].setEnabled(self.controls['flanks'].isChecked() and self.source.currentData() == 'neighbors')
         self.controls['profile'].setEnabled(self.controls['flanks'].isChecked())
         self.controls['angle'].setEnabled(not self.controls['orient'].isChecked())
         self.controls['max_gap'].setEnabled(self.controls['missing'].isChecked())
@@ -662,6 +669,9 @@ class PolygonRefinementDialog(QDialog):
             self.numbers = {'support': self.support, 'passes': self.passes}
             self.numbers.update({'layout_' + k: self.layout_options.controls[k] for k in self.package_fields})
             self.checks = {}
+            if package_mode == 'leads':
+                self.package_fields += ('recheck_leads',)
+                self.checks['layout_recheck_leads'] = self.layout_options.controls['recheck_leads']
             limit = self.layout_options.controls[key]
             self.layout_options.layout().labelForField(limit).setText('Корпусов на снимке:')
             limit.setSpecialValueText('Все корпуса')
@@ -1014,6 +1024,10 @@ class PolygonRefinementDialog(QDialog):
         shape = sum(any(k in r['outlier'] for k in ('aspect', 'fill')) for r in deviating)
         statistics = (f'Сравнено с соседями: {compared} из {measured} · Отклонений: {len(deviating)} '
                       f'(площадь: {area}, форма: {shape})' if measured else '')
+        rechecked = sum(bool(r.get('row_rechecked')) for r in self.rows)
+        if rechecked:
+            trimmed = sum(bool(r.get('pad_trimmed')) and r.get('candidate') is not None for r in self.rows)
+            statistics += f' · Повторных замеров: {rechecked} · Отсечено площадок: {trimmed}'
         prefix = ''
         if self.method.currentData() == 'leads' and not self.package_mode:
             new = [r for r in self.rows if r.get('addition')]
@@ -1205,6 +1219,12 @@ class PolygonRefinementDialog(QDialog):
             detail += ' · Новая ножка, ' + source
         elif record.get('recovered'):
             detail += ' · Новый шарик, повторный поиск'
+        if record.get('row_rechecked'):
+            detail += ' · Повторный замер по ряду'
+        if record.get('pad_trimmed') and record.get('candidate') is not None:
+            detail += ' · Отсечена площадка'
+        if record.get('curved_profile'):
+            detail += ' · Учтён изгиб'
         if record.get('layout_detail'):
             detail += ' · ' + record['layout_detail']
         if record.get('template'):

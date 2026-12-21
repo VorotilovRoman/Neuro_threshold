@@ -281,6 +281,8 @@ with TemporaryDirectory() as tmp:
                 if mode == 'leads':
                     assert 'Рядов ножек: 2' in d.summary.text(),d.summary.text()
                     assert 'Количество рядов ножек = Авто' in d.parameters_text()
+                    assert 'Перепроверять контуры по ряду = да' in d.parameters_text()
+                    assert 'Повторных замеров: 10' in d.summary.text(),d.summary.text()
                 assert d.scope.currentData() == 'all'
                 assert d.method.isHidden() and d.layout_options.source.isHidden()
                 assert d.layout_options.outside.currentData() == 'keep'
@@ -922,6 +924,85 @@ class ArrayRefinementTests(unittest.TestCase):
             for side, n in [('Верх', nx), ('Низ', nx), ('Слева', ny), ('Справа', ny)]:
                 self.assertEqual(sum(r['lead_side'] == side for r in rows), n)
             self.assertEqual(sum(bool(r.get('addition')) for r in rows), 2*ny)
+
+    def test_interleaved_gap_centres_do_not_halve_the_pitch(self):
+        from utils_new.annotations.bga_refinement import refine_annotations
+        from utils_new.annotations import component_refinement as c
+        image = np.full((112, 940), 200, np.uint8)
+        labels, extras, seeds = [], [], []
+        for i in range(32):
+            x = 30+28*i
+            cv2.rectangle(image, (x-8,20), (x+8,88), 40, -1)
+            labels.append(('detect', 0, (x+.5)/940, 54.5/112, 18/940, 69/112))
+            if i in (1,2,3,18,19,20,21,22,23,27,28,29):
+                extras.append(('detect', 0, (x+14.5)/940, 54.5/112, 18/940, 69/112))
+                seeds.append(c.Site(np.array([x+14.5,54.5]), np.array([69.,18.]), np.pi/2))
+        for annotations, package in ((labels, True), (labels+extras, True), (labels+extras, False)):
+            with patch.object(c, '_scan', return_value=seeds), patch.object(c, '_lead_row_seeds', return_value=[]):
+                rows = refine_annotations(image, annotations, range(len(annotations)), lead=True,
+                                          layout=dict(package_search=package, chip_count=int(package), outside='keep'))
+            self.assertEqual(len(rows), len(annotations))
+            self.assertTrue(all(r.get('replacement') and abs(r['pitch']-28)<.1 for r in rows[:32]))
+            self.assertTrue(all(r.get('outside') and not r.get('replacement') for r in rows[32:]))
+
+    def test_row_recheck_separates_pad_tracks_bend_and_rejects_empty_land(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+        from shapely.geometry import Polygon, Point
+        image = np.full((240,240),180,np.uint8)
+        labels = []
+        for i in range(8):
+            x = 40 + 22*i
+            cv2.rectangle(image, (x-5,25), (x+5,110), 125, -1)
+            if i != 6:  # Bare pad, no metal lead.
+                for y in range(55,111):
+                    u = x + (round(4*np.sin(np.pi*(y-55)/55)) if i==3 else 0)
+                    image[y,u-4:u+5] = 50
+                image[99:108,x-3:x+4] = 10
+            labels.append(('detect',0,(x+.5)/240,68/240,11/240,86/240))
+        image = cv2.GaussianBlur(image,(5,5),.75)
+        cfg = dict(package_search=True, chip_count=1, minimum=5)
+        baseline = refine_annotations(image, labels, range(8), lead=True, layout=dict(cfg,recheck_leads=False))
+        self.assertLess(baseline[0]['candidate'][:,1].min(),30)
+        for source in (image, 255-image):
+            rows = refine_annotations(source, labels, range(8), lead=True, layout=cfg, alternate_image=255-source)
+            self.assertEqual(len(rows),8)
+            self.assertEqual(rows[6]['reason'], 'pad_only')
+            self.assertIsNone(rows[6]['candidate'])
+            self.assertTrue(rows[0]['replacement'])
+            for i in (0,1,2,3,4,5,7):
+                self.assertTrue(rows[i]['pad_trimmed'])
+                self.assertAlmostEqual(rows[i]['candidate'][:,1].min(),55,delta=2)
+            bent = Polygon(rows[3]['candidate'])
+            self.assertTrue(rows[3]['curved_profile'])
+            self.assertTrue(bent.contains(Point(113,83)))
+            self.assertFalse(bent.contains(Point(103,83)))
+            self.assertTrue(bent.is_valid)
+        missing = labels[:2]+labels[3:6]+labels[7:]
+        batch = refine_dataset_frame(image, missing, dict(lead=True,layout=cfg,allow_all_reviews=True), Event())
+        self.assertEqual(batch.refinement_counts['added'],1)
+        self.assertEqual(len(batch.annotations),7)
+        center = np.array(batch.annotations[-1][2]).reshape(-1,2)*240
+        self.assertAlmostEqual(center[:,0].mean(),84.5,delta=2)
+        self.assertGreater(center[:,1].min(),52)
+
+        # No prior boxes. Each side has seven metal leads on eight lands.
+        frame = np.full((440,440),180,np.uint8)
+        frame[:125,100:-100] = image[:125]
+        frame = np.minimum.reduce([np.rot90(frame,k) for k in range(4)])
+        found = refine_annotations(frame, [], [], lead=True, layout=dict(cfg, lead_rows=4))
+        self.assertEqual(len(found),28)
+        self.assertTrue(all(r.get('pad_trimmed') for r in found))
+        for side in ('Верх','Слева','Низ','Справа'):
+            group = [r for r in found if r.get('lead_side') == side]
+            self.assertEqual(len(group),7)
+            self.assertEqual(sum(bool(r.get('curved_profile')) for r in group),1)
+            axis = 0 if side in ('Верх','Низ') else 1
+            actual = [r['expected'][axis] for r in group]
+            if side in ('Низ','Слева'):
+                actual = [440 - x for x in actual]
+            np.testing.assert_allclose(sorted(actual), [140.5+22*i for i in range(8) if i != 6], atol=2)
 
     def test_lead_perimeter_resists_inner_traces_and_preserves_labelled_rows(self):
         from collections import Counter

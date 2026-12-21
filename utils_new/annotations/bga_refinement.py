@@ -340,8 +340,42 @@ def refine(image, points, neighbors=(), *, margin=.40, min_support=.72, min_iou=
     return result, info, bounds
 
 
+def _curved_lead_edges(gradient, m, width, pitch, threshold, span):
+    """Trace paired flanks, allowing a smooth shared lateral shift within one slot."""
+    from scipy.ndimage import median_filter
+
+    # At each slice the two edges have to enclose a plausible metal width.
+    # Scoring a pair avoids following the near flank of a neighbouring pin.
+    radius = min(m-1, int(.49*pitch))
+    half = int(round(width/2))
+    shifts = min(radius - max(2, int(.28*width)), int(.36*width))
+    if shifts < 1 or half < 2 or len(gradient[0])*width*width > 8_000_000:
+        return None
+    centers = np.arange(-shifts, shifts+1)
+    sizes = np.arange(max(3, int(.56*width)), min(2*radius, int(1.28*width))+1)
+    lo = centers[:,None] - sizes//2
+    hi = lo + sizes
+    allowed = (lo >= -radius) & (hi <= radius)
+    if not allowed.any():
+        return None
+    lo = np.clip(lo, -radius, radius)
+    hi = np.clip(hi, -radius, radius)
+    a = gradient[m-1+lo]
+    b = -gradient[m-1+hi]
+    score = np.minimum(np.minimum(a,b) / threshold, 6.) + .3*np.minimum((a+b)/threshold, 12.)
+    score -= 3*np.abs(sizes[None,:,None]/width-1) + .5*np.abs(centers[:,None,None])/width
+    score[~allowed] = -1e5
+    best = np.argmax(score, axis=1)
+    votes = np.max(score, axis=1)
+    smooth = gaussian_filter1d(votes, max(1., .14*width), axis=1)
+    ci = median_filter(smooth.argmax(axis=0), size=span)
+    idx = np.arange(len(ci))
+    si = best[ci,idx]
+    return -lo[ci,si].astype(float), hi[ci,si].astype(float), (a[ci,si,idx] >= threshold) & (b[ci,si,idx] >= threshold)
+
+
 def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
-                tips=True, flanks=True, profile=True):
+                tips=True, flanks=True, profile=True, row_hint=None):
     """Trace two opposing edges across an elongated IC lead in its local frame."""
     from scipy.ndimage import median_filter
     from shapely.geometry import Polygon
@@ -394,6 +428,8 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
     noise = np.median(np.abs(np.diff(patch, axis=1)))
     if abs(contrast) < max(.025, .8*noise):
         return reject('lead_edges_missing')
+    if row_hint is not None and contrast * row_hint[0] < 0:
+        return reject('interlead_gap')
     sigma = np.clip(.04*width, .8, 3.)
     smooth = cv2.GaussianBlur(patch, (0,0), sigmaX=sigma*1.5, sigmaY=sigma)
     gradient = np.diff(smooth, axis=0) * np.sign(contrast)
@@ -412,6 +448,17 @@ def refine_lead(image, points, neighbors, *, margin, min_support, min_iou,
     lower, bottom_ok = trace(1)
     paired = top_ok & bottom_ok
     span = max(3, int(width*.13) | 1)
+    if row_hint is not None and profile:
+        _, typical_width, pitch = row_hint
+        curved = _curved_lead_edges(gradient, m, typical_width, pitch, threshold, span)
+        if curved is not None:
+            u, v, ok = curved
+            shift = np.abs(v-u)/2
+            # Keep the ordinary fit for straight leads and minor width changes.
+            if (np.sum(core & ok & (shift >= .12*typical_width)) >= max(3, .08*core.sum())
+                    and ok[core].mean() >= max(.55, paired[core].mean()-.1)):
+                upper, lower, paired = u, v, ok
+                info['curved_profile'] = True
     stable = median_filter(paired.astype(np.uint8), size=span, mode='constant') > 0
     visible = np.flatnonzero(stable & (np.abs(x) <= length/2 + min(.12*length,pad)))
     if len(visible) < .30*length:

@@ -275,6 +275,38 @@ def _pitch(gaps, minimum):
     return float(np.median(matches)) if matches.size else float(pitch)
 
 
+def _lead_pitch(positions, width):
+    """Reject a half-period caused by detecting both leads and their gaps."""
+    gaps = np.diff(positions)
+    step = _pitch(gaps, 0.65 * width)
+    if len(gaps) < 3 or not step:
+        return step
+    if step < 1.05 * width:
+        # Real and inverted detections can interleave even in the input TXT.
+        # Use the next centre when consecutive candidates overlap transversely.
+        spans = gaps[:-1] + gaps[1:]
+        doubles = spans[np.abs(spans / step - 2) < 0.32]
+        if len(doubles) >= 2 and (step < .90 * width or np.any(np.abs(gaps / step - 2) < .25)):
+            step = float(np.median(doubles))
+    # Small pitch errors accumulate along a long rail. Refit with integer
+    # slots, excluding interleaved centres before estimating the slope.
+    for _ in range(2):
+        phase = np.angle(np.exp(2j * np.pi * positions / step).mean()) / (2 * np.pi)
+        slots = positions / step - phase
+        valid = np.abs(slots - slots.round()) < 0.24
+        if valid.sum() < 4:
+            break
+        k = slots[valid].round()
+        k -= k.mean()
+        if np.ptp(k) < 3:
+            break
+        fit = float(k @ positions[valid] / (k @ k))
+        if abs(fit / step - 1) > 0.08:
+            break
+        step = fit
+    return step
+
+
 def _bands(values, tolerance):
     groups = []
     for i in np.argsort(values):
@@ -433,7 +465,7 @@ def _lead_bands(depth, group, width):
         return _bands(depth, 0.75 * width)
     # Establish the bands from annotations first. A noisy scan on either
     # edge must not split an existing row into two narrower bands.
-    span = max(0.75 * width, 0.4 * np.median([group[i].dims[0] for i in anchors]))
+    span = max(0.75 * width, 0.5 * np.median([group[i].dims[0] for i in anchors]))
     bands = [anchors[b].tolist() for b in _bands(depth[anchors], span)]
     candidates = np.array([i for i, s in enumerate(group) if s.index < 0], dtype=int)
     if not len(candidates):
@@ -511,17 +543,25 @@ def _layout(sites, lead, config, checkpoint, lead_region=None, probes=None):
             for band in bands:
                 checkpoint()
                 runs.extend((*run, required) for run in _local_runs(band, local, width, fixed, config))
+        elif lead:
+            # Opposite sides can have different pitch and phase.
+            for ids in bands:
+                if len(ids) < required:
+                    continue
+                anchored = [i for i in ids if group[i].index >= 0]
+                refs = anchored if len(anchored) >= 3 else ids
+                span = np.median([group[i].dims[1] for i in refs])
+                step = fixed or _lead_pitch(local[ids, 0], span)
+                if step >= .6 * span:
+                    phase = np.exp(2j * np.pi * local[refs, 0] / step).mean()
+                    runs.append((ids, step, np.angle(phase) * step / (2 * np.pi), required))
         else:
             pitch = fixed or _pitch([d for b in bands for d in np.diff(local[b, 0])], width * 0.65)
             if pitch < width * 0.6:
                 continue
-            # BGA rows share a phase. Leads on opposite sides may be staggered.
-            phases = np.exp(2j * np.pi * local[:, 0] / pitch)
-            common = phases.mean()
-            for ids in bands:
-                if len(ids) >= 2:
-                    base = np.angle(phases[ids].mean() if lead else common) * pitch / (2 * np.pi)
-                    runs.append((ids, pitch, base, required))
+            common = np.exp(2j * np.pi * local[:, 0] / pitch).mean()
+            base = np.angle(common) * pitch / (2 * np.pi)
+            runs.extend((ids, pitch, base, required) for ids in bands if len(ids) >= 2)
         for number, (ids, pitch, base, minimum) in enumerate(runs, 1):
             checkpoint()
             refs = [i for i in ids if group[i].index >= 0] if lead else []
@@ -682,7 +722,7 @@ def _lead_rails(sites, theta, config, checkpoint):
             ids = sorted(band, key=lambda i: xy[i, 0])
             span = np.median([group[i].dims[1] for i in ids])
             distances = np.diff(xy[ids, 0])
-            pitch = fixed or _pitch(distances, span * 0.65)
+            pitch = fixed or _lead_pitch(xy[ids, 0], span)
             if pitch < 0.6 * span or (not fixed and pitch > 9 * span):
                 continue
             # A long empty stretch must not join two unrelated chips.
@@ -701,11 +741,13 @@ def _lead_rails(sites, theta, config, checkpoint):
                     continue
                 anchors = [i for i in run if group[i].index >= 0]
                 refs = anchors if len(anchors) >= 3 else run
-                step = fixed or _pitch(np.diff(xy[run, 0]), span * 0.65)
+                step = fixed or _lead_pitch(xy[run, 0], span)
                 if not fixed and len(anchors) >= 4:
-                    measured = _pitch(np.diff(xy[anchors, 0]), span * 0.65)
+                    anchor_width = np.median([group[i].dims[1] for i in anchors])
+                    measured = _lead_pitch(xy[anchors, 0], anchor_width)
                     # Sparse manual labels may skip every other lead.
-                    if measured and (not step or 0.8 * step <= measured <= 1.2 * step):
+                    if measured and (not step or 0.8 * step <= measured <= 1.2 * step
+                                     or step < anchor_width):
                         step = measured
                 if not step:
                     continue
@@ -1227,6 +1269,7 @@ DEFAULTS = dict(
     tips=True,
     flanks=True,
     profile=True,
+    recheck_leads=True,
 )
 
 
@@ -1321,6 +1364,132 @@ def _grow_packages(sites, regions, cfg, lead, image, alternate, options, checkpo
         passes += 1
         regions = (_lead_regions if lead else _bga_regions)(sites, cfg, checkpoint)
     return regions, passes
+
+
+@dataclass(frozen=True)
+class _LeadModel:
+    polarity: float
+    left: float
+    right: float
+    width: float
+    pad: bool
+    pad_only: bool
+
+
+def _lead_row_models(image, sites, rows, new_class, review_only, config, options, checkpoint):
+    """Initial independent fits, then estimate the common lead interval in rail coordinates."""
+    from scipy.ndimage import gaussian_filter1d
+
+    groups = {}
+    for site in sites:
+        if site.expected is not None and site.index not in review_only:
+            cid = rows[site.index][0] if site.index >= 0 else new_class
+            groups.setdefault((site.package, site.side, site.row_id, cid), []).append(site)
+    models = {}
+    for group in groups.values():
+        if len(group) < 4:
+            continue
+        axis, normal = _axes(group[0].direction)
+        pitch = group[0].pitch
+        length, width = np.median([s.dims for s in group], axis=0)
+        if width < 5 or length < 12 or pitch <= width or length * pitch > 2_000_000:
+            continue
+        x = np.linspace(-.75*length, .75*length, min(256, max(48, int(1.5*length))))
+        y = np.array([-.47, -.42, -.08, 0, .08, .42, .47]) * pitch
+        grid = x[None, :, None]*axis + y[:, None, None]*normal
+        traces, limits, widths, refs, signals = [], [], [], [], {}
+        for site in group:
+            checkpoint()
+            # Use a bounded crop even for high-resolution source images.
+            coords = site.expected - .5 + grid
+            lo = np.maximum(0, np.floor(coords.min(axis=(0,1))).astype(int))
+            hi = np.ceil(coords.max(axis=(0,1))).astype(int) + 1
+            crop = image[lo[1]:hi[1], lo[0]:hi[0]]
+            if not crop.size or max(crop.shape[:2]) >= 32767:
+                continue
+            strip = sample(gray(crop), coords[...,0]-lo[0], coords[...,1]-lo[1])
+            signal = np.median(strip[2:5], axis=0) - (strip[:2]+strip[-2:]).mean(axis=0)*.5
+            if not np.isfinite(signal).all():
+                continue
+            signals[id(site)] = signal
+            prior = _template(site.center, site.dims, site.direction, True)
+            contour, _, _ = refine_lead(image, prior, [], **options)
+            if contour is None:
+                continue
+            along = (contour-site.expected) @ axis
+            traces.append(signal)
+            limits.append([along.min(), along.max()])
+            widths.append(cv2.contourArea(contour.astype(np.float32)) / max(1., np.ptp(along)))
+            refs.append(site)
+        if len(refs) < 3:
+            continue
+        traces = np.asarray(traces)
+        strengths = np.median(traces[:, np.abs(x) < .25*length], axis=1)
+        anchored = np.array([s.index >= 0 for s in refs])
+        sign = np.sign(np.median(strengths[anchored] if anchored.sum() >= 3 else strengths))
+        valid = strengths*sign > 0
+        if valid.sum() < 3:
+            continue
+        left, right = np.median(np.asarray(limits)[valid], axis=0)
+        # Area per unit length is less sensitive to bends than the enclosing box.
+        width = np.clip(np.median(np.asarray(widths)[valid]), .7*width, 1.25*width)
+        # A pad continues under the lead with the same polarity, but a weaker
+        # plateau at one end. Require a sustained transition shared by the row.
+        trace = gaussian_filter1d(np.median(traces[valid], axis=0)*sign, 1.0)
+        inside = (x >= left) & (x <= right)
+        if inside.sum() < 12:
+            continue
+        level = np.percentile(trace[inside], 75)
+        strong = np.flatnonzero(inside & (trace >= .62*level))
+        pad = False
+        weak_level = 0
+        if level > 0 and len(strong) >= .38*inside.sum() and config['tips']:
+            for start in (True, False):
+                boundary = x[strong[0] if start else strong[-1]]
+                tail = inside & (x < boundary if start else x > boundary)
+                if tail.sum() < .14*inside.sum():
+                    continue
+                weak = np.median(trace[tail])/level
+                if .045 < weak < .58 and np.mean(trace[tail] < .62*level) > .85:
+                    if start:
+                        left = boundary
+                    else:
+                        right = boundary
+                    pad = True
+                    weak_level = max(weak_level, weak*level)
+        if right-left < max(12, .35*length):
+            continue
+        metal = (x >= left) & (x <= right)
+        for site in group:
+            signal = signals.get(id(site))
+            # A bare land in an otherwise populated row has both edges but
+            # no sustained increase in attenuation over the exposed pad.
+            pad_only = pad and (signal is None or np.percentile(signal[metal]*sign, 80)
+                                < weak_level + .25*(level-weak_level))
+            models[id(site)] = _LeadModel(sign, left, right, width, pad, bool(pad_only))
+    return models
+
+
+def _measure_lead(image, site, model, prior, neighbors, options):
+    if model is None:
+        return refine_lead(image, prior, neighbors, **options)
+    left, right = model.left, model.right
+    axis = _axes(site.direction)[0]
+    measured_length = right-left
+    offset = (site.center-site.expected) @ axis
+    # Recheck both overextended and truncated detections. The common interval
+    # only defines a search window. The second fit still needs actual edges.
+    adjust = options['tips'] and (model.pad or abs(site.dims[0]/measured_length-1) > .18
+                                or abs(offset-(left+right)/2) > .12*measured_length)
+    if adjust:
+        center = site.center + ((left+right)/2-offset)*axis
+        prior = _template(center, (measured_length, model.width), site.direction, True)
+    contour, info, bounds = refine_lead(image, prior, neighbors, **options,
+                                        row_hint=(model.polarity, model.width, site.pitch))
+    if model.pad_only:
+        return None, dict(status='review', reason='pad_only', row_rechecked=True), bounds
+    info.update(row_rechecked=True, pad_trimmed=bool(model.pad and adjust))
+    return contour, info, bounds
 
 
 def _compare_candidates(records, config, checkpoint):
@@ -1564,6 +1733,14 @@ def refine_array(
         if results and automatic:
             results[0]['passes'] = passes
         return results
+    guided = lead and cfg['source'] == 'neighbors' and cfg['flanks'] and cfg['recheck_leads']
+
+    def models(source):
+        if source is None or not guided:
+            return {}
+        return _lead_row_models(source, sites, rows, new_class, review_only, cfg, options, checkpoint)
+
+    primary_models, alternate_models = models(image), models(alternate)
     existing = list(originals)
     old_tree = cKDTree([originals[i].center for i in existing]) if existing else None
     max_radius = max((np.linalg.norm(s.dims) / 2 for s in originals.values()), default=0)
@@ -1665,12 +1842,18 @@ def refine_array(
             if any(Polygon(rows[j][1]).covers(centroid) for j in nearby):
                 continue
         neighbors = [rows[j][1] for j in nearby] if cfg['exclude'] else []
-        measured = search(image, prior, neighbors, **options)
+        def measure(source, hints):
+            if guided:
+                return _measure_lead(source, site, hints.get(id(site)), prior, neighbors, options)
+            return search(source, prior, neighbors, **options)
+
+        measured = measure(image, primary_models)
         if alternate is not None:
             checkpoint()
-            measured = combine_refinement_candidates(measured, search(alternate, prior, neighbors, **options))
+            measured = combine_refinement_candidates(measured, measure(alternate, alternate_models))
         contour, info, bounds = measured
         candidate = contour if contour is not None else info.pop('candidate_px', None)
+        expected = site.expected
         if new and candidate is None:
             # Display the unverified lattice node only. It must never become a label.
             if site.gap:
@@ -1681,7 +1864,17 @@ def refine_array(
         if candidate is not None:
             candidate = np.asarray(candidate)
             actual, measured_dims, measured_angle = _box(candidate)
-            if new and site.package and not regions[site.package - 1].contains(actual):
+            typical = site.typical
+            if info.get('pad_trimmed'):
+                hints = alternate_models if info.get('input_source') == 'processed' else primary_models
+                model = hints[id(site)]
+                # After excluding a common pad, the lead centre is displaced
+                # *along* the pin. Its slot and lateral limits stay unchanged.
+                expected = site.expected + .5*(model.left+model.right)*_axes(site.direction)[0]
+                typical = np.array([model.right-model.left, model.width])
+            if new and site.package and not regions[site.package - 1].contains(
+                actual - (expected - site.expected) if info.get('pad_trimmed') else actual
+            ):
                 continue
             if fitted:
                 area = cv2.contourArea(candidate.astype(np.float32))
@@ -1689,16 +1882,16 @@ def refine_array(
                 if area > 0 and width > 0 and site.pitch > 0:
                     flags.update(measurement=(area, float(length / width), float(area / (length * width))),
                                  pitch=site.pitch, row_id=site.row_id)
-                delta = actual - site.expected
+                delta = actual - expected
                 detail += f'ΔX {delta[0]:+.1f}, ΔY {delta[1]:+.1f} px'
-                if lead and not new:
+                if lead and (not new or info.get('pad_trimmed')):
                     depth, along = _axes(site.direction) @ delta
-                    error = _lead_position_error(along, depth, site.pitch, site.typical[0])
+                    error = _lead_position_error(along, depth, site.pitch, typical[0])
                 else:
                     error = np.linalg.norm(delta) / site.pitch
                 violation = (
                     error > cfg['offset']
-                    or np.any(np.abs(measured_dims / site.typical - 1) > [cfg['length'], cfg['width']])
+                    or np.any(np.abs(measured_dims / typical - 1) > [cfg['length'], cfg['width']])
                     or (lead and _angle_difference(measured_angle, site.direction) > np.deg2rad(cfg['tilt']))
                 )
                 if cfg['source'] == 'template' and contour is not None:
@@ -1768,7 +1961,7 @@ def refine_array(
                 addition=new,
                 class_id=cid,
                 layout_detail=detail,
-                expected=site.expected,
+                expected=expected,
             )
         )
     _compare_candidates(results, cfg, checkpoint)
