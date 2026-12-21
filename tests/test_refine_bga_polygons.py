@@ -945,6 +945,60 @@ class ArrayRefinementTests(unittest.TestCase):
             self.assertTrue(all(r.get('replacement') and abs(r['pitch']-28)<.1 for r in rows[:32]))
             self.assertTrue(all(r.get('outside') and not r.get('replacement') for r in rows[32:]))
 
+    def test_dark_tips_do_not_shorten_an_entire_lead_row(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+
+        # All four sides have the same footprint. Only the top side has
+        # high-contrast tips. Comparing neighbours within it alone fails.
+        for tip in (24, 35):
+            image = np.full((420, 420), 180, np.uint8)
+            labels = []
+            for i in range(8):
+                x = 110 + 28*i
+                image[24:85, x-8:x+9] = 123
+                image[85-tip:85, x-8:x+9] = 20
+                image[335:396, x-8:x+9] = 55
+                image[x-8:x+9, 24:85] = image[x-8:x+9, 335:396] = 55
+                for u, v, w, h in ((x+.5,54.5,17,61), (x+.5,365.5,17,61),
+                                   (54.5,x+.5,61,17), (365.5,x+.5,61,17)):
+                    labels.append(('detect', 0, u/420, v/420, w/420, h/420))
+            image = cv2.GaussianBlur(image, (5,5), .8)
+            params = dict(lead=True, min_iou=.3, layout=dict(package_search=True, chip_count=1, lead_rows=4))
+            rows = refine_annotations(image, labels, range(32), alternate_image=255-image, **params)
+            self.assertEqual(len(rows), 32)
+            self.assertEqual(sum(r.get('lead_side') == 'Верх' for r in rows), 8)
+            for row in rows:
+                self.assertTrue(row.get('replacement'))
+                self.assertFalse(row.get('pad_trimmed'))
+                self.assertGreater(np.ptp(row['candidate'], axis=0).max(), 55)
+            batch = refine_dataset_frame(255-image, labels, dict(params, allow_all_reviews=True), Event())
+            self.assertEqual(len(batch.annotations), 32)
+            for annotation in batch.annotations[::4]:
+                self.assertEqual(annotation[0], 'segment')
+                self.assertGreater(np.ptp(annotation[2][1::2])*420, 55)
+
+    def test_isolated_lead_fragments_cannot_replace_full_labels_by_mass_approval(self):
+        from threading import Event
+        from ui.polygon_refinement import refine_dataset_frame
+        from utils_new.annotations.bga_refinement import refine_annotations
+
+        image = np.full((120, 240), 180, np.uint8)
+        labels = []
+        for x in range(40, 209, 28):
+            image[46:70, x-8:x+9] = 20
+            labels.append(('detect', 0, (x+.5)/240, 54.5/120, 17/240, 61/120))
+        image = cv2.GaussianBlur(image, (5,5), .8)
+        params = dict(lead=True, min_iou=.3, layout=dict(package_search=True, discover=False))
+        rows = refine_annotations(image, labels, range(len(labels)), **params)
+        self.assertEqual(len(rows), len(labels))
+        for row in rows:
+            self.assertEqual(row['reason'], 'lead_tip_only')
+            self.assertIsNone(row['candidate'])
+        batch = refine_dataset_frame(image, labels, dict(params, allow_all_reviews=True), Event())
+        self.assertEqual(batch.annotations, labels)
+
     def test_row_recheck_separates_pad_tracks_bend_and_rejects_empty_land(self):
         from threading import Event
         from ui.polygon_refinement import refine_dataset_frame

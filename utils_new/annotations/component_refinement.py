@@ -1386,7 +1386,9 @@ def _lead_row_models(image, sites, rows, new_class, review_only, config, options
             cid = rows[site.index][0] if site.index >= 0 else new_class
             groups.setdefault((site.package, site.side, site.row_id, cid), []).append(site)
     models = {}
-    for group in groups.values():
+    spans = {}
+    trimmed = []
+    for (package, side, _, cid), group in groups.items():
         if len(group) < 4:
             continue
         axis, normal = _axes(group[0].direction)
@@ -1430,7 +1432,8 @@ def _lead_row_models(image, sites, rows, new_class, review_only, config, options
         valid = strengths*sign > 0
         if valid.sum() < 3:
             continue
-        left, right = np.median(np.asarray(limits)[valid], axis=0)
+        full_left, full_right = np.median(np.asarray(limits)[valid], axis=0)
+        left, right = full_left, full_right
         # Area per unit length is less sensitive to bends than the enclosing box.
         width = np.clip(np.median(np.asarray(widths)[valid]), .7*width, 1.25*width)
         # A pad continues under the lead with the same polarity, but a weaker
@@ -1457,8 +1460,18 @@ def _lead_row_models(image, sites, rows, new_class, review_only, config, options
                         right = boundary
                     pad = True
                     weak_level = max(weak_level, weak*level)
+        # A dark solder joint at the tip can be much stronger than the
+        # rest of a perfectly good pin. Do not teach the whole row that a
+        # nearly square fragment is a lead, even if every tip looks alike.
+        if pad and right-left < max(1.5*width, .52*(full_right-full_left)):
+            left, right, pad = full_left, full_right, False
         if right-left < max(12, .35*length):
             continue
+        if package:
+            spans.setdefault((package, cid), []).append((side, pitch, width, right-left))
+            if pad:
+                full = _LeadModel(sign, full_left, full_right, width, False, False)
+                trimmed.append((group, cid, right-left, full))
         metal = (x >= left) & (x <= right)
         for site in group:
             signal = signals.get(id(site))
@@ -1467,6 +1480,20 @@ def _lead_row_models(image, sites, rows, new_class, review_only, config, options
             pad_only = pad and (signal is None or np.percentile(signal[metal]*sign, 80)
                                 < weak_level + .25*(level-weak_level))
             models[id(site)] = _LeadModel(sign, left, right, width, pad, bool(pad_only))
+
+    # Freeze the observations before comparing sides. Each other side gets
+    # one vote, independent of its pin count. Never pool different chips.
+    for group, cid, length, full in trimmed:
+        checkpoint()
+        first = group[0]
+        peers = {}
+        for side, pitch, width, span in spans[first.package, cid]:
+            if (side != first.side and abs(pitch / first.pitch - 1) <= .15
+                    and abs(width / full.width - 1) <= .25):
+                peers.setdefault(side, []).append(span)
+        if len(peers) >= 2 and length < .70*np.median([np.median(v) for v in peers.values()]):
+            for site in group:
+                models[id(site)] = full
     return models
 
 
@@ -1854,6 +1881,14 @@ def refine_array(
         contour, info, bounds = measured
         candidate = contour if contour is not None else info.pop('candidate_px', None)
         expected = site.expected
+        if guided and fitted and candidate is not None:
+            # The second edge fit may shorten the search window again.
+            # Do not expose a detached tip to batch or manual mass approval.
+            axial = np.ptp(np.asarray(candidate) @ _axes(site.direction)[0])
+            baseline = min(site.dims[0], site.typical[0])
+            if axial < .55*baseline and axial < 1.6*site.typical[1]:
+                contour = candidate = None
+                info.update(status='review', reason='lead_tip_only', pad_trimmed=False)
         if new and candidate is None:
             # Display the unverified lattice node only. It must never become a label.
             if site.gap:
