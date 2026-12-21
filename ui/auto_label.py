@@ -13,6 +13,7 @@ from ui.segmentation.jobs import BackgroundTask
 from ui.segmentation.preprocessing import calculation_options
 from ui.operation_progress import track_task
 from utils_new.images.session import load_one_image_item
+from utils_new.dataset.validation import recheck_annotations
 
 
 def normalized_prompt(prompt, width, height):
@@ -729,7 +730,7 @@ class AutoLabelController(QObject):
                 o.annotation_history.remember(index, existing, selected)
             o.all_annotations[index] = new
             self.proposal_sources[path] = label, stamp
-            o._validation_per_image[index] = [self.validate(a) for a in new]
+            recheck_annotations(o._validation_per_image, index, new)
             if index == o.current_index and o._current_frame_ready():
                 o.current_annotations = list(new)
                 o.image_view.set_annotations(o.current_annotations, o.img_w, o.img_h)

@@ -40,6 +40,36 @@ class StreamingContracts(unittest.TestCase):
         self.assertEqual(delivered[-1]['done'], 130)
         self.assertEqual(delivered[0]['items'], [0])
 
+    def test_validation_follows_visible_objects_and_separates_unreadable_rows(self):
+        import numpy as np
+        from utils_new.dataset.validation import LabelValidationJob, merge_label_checks, recheck_annotations
+        from utils_new.import_export.images import write_image
+        from utils_new.import_export.yolo_labels import load_annotations
+        with TemporaryDirectory() as directory:
+            image = Path(directory) / 'part.png'
+            label = image.with_suffix('.txt')
+            write_image(image, np.zeros((12, 20), np.uint8))
+            label.write_text('# comment\n0 .5 .5 .2 .3\ninvalid\n\n0 .5 .5 -.1 .2\n'
+                             '0 .1 .1 .2 .2 .3 .3\n0 .2 .2 .1 .1\n')
+            records = LabelValidationJob([str(image)]).run()['records']
+            rows = load_annotations(label, 20, 12)
+            self.assertEqual(len(rows), 4)
+            self.assertEqual([ok for ok, _ in records[0]], [True, False, False, True])
+            self.assertIn('TXT 3', records[0].file_errors[0])
+            self.assertIn('TXT 5', records[0][1][1])
+            self.assertIn('TXT 6', records[0][2][1])
+            scanned = records.pop(0)
+            del rows[1]
+            recheck_annotations(records, 0, rows)
+            merge_label_checks(records, 0, scanned)
+            self.assertEqual(len(records[0]), 3)
+            self.assertIn('нулевая площадь', records[0][1][1])
+            self.assertIn('TXT 3', records[0].file_errors[0])
+            recheck_annotations(records, 0, rows, saved=True)
+            merge_label_checks(records, 0, scanned)
+            self.assertFalse(records[0].file_errors)
+            self.assertFalse(records[0][1][0])
+
     def test_inspection_and_label_deltas_match_final_results_and_cancel_safely(self):
         import numpy as np
         from utils_new.import_export.images import write_image
@@ -139,6 +169,41 @@ for cls in (DatasetPreparationWindow,DatasetAnalysisWindow,SahiSlicerWindow):
      review._records={second[0]:{0:'candidate'}};review._decorate_images([1])
      assert not item.icon().isNull() and owner.file_list.item(1).icon().isNull()
   finally:release.set();close_dataset(owner)
+''')
+
+    def test_85th_image_repair_clears_the_right_warning_even_after_reloading(self):
+        self.gui(r'''
+from tabs.layout_dataset import Labeler
+from tabs.viewing_dataset import ViewingDataset
+from PyQt5.QtWidgets import QMessageBox
+for cls in (Labeler, ViewingDataset):
+ with TemporaryDirectory() as directory:
+  root=Path(directory)
+  paths=[fixture(root,'part%03d'%i)[0] for i in range(85)]
+  txt=Path(paths[-1]).with_suffix('.txt')
+  txt.write_text('0 .5 .5 .2 .2\n# comment\n0 .5 .5 -.1 .1\n')
+  owner=cls();owner.show()
+  try:
+   owner._load_images(paths,resolved_paths=True)
+   wait(lambda:owner._current_frame_ready() and not owner._dataset_tasks.busy())
+   owner.goto_image(85);wait(owner._current_frame_ready)
+   label=owner.validation_status_label
+   assert all(s in label.text() for s in ('#85','part084.png','№2','TXT 3')),label.text()
+   objects=owner.object_list if cls is Labeler else owner.coord_list
+   assert 'INVALID' not in objects.item(0).text() and 'INVALID' in objects.item(1).text()
+   with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes),patch.object(QMessageBox,'information'):
+    if cls is Labeler:
+     owner.on_annotation_modified(1, ('detect',0,.3,.3,.1,.1))
+    else:
+     owner.delete_annotation_by_index(1)
+    assert label.isHidden() and not label.text() and not label.toolTip(),label.text()
+    if cls is Labeler: owner.save_labels()
+    else: owner.save_current_annotations()
+   owner._start_annotation_validation()
+   wait(lambda:not owner._dataset_tasks.busy())
+   assert label.isHidden() and not label.text(),label.text()
+   assert len(owner._validation_per_image[84])==(2 if cls is Labeler else 1)
+  finally:close_dataset(owner)
 ''')
 
     def test_editor_and_viewer_load_labels_lazily_and_keep_navigation_available(self):

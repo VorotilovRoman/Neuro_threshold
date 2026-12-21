@@ -41,12 +41,11 @@ from utils_new.import_export.yolo_labels import build_label_save_plan, format_la
 from utils_new.annotations.adapters import is_geometry_row
 from utils_new.annotations.geometry import order_normalized_obb_corners as canonicalize_obb_corners
 from ui.annotation_editing import AnnotationHistory, copied_annotation, copy_geometry
-from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
+from ui.annotation_review import DeleteAnnotationAction, highlight_invalid_annotations, update_annotation_list
+from ui.dataset_loading import refresh_label_checks, show_label_issues, start_label_validation
+from utils_new.dataset.validation import recheck_annotations, validate_editor_annotation as _validate_unified_annotation
 
 
-# ============================================================
-# Валидация одной унифицированной аннотации YOLO
-# ============================================================
 def _annotation_signature(value):
     """Immutable value snapshot: detects edits, deletions, and restored originals."""
     if isinstance(value, np.ndarray):
@@ -54,48 +53,6 @@ def _annotation_signature(value):
     if isinstance(value, (list, tuple)):
         return tuple(_annotation_signature(item) for item in value)
     return value.item() if isinstance(value, np.generic) else value
-
-
-def _validate_unified_annotation(ann):
-    """Возвращает (is_valid, err_msg)."""
-    try:
-        typ = ann[0]
-        if typ == "detect":
-            _, cls, cx, cy, w, h = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if not (0.0 <= cx <= 1.0) or not (0.0 <= cy <= 1.0):
-                return False, f"центр ({cx:.3f},{cy:.3f}) вне [0,1]"
-            if w <= 0 or h <= 0:
-                return False, f"неположительный размер ({w:.3f}x{h:.3f})"
-            if w > 1 or h > 1:
-                return False, f"размер ({w:.3f}x{h:.3f}) > 1"
-        elif typ == "obb":
-            _, cls, points = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if len(points) != 8:
-                return False, f"OBB: нужно 8 чисел, есть {len(points)}"
-            for i in range(0, 8, 2):
-                if not (0.0 <= points[i] <= 1.0) or not (0.0 <= points[i + 1] <= 1.0):
-                    return False, f"OBB: точка {i // 2 + 1} вне [0,1]"
-        elif typ == "segment":
-            _, cls, points = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if len(points) % 2 != 0:
-                return False, "segment: нечётное число координат"
-            n_pts = len(points) // 2
-            if n_pts < 3:
-                return False, f"segment: нужно ≥3 точек, есть {n_pts}"
-            for i in range(0, len(points), 2):
-                if not (0.0 <= points[i] <= 1.0) or not (0.0 <= points[i + 1] <= 1.0):
-                    return False, f"segment: точка {i // 2 + 1} вне [0,1]"
-        else:
-            return False, f"неизвестный тип '{typ}'"
-        return True, ""
-    except Exception as e:
-        return False, f"ошибка проверки: {e}"
 
 
 # ============================================================
@@ -574,10 +531,13 @@ class Labeler(QMainWindow):
                                                   obb_as_xywhr=self.chk_obb_xywhr.isChecked()):
                     raise OSError(f'Не удалось сохранить разметку: {target}')
                 self._after_label_saved(image, target, index=index)
+                recheck_annotations(self._validation_per_image, index, self.all_annotations[index], saved=True)
             return not self.dirty_annotation_indices()
         except Exception as error:
             QMessageBox.critical(self, 'Сохранение разметки', str(error))
             return False
+        finally:
+            refresh_label_checks(self)
 
     def can_close(self):
         if hasattr(self, 'auto_label_controller'):
@@ -616,8 +576,7 @@ class Labeler(QMainWindow):
         self._save_label_map = {}
         self._save_source_kind = "images"
         self._validation_per_image = {}
-        self.validation_status_label.setVisible(False)
-        self.validation_status_label.setText("")
+        self._update_validation_status()
         self.image_view.set_annotations([], 0, 0)
         self.image_view.set_selected_index(-1)
         self.image_view.set_pixmap(numpy_to_qpixmap(None))
@@ -993,8 +952,6 @@ class Labeler(QMainWindow):
                 )
             pairs.append((path, label))
         self.overlap_review.set_dataset(pairs)
-        self._apply_validation_colors_to_list()
-        from ui.dataset_loading import start_label_validation
         start_label_validation(self)
 
     def _on_validation_progress(self, done, total):
@@ -1009,63 +966,20 @@ class Labeler(QMainWindow):
 
     def _on_validation_finished(self, results):
         self._validation_per_image = results
-        self._update_validation_status()
-        self._apply_validation_colors_to_list()
+        refresh_label_checks(self)
 
     def _update_validation_status(self):
-        bad_idx = []
-        for idx, per_file in self._validation_per_image.items():
-            if any(not ok for ok, _ in per_file):
-                bad_idx.append(idx + 1)
-
-        if not bad_idx:
-            self.validation_status_label.setVisible(False)
-            self.validation_status_label.setText("")
-            return
-
-        bad_idx.sort()
-        preview = ", ".join(f"#{i}" for i in bad_idx[:10])
-        more = "" if len(bad_idx) <= 10 else f" и ещё {len(bad_idx) - 10}"
-        self.validation_status_label.setText(
-            f"⚠️ Некорректная разметка у {len(bad_idx)} снимков: {preview}{more}. "
-            f"Некорректные объекты выделены красным в списке."
-        )
-        self.validation_status_label.setStyleSheet(
-            "color: #b00000; font-weight: bold; padding: 4px;"
-        )
-        self.validation_status_label.setVisible(True)
+        show_label_issues(self)
 
     def _apply_validation_colors_to_list(self):
-        if not hasattr(self, "object_list"):
-            return
-        per_file = self._validation_per_image.get(self.current_index, [])
-        for row in range(self.object_list.count()):
-            item = self.object_list.item(row)
-            if item is None:
-                continue
-            item.setForeground(QColor(0, 0, 0))
-            item.setToolTip("")
-            base_text = item.text()
-            if "[INVALID:" in base_text:
-                base_text = base_text.split("  [INVALID:")[0]
-                item.setText(base_text)
-            if row < len(per_file):
-                ok, err = per_file[row]
-                if not ok:
-                    item.setForeground(QColor(220, 0, 0))
-                    item.setText(base_text + f"  [INVALID: {err}]")
-                    item.setToolTip(f"❌ {err}")
-
+        highlight_invalid_annotations(self.object_list, self._validation_per_image.get(self.current_index, ()))
         self._overlap_warnings = self.overlap_review.set_current(
             self.current_index, self.current_annotations, self.img_w, self.img_h
         )
 
-    def _revalidate_current(self):
-        self._validation_per_image[self.current_index] = [
-            _validate_unified_annotation(a) for a in self.current_annotations
-        ]
-        self._update_validation_status()
-        self._apply_validation_colors_to_list()
+    def _revalidate_current(self, *, saved=False):
+        recheck_annotations(self._validation_per_image, self.current_index, self.current_annotations, saved=saved)
+        refresh_label_checks(self)
 
     # ----------------------------------------------------------------------
     #  Навигация
@@ -1737,6 +1651,7 @@ class Labeler(QMainWindow):
                 selected = self.image_view.selected_index if i == self.current_index else -1
                 self.annotation_history.remember(i, old, selected)
                 self.all_annotations[i] = new
+                recheck_annotations(self._validation_per_image, i, new)
 
         # Обновляем текущий снимок
         if (
@@ -1987,6 +1902,7 @@ class Labeler(QMainWindow):
             if success:
                 self._sync_current_annotations_to_storage()
                 self._after_label_saved(img_path, txt_path, index=self.current_index)
+                self._revalidate_current(saved=True)
                 self.log(f"Saved {len(self.current_annotations)} labels to {txt_path}")
                 QMessageBox.information(self, "Save", f"Labels saved to {txt_path}")
             else:
@@ -2120,6 +2036,7 @@ class Labeler(QMainWindow):
                 if success:
                     ok += 1
                     self._after_label_saved(img_path, txt_path, index=idx)
+                    recheck_annotations(self._validation_per_image, idx, anns, saved=True)
                 else:
                     err += 1
                     failures.append(f"{img_path} → {txt_path}: ошибка записи")
@@ -2129,6 +2046,7 @@ class Labeler(QMainWindow):
                 failures.append(f"{txt_path}: {e}")
                 self.log(failures[-1])
 
+        refresh_label_checks(self)
         skipped = protected + conflicts_after_confirm
         self.log(f"[Save All] сохранено: {ok}, ошибок: {err}, конфликтов: {skipped} (формат OBB: {fmt})")
         QMessageBox.information(

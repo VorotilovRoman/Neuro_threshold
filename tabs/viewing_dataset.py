@@ -21,7 +21,7 @@ import numpy as np
 from ui.workspace_ui import set_panel_visible
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor, QPalette
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -33,7 +33,7 @@ from PyQt5.QtWidgets import (
 
 from ui import dataset_source as source_dialogs
 from ui.annotation_editing import AnnotationHistory, copy_geometry
-from ui.annotation_review import DeleteAnnotationAction, update_annotation_list
+from ui.annotation_review import DeleteAnnotationAction, highlight_invalid_annotations, update_annotation_list
 from ui.image_view import numpy_to_qpixmap, set_fill_color_button_preview
 from ui.settings_service import settings
 from ui_tabs.viewing_dataset_ui import setup_viewing_dataset_ui
@@ -61,51 +61,8 @@ from utils_new.import_export.yolo_labels import (
     load_annotations_for_image,
     save_annotations_for_image,
 )
-
-
-# ============================================================
-# Валидация одной унифицированной аннотации YOLO
-# ============================================================
-def _validate_unified_annotation(ann):
-    """Возвращает (is_valid, err_msg)."""
-    try:
-        typ = ann[0]
-        if typ == "detect":
-            _, cls, cx, cy, w, h = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if not (0.0 <= cx <= 1.0) or not (0.0 <= cy <= 1.0):
-                return False, f"центр ({cx:.3f},{cy:.3f}) вне [0,1]"
-            if w <= 0 or h <= 0:
-                return False, f"неположительный размер ({w:.3f}x{h:.3f})"
-            if w > 1 or h > 1:
-                return False, f"размер ({w:.3f}x{h:.3f}) > 1"
-        elif typ == "obb":
-            _, cls, points = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if len(points) != 8:
-                return False, f"OBB: нужно 8 чисел, есть {len(points)}"
-            for i in range(0, 8, 2):
-                if not (0.0 <= points[i] <= 1.0) or not (0.0 <= points[i + 1] <= 1.0):
-                    return False, f"OBB: точка {i // 2 + 1} вне [0,1]"
-        elif typ == "segment":
-            _, cls, points = ann
-            if not isinstance(cls, int) or cls < 0:
-                return False, f"некорректный class id {cls!r}"
-            if len(points) % 2 != 0:
-                return False, "segment: нечётное число координат"
-            n_pts = len(points) // 2
-            if n_pts < 3:
-                return False, f"segment: нужно ≥3 точек, есть {n_pts}"
-            for i in range(0, len(points), 2):
-                if not (0.0 <= points[i] <= 1.0) or not (0.0 <= points[i + 1] <= 1.0):
-                    return False, f"segment: точка {i // 2 + 1} вне [0,1]"
-        else:
-            return False, f"неизвестный тип '{typ}'"
-        return True, ""
-    except Exception as e:
-        return False, f"ошибка проверки: {e}"
+from ui.dataset_loading import refresh_label_checks, show_label_issues, start_label_validation
+from utils_new.dataset.validation import recheck_annotations
 
 
 class ViewingDataset(QMainWindow):
@@ -518,6 +475,8 @@ class ViewingDataset(QMainWindow):
         if hasattr(self, '_dataset_tasks'):
             self._dataset_tasks.invalidate()
         self.overlap_review.set_dataset([])
+        self._validation_per_image = {}
+        self._update_validation_status()
         self._source_image_index = None
         self._source_image_for_crop = None
         self._overlap_warnings = {}
@@ -789,8 +748,6 @@ class ViewingDataset(QMainWindow):
                 )
             pairs.append((path, label))
         self.overlap_review.set_dataset(pairs)
-        self._apply_validation_colors_to_list()
-        from ui.dataset_loading import start_label_validation
         start_label_validation(self)
 
     def _on_validation_progress(self, done, total):
@@ -805,54 +762,13 @@ class ViewingDataset(QMainWindow):
 
     def _on_validation_finished(self, results):
         self._validation_per_image = results
-        self._update_validation_status()
-        self._apply_validation_colors_to_list()
+        refresh_label_checks(self)
 
     def _update_validation_status(self):
-        bad_idx = []
-        for idx, per_file in self._validation_per_image.items():
-            if any(not ok for ok, _ in per_file):
-                bad_idx.append(idx + 1)
-
-        if not bad_idx:
-            self.validation_status_label.setVisible(False)
-            self.validation_status_label.setText("")
-            return
-
-        bad_idx.sort()
-        preview = ", ".join(f"#{i}" for i in bad_idx[:10])
-        more = "" if len(bad_idx) <= 10 else f" и ещё {len(bad_idx) - 10}"
-        self.validation_status_label.setText(
-            f"⚠️ Некорректная разметка у {len(bad_idx)} снимков: {preview}{more}. "
-            f"Некорректные объекты выделены красным в списке справа."
-        )
-        self.validation_status_label.setStyleSheet(
-            "color: #b00000; font-weight: bold; padding: 2px;"
-        )
-        self.validation_status_label.setVisible(True)
+        show_label_issues(self)
 
     def _apply_validation_colors_to_list(self):
-        """Красный: ошибка валидации или перекрытие >= 70% меньшего объекта."""
-        per_file = self._validation_per_image.get(self.current_idx, [])
-        normal = self.coord_list.palette().color(QPalette.Text)
-        red = QColor(220, 40, 40)
-        for row in range(self.coord_list.count()):
-            item = self.coord_list.item(row)
-            if item is None:
-                continue
-            text = item.text().split("  [INVALID:")[0].split("  [OVERLAP:")[0]
-            if text.startswith("⚠ "):
-                text = text[2:]
-            notes = []
-            if row < len(per_file):
-                valid, error = per_file[row]
-                if not valid:
-                    notes.append(f"Ошибка разметки: {error}")
-                    text += f"  [INVALID: {error}]"
-            item.setText("⚠ " + text if notes else text)
-            item.setForeground(red if notes else normal)
-            item.setToolTip("\n".join(notes))
-
+        highlight_invalid_annotations(self.coord_list, self._validation_per_image.get(self.current_idx, ()))
         self._overlap_warnings = self.overlap_review.set_current(
             self.current_idx,
             self.current_annotations,
@@ -860,12 +776,9 @@ class ViewingDataset(QMainWindow):
             self.current_img_h,
         )
 
-    def _revalidate_current(self):
-        self._validation_per_image[self.current_idx] = [
-            _validate_unified_annotation(a) for a in self.current_annotations
-        ]
-        self._update_validation_status()
-        self._apply_validation_colors_to_list()
+    def _revalidate_current(self, *, saved=False):
+        recheck_annotations(self._validation_per_image, self.current_idx, self.current_annotations, saved=saved)
+        refresh_label_checks(self)
 
     # ------------------------------------------------------------------
     # Сохранение
@@ -890,6 +803,7 @@ class ViewingDataset(QMainWindow):
             if success:
                 self._sync_current_annotations()
                 self._after_label_saved(img_path, txt_path)
+                self._revalidate_current(saved=True)
                 self.log(
                     f"Saved {len(self.current_annotations)} annotations to {txt_path}"
                 )
@@ -986,6 +900,7 @@ class ViewingDataset(QMainWindow):
                 if success:
                     success_count += 1
                     self._after_label_saved(self.image_paths[idx], path)
+                    recheck_annotations(self._validation_per_image, idx, anns, saved=True)
                 else:
                     error_count += 1
                     failures.append(f"{path}: ошибка записи")
@@ -994,6 +909,7 @@ class ViewingDataset(QMainWindow):
                 error_count += 1
                 failures.append(f"{path}: {exc}")
                 self.log(failures[-1])
+        refresh_label_checks(self)
         self.log(
             f"[Save All] сохранено: {success_count}, ошибок: {error_count} "
             f"(формат OBB: {fmt})"

@@ -9,7 +9,7 @@ import numpy as np
 from utils_new.annotations import ImageSize
 from utils_new.import_export.images import _read_with_fallback, read_mask_with_fallback, file_stat_signature
 from utils_new.images.processing import ImageStats
-from utils_new.import_export.yolo_labels import read_yolo_labels, decode_yolo_row
+from utils_new.import_export.yolo_labels import read_yolo_labels, decode_yolo_row, iter_editor_rows
 
 IMG_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 INPUT_FORMAT_AUTO = "auto"
@@ -228,6 +228,78 @@ class PairValidator:
             return "error"
 
 
+def validate_editor_annotation(ann):
+    """Validate normalized editor tuples, including recoverable YOLO rows."""
+    try:
+        kind, cls = ann[:2]
+        if not isinstance(cls, (int, np.integer)) or cls < 0:
+            return False, f"некорректный class id {cls!r}"
+        if kind == "detect":
+            cx, cy, w, h = ann[2:]
+            if not (0 <= cx <= 1 and 0 <= cy <= 1):
+                return False, f"центр ({cx:.3f},{cy:.3f}) вне [0,1]"
+            if not (w > 0 and h > 0):
+                return False, f"неположительный или неопределённый размер ({w:.3f}×{h:.3f})"
+            if w > 1 or h > 1:
+                return False, f"размер ({w:.3f}×{h:.3f}) > 1"
+        elif kind in ("obb", "segment"):
+            _, _, points = ann
+            if kind == "obb" and len(points) != 8:
+                return False, f"OBB: нужно 8 чисел, есть {len(points)}"
+            if len(points) < 6 or len(points) % 2:
+                return False, f"segment: нужно ≥3 пар координат, есть {len(points)} чисел"
+            x0, y0 = points[:2]
+            area = 0.0
+            for i in range(0, len(points), 2):
+                x, y = points[i], points[i + 1]
+                if not (0 <= x <= 1 and 0 <= y <= 1):
+                    return False, f"{kind}: точка {i // 2 + 1} вне [0,1]"
+                area += (points[i-2] - x0) * (y - y0) - (points[i-1] - y0) * (x - x0)
+            if abs(area) < 1e-18:
+                return False, f"{kind}: нулевая площадь"
+        else:
+            return False, f"неизвестный тип '{kind}'"
+        return True, ""
+    except (ValueError, IndexError, TypeError, OverflowError) as exc:
+        return False, f"ошибка проверки: {exc}"
+
+
+class LabelChecks(list):
+    """One check per visible object. Unreadable lines have no object index."""
+    def __init__(self, checks=(), *, file_errors=(), saved=False):
+        super().__init__(checks)
+        self.file_errors = list(file_errors)
+        self.saved = saved
+
+
+def recheck_annotations(records, index, annotations, *, saved=False):
+    # Edits cannot repair unreadable lines on disk. A successful write replaces them.
+    previous = records.get(index)
+    errors = () if saved else getattr(previous, 'file_errors', ())
+    records[index] = LabelChecks((validate_editor_annotation(a) for a in annotations),
+                                 file_errors=errors, saved=saved or getattr(previous, 'saved', False))
+
+
+def merge_label_checks(records, index, incoming):
+    '''A late scan can report skipped TXT lines, but cannot undo edits or saves.'''
+    current = records.setdefault(index, incoming)
+    if current is not incoming and isinstance(current, LabelChecks) and not current.saved:
+        current.file_errors = list(getattr(incoming, 'file_errors', ()))
+
+
+def _check_editor_file(path, size):
+    checks = LabelChecks()
+    for number, row, error in iter_editor_rows(path, size):
+        if row is None:
+            checks.file_errors.append(f'строка TXT {number} не загружена — {error}')
+        elif error:
+            reason = validate_editor_annotation(row)[1] or error
+            checks.append((False, f'строка TXT {number} — {reason}'))
+        else:
+            checks.append((True, ''))
+    return checks
+
+
 class LabelValidationJob:
     """Validate label files without decoding every image or blocking window closure."""
 
@@ -267,16 +339,10 @@ class LabelValidationJob:
                     path = None
             try:
                 labelled += bool(path and Path(path).is_file())
-                values = (
-                    read_yolo_labels(
-                        path, ImageSize(*image_size_from_file(image)), strict=True
-                    )
-                    if path
-                    else []
-                )
-                records[index] = [(True, "") for _ in values]
+                records[index] = (_check_editor_file(path, ImageSize(*image_size_from_file(image)))
+                                  if path else [])
             except (OSError, ValueError, cv2.error) as exc:
-                records[index] = [(False, str(exc))]
+                records[index] = LabelChecks(file_errors=[f'Ошибка чтения — {exc}'])
             batches.add((index, records[index]))
             if index % 16 == 0 or index + 1 == len(self.images):
                 self.progress(index + 1, len(self.images))

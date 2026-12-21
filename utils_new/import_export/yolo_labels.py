@@ -280,66 +280,71 @@ def save_annotations_for_image(annotations, label_path, image_path,
         raise ValueError(f'{image_path} → {label_path}: {exc}') from exc
 
 
-def _tolerant_editor_rows(path, size, format_hint='auto'):
-    """Recover syntactically valid, geometrically invalid rows for manual repair.
+def _recover_editor_row(line, size, format_hint):
+    """Keep editable geometry, including out-of-range vertices, for manual repair."""
+    try:
+        parts = line.split()
+        cls = int(parts[0])
+        nums = list(map(float, parts[1:]))
+        if not np.isfinite(nums).all():
+            return None
+        count = len(nums)
+        if count == 4 and format_hint in ('auto', 'mixed', 'detect'):
+            return ('detect', cls, *nums)
+        if count == 5 and format_hint in ('auto', 'mixed', 'obb_xywhr', 'obb_xywhr_legacy'):
+            vals = _xywhr_points(nums, None if format_hint == 'obb_xywhr_legacy' else size)
+            return ('obb', cls, vals)
+        if count < 6 or count % 2 or format_hint in ('detect', 'obb_xywhr', 'obb_xywhr_legacy'):
+            return None
+        if format_hint == 'obb_corners' and count != 8:
+            return None
+        if count == 8 and format_hint in ('auto', 'mixed', 'obb_corners'):
+            pixel = np.asarray(nums).reshape(4, 2) * [size.width, size.height]
+            hull = cv2.convexHull(pixel.astype(np.float32)).reshape(-1, 2)
+            if format_hint == 'obb_corners' or (len(hull) == 4 and is_rectangle(hull, tol=OBB_INPUT_TOLERANCE)):
+                return ('obb', cls, nums)
+        return ('segment', cls, nums)
+    except (ValueError, TypeError, IndexError, OverflowError, cv2.error):
+        return None
 
-    The strict generator continues using read_yolo_labels() and must not consume
-    these tuples. This fallback intentionally preserves vertices and ordering.
+
+def iter_editor_rows(path, size, *, format_hint='auto', log=None):
+    """Yield TXT line, canonical annotation or recovered tuple (None if lost), error.
+
+    The editor and its background checks must agree on which rows occupy a slot
+    in the object list. Strict dataset imports still use read_yolo_labels.
     """
-    result = []
-    for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#'):
-            continue
-        try:
-            parts = line.split()
-            cls = int(parts[0])
-            nums = [float(v) for v in parts[1:]]
-            if not np.isfinite(nums).all():
+    if format_hint not in LABEL_HINTS:
+        raise ValueError(f'Unsupported YOLO input format {format_hint!r}')
+    with Path(path).open(encoding='utf-8-sig') as source:
+        for number, line in enumerate(source, 1):
+            line = line.strip()
+            if not line or line.startswith('#'):
                 continue
-            count = len(nums)
-            if count == 4 and format_hint in ('auto','mixed','detect'):
-                result.append(('detect',cls,*nums))
-            elif count == 5 and format_hint in ('auto','mixed','obb_xywhr','obb_xywhr_legacy'):
-                vals = _xywhr_points(nums, None if format_hint=='obb_xywhr_legacy' else size)
-                result.append(('obb',cls,vals))
-            elif count >= 6 and count % 2 == 0:
-                if format_hint in ('detect','obb_xywhr','obb_xywhr_legacy'):
-                    continue
-                if format_hint=='obb_corners' and count != 8:
-                    continue
-                if count == 8 and format_hint in ('auto','mixed','obb_corners'):
-                    pixel = np.asarray(nums).reshape(4,2) * [size.width,size.height]
-                    hull = cv2.convexHull(pixel.astype(np.float32)).reshape(-1,2)
-                    rect = (len(hull)==4 and is_rectangle(hull, tol=OBB_INPUT_TOLERANCE))
-                    kind = 'obb' if (rect or format_hint=='obb_corners') else 'segment'
-                else:
-                    kind = 'segment'
-                result.append((kind,cls,nums))
-        except (ValueError, TypeError, IndexError, cv2.error):
-            continue
-    return result
+            notes = [] if log else None
+            try:
+                value = decode_yolo_row(line, size, format_hint=format_hint, notes=notes)
+                annotation = from_legacy(value, size)
+            except (TypeError, ValueError, IndexError, OverflowError, cv2.error) as exc:
+                recovered = _recover_editor_row(line, size, format_hint)
+                if log:
+                    action = 'оставлена для исправления' if recovered else 'пропущена'
+                    log(f'[editor] {path}:{number}: {exc}. Запись {action}')
+                yield number, recovered, str(exc)
+            else:
+                if log:
+                    for note in notes:
+                        log(f'[labels] {path}:{number}: {note}')
+                yield number, annotation, ''
 
 
-# Edit-mode needs a permissive tuple boundary. Strict core remains unchanged.
 def load_annotations(txt_path, img_w, img_h, format_hint='auto', log=None):
     size = ImageSize(int(img_w), int(img_h))
-    output = [to_legacy(a, size) for a in
-              read_yolo_labels(txt_path, size, format_hint=format_hint, log=log)]
     if txt_path is None or not Path(txt_path).is_file():
-        return output
-    source_lines = sum(bool(line.strip()) and not line.lstrip().startswith('#')
-                       for line in Path(txt_path).read_text(encoding='utf-8-sig').splitlines())
-    if len(output) == source_lines:
-        return output
-    recovered = _tolerant_editor_rows(txt_path, ImageSize(int(img_w),int(img_h)),
-                                      format_hint=format_hint)
-    if len(recovered) > len(output):
-        if log:
-            log(f'[editor] {txt_path}: invalid geometry retained for manual editing '
-                f'({len(recovered)-len(output)} additional annotations)')
-        return recovered
-    return output
+        return []
+    return [row if error else to_legacy(row, size)
+            for _, row, error in iter_editor_rows(txt_path, size, format_hint=format_hint, log=log)
+            if row is not None]
 
 
 def _editor_recovery_row(ann):

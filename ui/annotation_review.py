@@ -38,6 +38,21 @@ def update_annotation_list(list_widget, annotations, image_width, image_height):
         blocker.unblock()
 
 
+def highlight_invalid_annotations(objects, checks):
+    """Rebuild validation markers before overlap warnings are added again."""
+    normal = objects.palette().brush(objects.palette().Text)
+    red = QColor(220, 40, 40)
+    for row in range(objects.count()):
+        item = objects.item(row)
+        text = item.text().split("  [INVALID:")[0].split("  [OVERLAP:")[0]
+        if text.startswith("⚠ "):
+            text = text[2:]
+        valid, error = checks[row] if row < len(checks) else (True, "")
+        item.setText(text if valid else f"⚠ {text}  [INVALID: {error}]")
+        item.setForeground(normal if valid else red)
+        item.setToolTip("" if valid else f"Ошибка разметки: {error}")
+
+
 class ReviewWorker(AuditWorker):
     job_type = AnnotationReviewJob
 

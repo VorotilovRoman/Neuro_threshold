@@ -3,7 +3,7 @@
 from time import monotonic
 from pathlib import Path
 
-from PyQt5.QtCore import QEvent, QObject, pyqtSignal
+from PyQt5.QtCore import QEvent, QObject, Qt, pyqtSignal
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
 
 from ui.dataset_audit.workers import AuditWorker
@@ -194,10 +194,49 @@ def dataset_tasks(owner):
     return owner._dataset_tasks
 
 
+def show_label_issues(owner):
+    """Keep file-level diagnostics separate from indices of editable objects."""
+    label = owner.validation_status_label
+    label.setTextFormat(Qt.PlainText)
+    checks = owner._validation_per_image
+    bad = sorted(i for i, rows in checks.items() if i < len(owner.image_paths)
+                 and (getattr(rows, 'file_errors', ()) or any(not ok for ok, _ in rows)))
+    if not bad:
+        label.clear()
+        label.setToolTip('')
+        label.hide()
+        return
+
+    details = []
+    for index in bad[:10]:
+        rows = checks[index]
+        prefix = f'#{index + 1} ({Path(owner.image_paths[index]).name})'
+        for error in getattr(rows, 'file_errors', ())[:3]:
+            details.append(f'{prefix} · {error}')
+        for number, (ok, error) in enumerate(rows, 1):
+            if not ok:
+                details.append(f'{prefix} · объект №{number}, {error}')
+                break
+    summary = '⚠ Некорректная разметка'
+    if len(bad) > 1:
+        preview = ', '.join(f'#{i + 1}' for i in bad[:10])
+        summary += f' ({len(bad)}) — {preview}' + ('…' if len(bad) > 10 else '')
+    label.setText(f'{summary}\n{details[0][:240]}')
+    label.setToolTip('\n'.join(details))
+    label.setStyleSheet("color: #b00000; font-weight: bold; padding: 4px;")
+    label.show()
+
+
+def refresh_label_checks(owner):
+    owner._update_validation_status()
+    owner._apply_validation_colors_to_list()
+
+
 def start_label_validation(owner):
     """Shared incremental label checks; keep navigation and local edits intact."""
-    from utils_new.dataset.validation import LabelValidationJob
+    from utils_new.dataset.validation import LabelValidationJob, merge_label_checks
     owner._validation_per_image = {}
+    refresh_label_checks(owner)
     streamed = {}
 
     def render(done, total):
@@ -218,7 +257,7 @@ def start_label_validation(owner):
             streamed.clear()
         for index, values in batch['items']:
             # A visible image may already have been edited/revalidated locally.
-            owner._validation_per_image.setdefault(index, values)
+            merge_label_checks(owner._validation_per_image, index, values)
             streamed[index] = values
         render(batch['done'], batch['total'])
 
@@ -230,7 +269,7 @@ def start_label_validation(owner):
             owner.validation_status_label.show()
             return
         for index, values in result['records'].items():
-            owner._validation_per_image.setdefault(index, values)
+            merge_label_checks(owner._validation_per_image, index, values)
         owner._on_validation_finished(dict(owner._validation_per_image))
         owner.log(f"Проверка разметки завершена: {len(result['records'])} снимков; файлов меток: {result['labelled']}.")
 
