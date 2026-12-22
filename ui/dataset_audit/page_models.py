@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 from ui.workspace_ui import ProcessButton
+from utils_new.dataset_audit.comparison import RESULT_COLUMNS
 
 from ui.dataset_audit.page_helpers import _make_page
 
@@ -104,30 +105,39 @@ def build_models(parent):
     )
     ac.addWidget(parent.audit_table, 1)
 
-    val_sep = QLabel("<hr><b>Сравнение моделей YOLO на одной выборке</b>")
+    val_sep = QLabel("<hr><b>Сравнение моделей YOLO · все запуски</b>")
     ac.addWidget(val_sep)
 
     queue_row = QHBoxLayout()
     parent.btn_compare_weights = tag_file_action(QPushButton("Добавить веса…"), "input", "Сравнение YOLO — добавить веса…")
     parent.btn_compare_run = tag_file_action(QPushButton("Добавить run…"), "input", "Сравнение YOLO — добавить папку run…")
-    parent.btn_remove_model = QPushButton("Убрать из сравнения")
+    parent.comparison_queue = QComboBox()
+    parent.comparison_queue.setMinimumContentsLength(18)
+    parent.comparison_queue.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    parent.comparison_queue.currentIndexChanged.connect(parent.select_queued_model)
+    parent.queue_label = QLabel("В очереди · 0")
+    parent.btn_remove_model = QPushButton("Убрать из очереди")
+    parent.btn_remove_model.setToolTip("Результаты прошлых проверок останутся в таблице и отчёте.")
     parent.btn_compare_weights.clicked.connect(parent.load_audit_model)
     parent.btn_compare_run.clicked.connect(parent.add_comparison_run)
     parent.btn_remove_model.clicked.connect(parent.remove_comparison_model)
-    for button in (parent.btn_compare_weights, parent.btn_compare_run, parent.btn_remove_model):
-        queue_row.addWidget(button)
-    queue_row.addStretch()
+    queue_row.addWidget(parent.btn_compare_weights)
+    queue_row.addWidget(parent.btn_compare_run)
+    queue_row.addWidget(parent.queue_label)
+    queue_row.addWidget(parent.comparison_queue, 1)
+    queue_row.addWidget(parent.btn_remove_model)
     ac.addLayout(queue_row)
-    parent.comparison_table = QTableWidget(0, 11)
-    parent.comparison_table.setHorizontalHeaderLabels(
-        ["Место", "Модель", "Задача", "P", "R", "F1", "mAP50", "mAP50–95", "mAP75", "Пик при обучении", "Состояние"])
+    parent.comparison_table = QTableWidget(0, len(RESULT_COLUMNS) + 1)
+    parent.comparison_table.setHorizontalHeaderLabels([*RESULT_COLUMNS, "Пик при обучении"])
+    parent.comparison_table.verticalHeader().hide()
+    parent.comparison_table.setAlternatingRowColors(True)
+    parent.comparison_table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
     parent.comparison_table.setSelectionBehavior(QAbstractItemView.SelectRows)
     parent.comparison_table.setSelectionMode(QAbstractItemView.SingleSelection)
     parent.comparison_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     parent.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-    parent.comparison_table.setMinimumHeight(140)
+    parent.comparison_table.setMinimumHeight(180)
     parent.comparison_table.setToolTip("Выберите строку для просмотра метрик по классам и аудита модели.")
-    ac.addWidget(parent.comparison_table)
 
     parent.val_data_edit = QLineEdit()
     parent.val_data_edit.setPlaceholderText("По умолчанию — YAML открытого датасета")
@@ -177,6 +187,7 @@ def build_models(parent):
     val_params_row.addStretch()
     ac.addLayout(val_params_row)
 
+    ac.addWidget(parent.comparison_table)
     parent.val_history_label = QLabel()
     parent.val_history_label.setWordWrap(True)
     parent.val_history_label.hide()
@@ -215,7 +226,7 @@ def build_models(parent):
         parent.toolbox,
         "5. Аудит модели (Loss Inspection) и валидация YOLO",
         "Добавляйте несколько весов или папок run. Для сравнения используется весь выбранный "
-        "сплит YAML с общими параметрами. Выберите строку, чтобы увидеть метрики по классам.\n"
+        "сплит YAML с общими параметрами. Место рассчитывается внутри запуска. Выберите строку для просмотра метрик по классам.\n"
         "**Loss Inspection** проверяет выбранную модель по отфильтрованным парам. "
         "Двойной клик по подозрительной паре открывает сравнение GT и предсказания.",
         audit_content,

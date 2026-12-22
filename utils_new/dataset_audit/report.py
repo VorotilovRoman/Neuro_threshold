@@ -175,29 +175,33 @@ def summarize(report):
 
 
 def summary_markdown(report):
-    lines = ['## Сводка проблем и приоритетов', '',
+    records = report['dataset']['records']
+    lines = [f"**Снимков — {len(records)} · В области анализа — {sum(r.get('in_scope', True) for r in records)}**",
+             '', '## Сводка проблем и приоритетов', '',
              'P0 — исправить до обучения; P1 — состав и разделение; P2 — проверить и настроить.', '',
              '| Приоритет | Проблема | Количество | Действие |', '|---|---|---:|---|']
     for issue in report['summary']:
         lines.append('| {priority} | {title} | {count} | {action} |'.format(**issue))
-    rec = report['recommendations']
-    lines += ['', '### Рекомендации для подготовки', '',
-              f"- В снимке отчёта: {len(report['dataset']['records'])} исходников; область проверок: {sum(r.get('in_scope', True) for r in report['dataset']['records'])}.",
-              f"- Снимков с каждым исходным классом: {rec['class_image_counts']}; P10 минимального bbox: {rec['small_object_p10_px'] if rec['small_object_p10_px'] is not None else 'не оценивался'} px при предлагаемом размере (TXT).",
-              '- Стратификация по классам; дубликаты — одной группой. Базовые доли 70/20/10 по исходникам.',
-              f"- Начальный размер: {rec['image_size'] or 'не определён'} px; сохранять пропорции.",
-              f"- Редкие исходные ID классов: {rec['augmentation_class_ids'] or 'не выявлены'}; аугментации только train.",
-              *['- ' + note for note in rec['notes']], '',
-              'Загрузите соседний JSON (или этот MD) в «Подготовка датасета → Отчёт анализа…».', '']
+    lines.append('')
     comparison = report['checks'].get('validation', {}).get('result') or {}
     if comparison.get('runs'):
-        lines += ['### Сравнение YOLO по запускам', '']
+        from utils_new.dataset_audit.comparison import results_overview
+        lines.extend(results_overview(comparison['runs']))
+        lines += ['### Выводы по запускам', '']
         for i, run in enumerate(comparison['runs'], 1):
             note = ' (до изменения датасета)' if run.get('dataset_changed') else ''
             lines.append(f"- **№{i} · {run['split']}**{note} — {run['conclusion']}")
         lines.append('')
     elif comparison.get('conclusion'):
         lines += ['### Сравнение YOLO', '', comparison['conclusion'], '']
+    rec = report['recommendations']
+    lines += ['', '### Рекомендации для подготовки', '',
+              f"- Снимков с каждым исходным классом: {rec['class_image_counts']}; P10 минимального bbox: {rec['small_object_p10_px'] if rec['small_object_p10_px'] is not None else 'не оценивался'} px при предлагаемом размере (TXT).",
+              '- Стратификация по классам; дубликаты — одной группой. Базовые доли 70/20/10 по исходникам.',
+              f"- Начальный размер: {rec['image_size'] or 'не определён'} px; сохранять пропорции.",
+              f"- Редкие исходные ID классов: {rec['augmentation_class_ids'] or 'не выявлены'}; аугментации только train.",
+              *['- ' + note for note in rec['notes']], '',
+              'Загрузите соседний JSON (или этот MD) в «Подготовка датасета → Отчёт анализа…».', '']
     return '\n'.join(lines)
 
 

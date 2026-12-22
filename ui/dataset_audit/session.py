@@ -20,6 +20,7 @@ class DatasetSessionController:
     def _apply_loaded_pairs(self, *args, **kwargs):
         # A new dataset starts its own report. Refiltering the current one does not.
         self._validation_history.clear()
+        self._validated_runs.clear()
         self._update_validation_history_label()
         return super()._apply_loaded_pairs(*args, **kwargs)
 

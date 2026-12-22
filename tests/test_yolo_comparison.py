@@ -61,6 +61,28 @@ class YoloComparisonTests(unittest.TestCase):
             self.assertEqual(len(data['models']), 1)
             self.assertNotIn('rank', data['models'][0])
 
+    def test_pairing_keeps_repeat_scores_and_separates_settings_and_sources(self):
+        from utils_new.dataset_audit.comparison import results_overview
+
+        def check(split, value, **changes):
+            row = dict(name='best.pt', model='a/best.pt', metrics=result(value))
+            run = dict(split=split, data_path='dataset.yaml', imgsz=640, conf=.001, iou=.6, models=[row])
+            run.update(changes)
+            return run
+
+        runs = [check('val', .7), check('test', .6), check('val', .8),
+                check('test', .5, imgsz=1280), check('test', .4, data_path='other.yaml'),
+                check('test', .3, dataset_changed=True), check('test', .2, conf=.1),
+                check('val', .1, cancelled=True)]
+        failed = check('test', .1)
+        failed.update(models=[], skipped=[dict(name='best.pt', model='a/best.pt', status='Пропущено')])
+        paired, all_rows = '\n'.join(results_overview([*runs, failed])).split('### Все результаты YOLO')
+        self.assertIn('| best.pt | №1 · 0.7000, №3 · 0.8000 | №2 · 0.6000 |', paired)
+        self.assertEqual(paired.count('№'), 3)
+        self.assertEqual(all_rows.count('| №'), 9)
+        self.assertIn('Пропущено', all_rows)
+        self.assertIn('до изменений', all_rows)
+
     def test_partial_history_and_excluded_validation(self):
         from utils_new.dataset_audit.report import build_report, summary_markdown
 
@@ -113,6 +135,7 @@ with tempfile.TemporaryDirectory() as directory:
    folder=root/name
    (folder/'weights').mkdir(parents=True)
    (folder/'weights/best.pt').write_text(name)
+   (folder/'args.yaml').write_text('imgsz: 1280')
    (folder/'results.csv').write_text('epoch,metrics/mAP50-95(B)\n1,.9\n')
    cv2.imwrite(str(folder/'results.png'),np.zeros((12,12),np.uint8))
   for split in ['train','val','test']:
@@ -135,7 +158,12 @@ with tempfile.TemporaryDirectory() as directory:
    wait(lambda:w.btn_run_validation.isEnabled())
    wait_dataset(w)
   assert len(calls)==2 and calls[0]==calls[1] and calls[0][3]==.001,calls
-  assert w.comparison_table.item(1,0).text()=='1',w.val_summary_label.text()
+  table=w.comparison_table
+  cols={table.horizontalHeaderItem(c).text():c for c in range(table.columnCount())}
+  def cell(row,column):
+   return table.item(row,cols[column]).text()
+  assert cell(1,'Место')=='1',w.val_summary_label.text()
+  assert cell(1,'Проверка, px')=='640' and cell(1,'Обучение, px')=='1280'
   w.comparison_table.setCurrentCell(0,1)
   assert w.val_table.item(0,5).text()=='0.4'
   with patch.object(YoloValidationJob,'run',validate):
@@ -149,6 +177,22 @@ with tempfile.TemporaryDirectory() as directory:
   w.apply_filters_and_update_metrics()
   wait_dataset(w)
   assert w._last_validation is None
+  assert table.rowCount()==8
+  assert [cell(i,'Запуск') for i in range(0,8,2)]==['№4','№3','№2','№1']
+  assert cell(4,'Выборка')=='test' and cell(4,'mAP50–95')=='0.9000'
+  table.setCurrentCell(4,2)
+  assert w.val_table.item(0,5).text()=='0.9'
+  w.comparison_queue.setCurrentIndex(1)
+  assert table.currentRow()==-1 and w.val_table.rowCount()==0
+  table.setCurrentCell(6,2)
+  assert w.val_table.item(0,5).text()=='0.4'
+  w.remove_comparison_model()
+  assert w.comparison_queue.count()==1 and table.rowCount()==8
+  table.setCurrentCell(4,2)
+  assert w.val_table.item(0,5).text()=='0.9'
+  assert w.comparison_queue.currentIndex()==-1
+  w.remove_comparison_model()
+  assert w.comparison_queue.count()==1
   target=root/'report.md'
   with patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')),patch.object(QMessageBox,'information'),patch.object(QMessageBox,'critical') as critical:
    w.generate_full_report()
@@ -167,6 +211,9 @@ with tempfile.TemporaryDirectory() as directory:
   assert 'first' in history[1]['conclusion'] and 'second' in history[0]['conclusion']
   assert text.count('### Запуск №')==4 and 'Запуск №2 · test' in text
   assert '0.9000' in text and '0.7000' in text
+  overview=text.split('### Все результаты YOLO')[1].split('### Выводы по запускам')[0]
+  assert overview.count('| №')==8 and '1280' in overview and '320' in overview
+  assert text.count('<details>')==text.count('</details>') and text.count('<details>')>=6
   assert '№2 · test' in w.report_summary.toPlainText()
   runs=report['checks']['training_results']['result']['runs']
   assert len(runs)==2
@@ -175,14 +222,14 @@ with tempfile.TemporaryDirectory() as directory:
    assert run['assets']['results.png'] in text
   w.val_split_combo.setCurrentText('test')
   assert not w._last_validation and w.val_table.rowCount()==0
-  w.remove_comparison_model()
-  assert w.comparison_table.rowCount()==1 and w.training_run_combo.count()==1
+  assert w.comparison_table.rowCount()==8 and w.training_run_combo.count()==1
   assert len(w._collect_report_data()['validation']['runs'])==4
   w._mark_validation_history_outdated()
   assert all(row['dataset_changed'] for row in w._collect_report_data()['validation']['runs'])
   w._load_yolo_yaml_from_path(str(data))
   wait_dataset(w)
   assert w._collect_report_data()['validation'] is None and w.val_history_label.isHidden()
+  assert table.rowCount()==1 and len(w._report_runs())==1
  finally:close_dataset(w)
 """
         child = run_process([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],

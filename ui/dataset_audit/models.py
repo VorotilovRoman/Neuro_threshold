@@ -498,7 +498,7 @@ class DatasetModelController:
 
     def _set_comparison_busy(self, busy):
         for widget in (self.btn_run_validation, self.btn_compare_weights, self.btn_compare_run,
-                       self.btn_load_audit_model, self.btn_remove_model, self.btn_load_training_results,
+                       self.btn_load_audit_model, self.btn_remove_model, self.comparison_queue, self.btn_load_training_results,
                        self.btn_browse_training_results, self.val_data_edit, self.btn_browse_val_data,
                        self.btn_browse_val_folder, self.val_split_combo, self.val_imgsz_spin,
                        self.val_conf_spin, self.val_iou_spin):
@@ -518,15 +518,16 @@ class DatasetModelController:
             return
         if self._val_thread and self._val_thread.isRunning():
             return
-        models = [dict(name=f"#{i+1} · {item['name']}", model=item['model'])
-                  for i, item in enumerate(self._model_entries)]
-        self.reset_comparison()
+        models = [dict(name=item['name'], model=item['model'], training_imgsz=(item['run'] or {}).get('imgsz'))
+                  for item in self._model_entries]
+        self._last_validation = None
         self._set_comparison_busy(True)
         self.val_summary_label.setTextFormat(Qt.PlainText)
         self.val_summary_label.setText(f"Проверка моделей — 0/{len(models)}")
         self._val_thread = YoloComparisonWorker(
             models, data_path, self.val_split_combo.currentText(), self.val_imgsz_spin.value(),
             self.val_conf_spin.value(), self.val_iou_spin.value(), self._device)
+        self._render_comparisons(self._val_thread.job.options, select_latest=True)
         self._val_thread.log_signal.connect(self.log)
         self._val_thread.partial.connect(self._on_validation_row)
         self._val_thread.finished_signal.connect(self._on_validation_finished)
@@ -546,9 +547,11 @@ class DatasetModelController:
         if not self._current_validation_worker() or self._last_validation is not None:
             return
         index = update['index']
-        self._validation_rows[index] = update['row']
+        number, run, _ = self._comparison_rows[index]
+        self._comparison_rows[index] = (number, run, update['row'])
         self._display_model_row(index)
-        self.select_comparison_model(self.comparison_table.currentRow())
+        if self.comparison_table.currentRow() == index:
+            self.select_comparison_model(index)
         self.val_summary_label.setText(f"Проверено моделей — {index+1}/{len(self._model_entries)}")
 
     def _update_validation_history_label(self):
@@ -580,13 +583,17 @@ class DatasetModelController:
         else:
             comparison = result['comparison']
         comparison['finished_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        completed = len(comparison['models'])
+        skipped = self._val_thread.job.models[completed:]
+        comparison['skipped'] = [dict(item, status='Пропущено' if comparison.get('cancelled') else 'Ошибка',
+                                      error=result.get('error', '')) for item in skipped]
+        for entry in self._model_entries[:completed]:
+            if entry['run']:
+                self._validated_runs.setdefault(entry['model'] or entry['run']['folder'], entry)
         self._validation_history.append(comparison)
         self._update_validation_history_label()
         self._last_validation = comparison
-        self._validation_rows = dict(enumerate(comparison['models']))
-        for i in range(len(self._model_entries)):
-            self._display_model_row(i)
-        self.select_comparison_model(self.comparison_table.currentRow())
+        self._render_comparisons(select_latest=True)
         text = f"{comparison['data_path']} · {comparison['split']}\n{comparison['conclusion']}"
         if comparison['errors'] and not result.get('error'):
             text += '\n' + comparison['errors'][0]

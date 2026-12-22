@@ -101,9 +101,14 @@ class DatasetReportController:
         return rel
 
     def _report_runs(self):
-        return [dict(item['run'], name=f"#{i+1} · {item['name']}", checkpoint=item['model'],
-                     asset_prefix=f"model_{i+1:03d}/")
-                for i, item in enumerate(self._model_entries) if item['run']]
+        # Changing the queue must not drop earlier models from the training chapter.
+        entries = dict(self._validated_runs)
+        for item in self._model_entries:
+            if item['run']:
+                entries.setdefault(item['model'] or item['run']['folder'], item)
+        return [dict(item['run'], name=item['name'], checkpoint=item['model'],
+                     asset_prefix=f"model_{i:03d}/")
+                for i, item in enumerate(entries.values(), 1)]
 
     def generate_full_report(self):
         if self._val_thread and self._val_thread.isRunning() and self.chk_report_include_validation.isChecked():

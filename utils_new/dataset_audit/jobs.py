@@ -394,7 +394,7 @@ class ReportJob:
             s = self.sections
             imgs = d.get("images", {})
             L = []
-            L.append("# Dataset Analysis Report\n")
+            L.append("# Анализ датасета\n")
             L.append(
                 f"**Сгенерирован:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             )
@@ -403,6 +403,9 @@ class ReportJob:
                 from utils_new.dataset_audit.report import build_report, summary_markdown
                 interchange = build_report(d, s, cancelled=lambda: self._cancel, progress=self.progress)
                 L.append(summary_markdown(interchange))
+            elif s.get("validation") and d.get("validation"):
+                from utils_new.dataset_audit.comparison import results_overview
+                L.extend(results_overview(d["validation"].get("runs", [])))
             gi = d.get("general", {})
             L.append("## 1. Общая информация\n")
             for k, v in gi.items():
@@ -411,6 +414,7 @@ class ReportJob:
             fp = d.get("filter_params")
             if fp:
                 L.append("## 2. Параметры фильтрации\n")
+                L.append("<details><summary>Пороги, классы и настройки фильтрации</summary>\n")
                 L.append("| Параметр | Мин | Макс |")
                 L.append("|---|---:|---:|")
                 L.append(
@@ -448,7 +452,7 @@ class ReportJob:
                 L.append(f"- **All class IDs:** {fp.get('all_class_ids')}")
                 L.append(f"- **Included class IDs:** {fp.get('included_class_ids')}")
                 L.append(f"- **Excluded class IDs:** {fp.get('excluded_class_ids')}")
-                L.append("")
+                L.append("\n</details>\n")
             fs = d.get("filter_stats")
             if fs:
                 L.append("### Итог фильтрации\n")
@@ -481,8 +485,10 @@ class ReportJob:
                 L.append(f"- **Imbalance ratio:** {imb['imbalance_ratio']:.2f}:1")
                 L.append(f"- **Gini:** {imb['gini']:.4f}")
                 L.append(f"- **Entropy:** {imb['entropy']:.4f}")
-                L.append(f"- **Majority:** {imb['majority_class']}")
-                L.append(f"- **Minority:** {imb['minority_class']}")
+                if imb['majority_class'] is not None:
+                    L.append(f"- Самый частый класс — {imb['majority_class']}")
+                if imb['minority_class'] is not None:
+                    L.append(f"- Самый редкий класс — {imb['minority_class']}")
                 L.append(f"- **Оценка:** {imb['warning']}")
                 L.append("")
             if s.get("quality"):
@@ -492,20 +498,22 @@ class ReportJob:
                     L.append("_Не выполнялось._\n")
                 else:
                     if q['median_w']>0 and q['median_h']>0:
-                        L.append(f"- **Median resolution:** {q['median_w']:.0f}×{q['median_h']:.0f}")
+                        L.append(f"- **Медианное разрешение:** {q['median_w']:.0f}×{q['median_h']:.0f}")
                         L.append(f"- **Ориентир масштаба (не оценка VRAM):** {q['recommended_imgsz']}")
                     else:
                         L.append("- Нет читаемых снимков: размеры и рекомендуемый масштаб не определены.")
                     br = q.get("brightness")
                     if br:
-                        L.append(f"- **Mean brightness:** {br['mean_brightness']:.1f}")
+                        L.append(f"- **Средняя яркость:** {br['mean_brightness']:.1f}")
                         L.append(f"- **Тёмные (порог {q.get('thresholds',{}).get('dark',40)}):** {br['dark_count']}")
                         L.append(f"- **Светлые (порог {q.get('thresholds',{}).get('bright',215)}):** {br['bright_count']}")
                     L.append("")
                     L.append(f"- **Кандидатов / не читается:** {q.get('candidates',0)} / {q.get('unreadable',0)}")
+                    L.append("\n<details><summary>Пороги качества и список снимков для проверки</summary>\n")
                     L.append(f"- **Пороги:** {q.get('thresholds',{})}")
-                    for row in q.get('review_rows',[])[:100]:
+                    for row in q.get('review_rows',[]):
                         L.append(f"- `{Path(row['path']).name}`: {', '.join(row['issues'])}")
+                    L.append("\n</details>\n")
                     if imgs.get("quality"):
                         L.append(f"![Качество]({imgs['quality']})\n")
             if s.get("dup"):
@@ -521,12 +529,14 @@ class ReportJob:
                         f"- **Похожие/преобразованные:** {dp['near_count']} групп ({dp['near_images']} изображений)"
                     )
                     L.append(f"- **Утечка:** {dp['leaked_count']} групп")
+                    L.append("\n<details><summary>Настройки поиска и примеры похожих пар</summary>\n")
                     L.append(f"- **Параметры поиска:** {dp.get('options', {'mode': 'classic'})}")
                     for warning in dp.get('warnings', []):
                         L.append(f"- **Ограничение:** {warning}")
                     for match in dp.get('matches', []):
                         L.append(f"- `{Path(match['first']).name}` ↔ `{Path(match['second']).name}`: "
                                  f"{match['method']}, угол {match['rotation']}°, структура {match['score']:.3f}")
+                    L.append("\n</details>\n")
                     if dp.get("leaked_groups"):
                         L.append("\n**Утёкшие группы:**\n")
                         for rg in dp["leaked_groups"]:
@@ -636,9 +646,11 @@ class ReportJob:
                 for tr in runs:
                     if self._cancel:
                         return {"cancelled": True}
+                    if tr.get("name"):
+                        L.append(f"### {tr['name']}\n")
+                    L.append("<details><summary>Графики, параметры и файлы обучения</summary>\n")
                     if tr.get("asset_prefix"):
                         prefix = tr["asset_prefix"]
-                        L.append(f"### {tr['name']}\n")
                         L.append(f"- Выбранные веса — `{tr['checkpoint'] or '—'}`")
                         if tr["history"].get("error"):
                             L.append(f"- Ошибка results.csv — {tr['history']['error']}")
@@ -756,7 +768,7 @@ class ReportJob:
                         L.append(
                             f"- **Скопирован best_meta.json:** `{imgs['best_model_meta']}`"
                         )
-                    L.append("")
+                    L.append("\n</details>\n")
             L.append("---\n")
             L.append("_Отчёт сформирован автоматически вкладкой «Анализ датасета»._\n")
             if self._cancel:

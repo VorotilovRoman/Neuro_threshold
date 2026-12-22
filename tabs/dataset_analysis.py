@@ -99,8 +99,9 @@ class DatasetAnalysisWindow(
         self._last_validation = None
         self._last_training_results = None
         self._model_entries = []
-        self._validation_rows = {}
+        self._comparison_rows = []
         self._validation_history = []
+        self._validated_runs = {}
         self._last_export_dir = None
         self._last_report_dir = None
         self._last_filter_stats = None

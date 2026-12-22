@@ -56,6 +56,15 @@ def model_entry(path):
         raise ValueError(run['error'])
     if run:
         run['history'] = training_history(run['metrics'].get('results.csv'))
+        args = run['metrics'].get('args.yaml')
+        if args:
+            try:
+                config = yaml.safe_load(Path(args).read_text(encoding='utf-8-sig'))
+                size = config.get('imgsz') if isinstance(config, dict) else None
+                if isinstance(size, (int, str, list)):
+                    run['imgsz'] = size
+            except (OSError, UnicodeError, yaml.YAMLError):
+                pass  # Optional training metadata must not prevent validation.
     weights = run['best_model'] if path.is_dir() else str(path)
     return {'model': weights, 'run': run,
             'name': f'{folder.name} / {Path(weights).name}' if folder and weights else path.name}
@@ -181,6 +190,90 @@ def _cell(value):
     return str(value).replace('|', r'\|').replace('\n', ' ')
 
 
+RESULT_COLUMNS = ('Запуск', 'Выборка', 'Модель', 'Место', 'mAP50–95', 'mAP50', 'mAP75',
+                  'P', 'R', 'F1', 'Проверка, px', 'Обучение, px', 'conf', 'IoU NMS',
+                  'Задача', 'Объектов', 'Состояние')
+
+
+def comparison_rows(run):
+    """Completed rows plus explicit placeholders for interrupted checkpoints."""
+    return [*run.get('models', []), *run.get('skipped', [])]
+
+
+def result_cells(number, run, row):
+    metrics = row.get('metrics') or {}
+    summary = metrics.get('summary', {})
+    name = row['name']
+    if name.startswith('#') and ' · ' in name:
+        name = name.split(' · ', 1)[1]
+    status = row.get('status') or ('Ошибка' if row.get('error') else 'Готово')
+    if run.get('dataset_changed'):
+        status += ' · до изменений'
+    return (f'№{number}' if number else '—', run['split'], name, row.get('rank', '—'),
+            *(fmt(summary.get(k)) for k in ('mAP50-95', 'mAP50', 'mAP75', 'Precision', 'Recall', 'F1')),
+            run['imgsz'], row.get('training_imgsz') or '—', run['conf'], run['iou'],
+            metrics.get('task', '—'), metrics.get('instances') or '—', status)
+
+
+def split_overview(runs):
+    """Pair comparable checkpoints across splits without collapsing repeat checks."""
+    groups = {}
+    for number, run in enumerate(runs, 1):
+        split = run['split']
+        if split not in ('val', 'test') or run.get('dataset_changed') or run.get('cancelled'):
+            continue
+        for row in run.get('models', []):
+            metrics = row.get('metrics')
+            if not metrics or not row.get('model') or row.get('error'):
+                continue
+            key = (run['data_path'], run['imgsz'], run['conf'], run['iou'], metrics['task'],
+                   tuple(sorted(_names(metrics.get('names')).items())))
+            group = groups.setdefault(key, {})
+            values = group.setdefault(row['model'], dict(name=row['name'], val=[], test=[]))
+            values[split].append(f"№{number} · {fmt(metrics['summary']['mAP50-95'])}")
+    lines = []
+    for (source, size, conf, iou, task, _), models in groups.items():
+        paired = [v for v in models.values() if v['val'] and v['test']]
+        if not paired:
+            continue
+        if not lines:
+            lines += ['### Сопоставление val и test', '',
+                      'Выбирайте модель по val. Для независимой оценки используйте test после выбора модели. '
+                      'В ячейках указаны номер запуска и mAP50–95.', '']
+        lines += [f'**{task} · {size} px · conf {conf} · IoU NMS {iou}** · `{source}`', '',
+                  '| Модель | val | test |', '|---|---|---|']
+        for values in paired:
+            lines.append(f"| {_cell(values['name'])} | {', '.join(values['val'])} | {', '.join(values['test'])} |")
+        lines.append('')
+    return lines
+
+
+def results_overview(runs):
+    """One line per checkpoint, including repeated splits and unsuccessful attempts."""
+    rows = [result_cells(i, run, row) for i, run in enumerate(runs, 1)
+            for row in comparison_rows(run)]
+    if not rows:
+        return []
+    # Move constant settings to the caption so a wide report remains readable.
+    settings = []
+    columns = []
+    for col, title in enumerate(RESULT_COLUMNS):
+        values = {str(row[col]) for row in rows}
+        if title in ('conf', 'IoU NMS', 'Задача', 'Состояние') and len(values) == 1:
+            settings.append(f"{title} — {_cell(values.pop())}")
+        else:
+            columns.append(col)
+    lines = split_overview(runs) + ['### Все результаты YOLO', '',
+             f"Запусков — {len(runs)}. Строк — {len(rows)}. Место рассчитано внутри запуска и сопоставимой группы.",
+             'Размер проверки задан при валидации, размер обучения взят из args.yaml. Прочерк означает отсутствие данных.',
+             ' · '.join(settings), '',
+             '| ' + ' | '.join(RESULT_COLUMNS[c] for c in columns) + ' |',
+             '| ' + ' | '.join('---' for _ in columns) + ' |']
+    for row in rows:
+        lines.append('| ' + ' | '.join(_cell(row[c]) for c in columns) + ' |')
+    return lines + ['']
+
+
 def validation_markdown(comparison):
     lines = [
         f"**{comparison['conclusion']}**", '',
@@ -189,7 +282,8 @@ def validation_markdown(comparison):
         f"imgsz={comparison['imgsz']}, conf={comparison['conf']}, IoU NMS={comparison['iou']}.",
         f"- Завершено проверок — {len(comparison['models'])} из {comparison['requested']}. "
         "Критерий — максимальный mAP50–95 по задаче модели. Для segment оцениваются маски, для pose — точки.",
-        '', '| Место | Модель | Задача | Объектов | Precision | Recall | F1 | mAP50 | mAP50–95 |',
+        '', '<details><summary>Метрики по моделям и классам, пути к весам</summary>', '',
+        '| Место | Модель | Задача | Объектов | Precision | Recall | F1 | mAP50 | mAP50–95 |',
         '|---:|---|---|---:|---:|---:|---:|---:|---:|']
     rows = sorted(comparison['models'], key=lambda row: row.get('rank', float('inf')))
     for row in rows:
@@ -211,13 +305,13 @@ def validation_markdown(comparison):
             for entry in metrics['per_class']:
                 lines.append('| ' + ' | '.join(_cell(entry.get(k, '—'))
                              for k in ('class', 'p', 'r', 'f1', 'ap50', 'ap')) + ' |')
-    return lines + ['']
+    return lines + ['', '</details>', '']
 
 
 def training_markdown(runs):
     lines = ['Пиковые метрики из results.csv относятся к выборкам соответствующих запусков. '
              'Для выбора модели используйте сравнение на общем сплите.', '',
-             '| Модель | Эпох в CSV | Пик mAP50–95 и эпоха |', '|---|---:|---|']
+             '| Модель | Обучение, px | Эпох в CSV | Пик mAP50–95 и эпоха |', '|---|---:|---:|---|']
     for run in runs:
-        lines.append(f"| {_cell(run['name'])} | {run['history']['epochs'] or '—'} | {history_text(run)} |")
+        lines.append(f"| {_cell(run['name'])} | {_cell(run.get('imgsz', '—'))} | {run['history']['epochs'] or '—'} | {history_text(run)} |")
     return lines + ['', 'B — боксы, M — маски, P — ключевые точки.', '']
